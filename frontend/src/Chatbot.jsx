@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import "./Chatbot.css";
+
 import {
   IconBot,
   IconSparkles,
@@ -431,16 +432,21 @@ export default function Chatbot({
       {!isOpen && (
         <button
           type="button"
-          className="chatbot-launcher-btn"
+          className="chatbot-launcher-btn heritage-ai-agent"
           onClick={() => setIsOpen(true)}
-          title="Ask AI Agent about Database (Alt+A)"
+          title="Open Electoral AI Agent (Alt+A)"
+          aria-label="Open Electoral AI Agent"
         >
-          <div className="chatbot-launcher-icon-wrap">
-            <IconSparkles size={20} className="chatbot-sparkle-anim" />
-            <span className="chatbot-online-pulse" />
-          </div>
-          <span className="chatbot-launcher-label">Ask AI Agent</span>
-          <span className="chatbot-key-pill">Alt+A</span>
+          <span className="heritage-ai-halo" aria-hidden="true" />
+          <span className="heritage-robot" aria-hidden="true">
+            <span className="heritage-robot-antenna" />
+            <span className="heritage-robot-face">
+              <span className="heritage-robot-eye" />
+              <span className="heritage-robot-eye" />
+            </span>
+            <span className="heritage-robot-cheeks" />
+          </span>
+          <span className="heritage-ai-status" aria-hidden="true" />
         </button>
       )}
 
@@ -450,7 +456,7 @@ export default function Chatbot({
           {/* Header */}
           <div className="chatbot-header">
             <div className="chatbot-header-left">
-              <div className="chatbot-avatar-badge">
+              <div className="chatbot-avatar-badge heritage-chat-avatar">
                 <IconBot size={18} />
               </div>
               <div className="chatbot-header-titles">
