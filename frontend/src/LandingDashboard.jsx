@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import "./LandingDashboard.css";
+import "./LandingUnified.css";
+
 import {
   IconAssembly,
   IconMap,
@@ -90,7 +92,7 @@ function SvgDonut({ data, size = 130, strokeWidth = 18, centerLabel = "Total", c
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="rgba(255, 255, 255, 0.05)"
+          stroke="#e5ece3"
           strokeWidth={strokeWidth}
         />
         {total > 0 &&
@@ -130,7 +132,7 @@ function SvgDonut({ data, size = 130, strokeWidth = 18, centerLabel = "Total", c
         <span style={{ fontSize: "9.5px", color: "#64748b", textTransform: "uppercase", fontWeight: 700 }}>
           {centerLabel}
         </span>
-        <strong style={{ fontSize: "15px", color: "#fff", fontWeight: 800 }}>
+        <strong style={{ fontSize: "15px", color: "#173f2d", fontWeight: 800 }}>
           {centerValue !== undefined ? centerValue : formatNumber(total)}
         </strong>
       </div>
@@ -697,29 +699,6 @@ export default function LandingDashboard({
             <span className="search-shortcut-pill">⌘K</span>
           </button>
 
-          {/* Ask AI Agent Trigger Button */}
-          <button
-            type="button"
-            className="search-trigger-btn ai-nav-btn"
-            onClick={() => window.dispatchEvent(new CustomEvent("toggle-electoral-chatbot"))}
-            title="Ask AI Agent about Database (Alt+A)"
-          >
-            <IconSparkles size={14} className="chatbot-sparkle-anim" />
-            <span>Ask AI</span>
-            <span className="search-shortcut-pill">⌥A</span>
-          </button>
-
-          <button
-            type="button"
-            className="gis-link-button"
-            onClick={() => onOpenGIS(selectedAC, selectedVillageId, electionYear, selectedDistrictCode)}
-            title="Open Interactive GIS Map"
-          >
-            <IconMap size={15} />
-            <span>GIS Map Dashboard</span>
-            <span className="gis-button-arrow">→</span>
-          </button>
-
           {authAdmin && (
             <div className="admin-status-cluster" style={{ marginLeft: "4px" }}>
               <span className="admin-badge-pill" title={`Signed in as Administrator: ${authAdmin.username}`}>
@@ -744,6 +723,38 @@ export default function LandingDashboard({
 
       {/* Main Content */}
       <main className="landing-content">
+        {/* Premium workspace introduction — presentation only */}
+        <section className="premium-page-intro" aria-label="Dashboard introduction">
+          <div className="premium-intro-copy">
+            <div className="premium-page-eyebrow">
+              <span className="premium-live-dot" aria-hidden="true" />
+              ELECTORAL INTELLIGENCE / ANALYTICS
+            </div>
+            <h2>Intelligence Overview<span className="premium-heading-accent">.</span></h2>
+            <p>
+              Constituency performance, booth-level insights, geographic analysis
+              and field operations — all in one workspace.
+            </p>
+            <div className="premium-intro-tags">
+              <span><IconPin size={13} /> Uttar Pradesh</span>
+              <span><IconCalendar size={13} /> Election {electionYear}</span>
+              <span><IconAssembly size={13} /> {constituencies.length} Constituencies</span>
+            </div>
+          </div>
+          <div className="premium-intro-action">
+            <div className="premium-intro-emblem" aria-hidden="true"><IconMap size={30} /></div>
+            <span className="premium-intro-overline">GEOSPATIAL WORKSPACE</span>
+            <strong>Explore the electoral landscape</strong>
+            <button
+              type="button"
+              className="premium-intro-map-button"
+              onClick={() => onOpenGIS(selectedAC, selectedVillageId, electionYear, selectedDistrictCode)}
+            >
+              Launch GIS Explorer <span aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </section>
+
         {/* Global KPIs */}
         <section className="global-kpi-ribbon">
           <div className="kpi-mini-card">
@@ -1307,7 +1318,7 @@ export default function LandingDashboard({
             <div className="demarcation-card">
               <div className="demarcation-card-header">
                 <div>
-                  <span className="demarcation-scope-tag" style={{ color: "#38bdf8", borderColor: "rgba(56, 189, 248, 0.3)" }}>
+                  <span className="demarcation-scope-tag" >
                     VILLAGE 1
                   </span>
                   <h3 style={{ display: "flex", alignItems: "center", gap: "6px" }}>
