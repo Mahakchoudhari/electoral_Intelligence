@@ -1296,11 +1296,11 @@
 
 .landing-container .booth-table thead,
 .landing-container .booth-table thead tr {
-  background: #e5eee2 !important;
+  background: #123e2b !important;
 }
 
 .landing-container .booth-table th {
-  color: #17442d !important;
+  color: #fffdf7 !important;
   font-weight: 800 !important;
   border-bottom: 1px solid #c8dbc6 !important;
 }
@@ -1787,7 +1787,7 @@
 .landing-container .booth-table tbody td,
 .landing-container .booth-table tbody td :is(span,strong,b,small,div) {color:#264534!important;}
 .landing-container .booth-table thead th,
-.landing-container .booth-table thead th :is(span,div) {color:#17442d!important;}
+.landing-container .booth-table thead th :is(span,div) {color:#fffdf7!important;}
 .landing-container .search-modal-box,
 .landing-container .search-modal-results {background:#fffdf7!important;color:#254533!important;}
 .landing-container .search-modal-input-wrap,
