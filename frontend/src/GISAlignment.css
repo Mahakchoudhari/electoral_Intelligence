@@ -1898,3 +1898,12 @@ html body #root .app .reference-bottom-bar .reference-bottom-title :is(span,stro
   background:transparent !important;
   box-shadow:none !important;
 }
+
+
+/* Poll Results: Election, Year and Booths with results values */
+.app .assembly-dashboard .dashboard-scroll .overview-grid .overview-card > :last-child,
+.app .assembly-dashboard .dashboard-scroll .overview-grid .overview-card > :last-child * {
+  color: #173e2b !important;
+  -webkit-text-fill-color: #173e2b !important;
+  opacity: 1 !important;
+}
