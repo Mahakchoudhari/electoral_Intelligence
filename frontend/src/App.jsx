@@ -12,6 +12,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "./index.css";
 import "./ElectoralStyles.css";
+import "./GISAlignment.css";
 import LandingDashboard from "./LandingDashboard.jsx";
 import LoginScreen from "./LoginScreen.jsx";
 import { IconChartBar, IconShieldCheck, IconLogOut, IconArrowLeft } from "./Icons.jsx";
