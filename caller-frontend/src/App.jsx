@@ -202,7 +202,29 @@ function ReportBarChart({ data, maxVal = null, valueLabel = "calls" }) {
   );
 }
 
-const blankCall = { has_problem: false, summary: "", category: "", feedback: "" };
+const CALL_RESPONSE_OPTIONS = [
+  { value: "NOT RECEIVE", label: "Not Receive", short: "Not Receive", tone: "slate" },
+  { value: "CALL BACK", label: "Call Back", short: "Call Back", tone: "blue" },
+  { value: "DETAIL NOT SHARE", label: "Detail Not Share", short: "Detail Not Share", tone: "amber" },
+  { value: "EPIC ID NEEDED", label: "EPIC ID Needed", short: "EPIC ID Needed", tone: "orange" },
+  { value: "INVALID NUMBER", label: "Invalid Number", short: "Invalid Number", tone: "red" },
+  { value: "WRONG NUMBER", label: "Wrong Number", short: "Wrong Number", tone: "red" },
+  { value: "VERIFIED", label: "Verified", short: "Verified", tone: "green" },
+  { value: "NOT INTERESTED", label: "Not Interested", short: "Not Interested", tone: "purple" },
+];
+
+function getResponseBadgeMeta(status) {
+  if (!status) return null;
+  const upper = String(status).trim().toUpperCase();
+  return CALL_RESPONSE_OPTIONS.find((opt) => opt.value === upper) || {
+    value: upper,
+    label: upper,
+    short: upper,
+    tone: "slate",
+  };
+}
+
+const blankCall = { has_problem: false, response_status: "", summary: "", category: "", feedback: "" };
 const blankSutraForm = {
   name: "",
   phone: "",
@@ -241,6 +263,8 @@ export default function CallerDashboard() {
   const [villageId, setVillageId] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [neverCalledOnly, setNeverCalledOnly] = useState(false);
+  const [responseFilters, setResponseFilters] = useState([]);
+  const [adminResponseFilter, setAdminResponseFilter] = useState("");
   const [activeContact, setActiveContact] = useState(null);
   const [activeContactCalls, setActiveContactCalls] = useState([]);
   const [loadingCalls, setLoadingCalls] = useState(false);
@@ -250,6 +274,10 @@ export default function CallerDashboard() {
   const [updateSutra, setUpdateSutra] = useState(true);
   const [showPrimaryDetails, setShowPrimaryDetails] = useState(false);
   const [showCustomFlag, setShowCustomFlag] = useState(false);
+  const [showChangeVillage, setShowChangeVillage] = useState(false);
+  const [editVillageId, setEditVillageId] = useState("");
+  const [modalVillages, setModalVillages] = useState([]);
+  const [loadingModalVillages, setLoadingModalVillages] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newContact, setNewContact] = useState(blankNewContact);
   const [addModalVillages, setAddModalVillages] = useState([]);
@@ -431,6 +459,7 @@ export default function CallerDashboard() {
     }
     if (adminProblemFilter === "issues") params.set("has_problem", "true");
     else if (adminProblemFilter === "clear") params.set("has_problem", "false");
+    if (adminResponseFilter) params.set("response_status", adminResponseFilter);
     if (debouncedAdminSearch.trim()) params.set("search", debouncedAdminSearch.trim());
 
     if (showLoading) setAdminLoading(true);
@@ -444,7 +473,7 @@ export default function CallerDashboard() {
       })
       .finally(() => { if (!cancelled && showLoading) setAdminLoading(false); });
     return () => { cancelled = true; };
-  }, [token, currentView, dateFrom, dateTo, callerFilter, adminDistrictFilter, adminAcFilter, selectedAdminAcs, adminProblemFilter, debouncedAdminSearch, signOut]);
+  }, [token, currentView, dateFrom, dateTo, callerFilter, adminDistrictFilter, adminAcFilter, selectedAdminAcs, adminProblemFilter, adminResponseFilter, debouncedAdminSearch, signOut]);
 
   useEffect(() => {
     if (!token || currentView !== "admin") return;
@@ -496,7 +525,7 @@ export default function CallerDashboard() {
 
   function openCall(contact) {
     setActiveContact(contact);
-    setCall({ has_problem: false, summary: "", category: "", feedback: "" });
+    setCall({ has_problem: false, response_status: "", summary: "", category: "", feedback: "" });
     setSutraForm({
       name: contact.name || "",
       phone: contact.phone || "",
@@ -509,6 +538,9 @@ export default function CallerDashboard() {
     setUpdateSutra(true);
     setShowPrimaryDetails(false);
     setShowCustomFlag(!["Reliable", "Doubtful", "Unreliable", ""].includes(contact.flag || ""));
+    setShowChangeVillage(false);
+    setEditVillageId(contact.village_id ? String(contact.village_id) : "");
+    setModalVillages([]);
     setNotice("");
     setPageError("");
     setLoadingCalls(true);
@@ -517,6 +549,50 @@ export default function CallerDashboard() {
       .then(setActiveContactCalls)
       .catch(() => setActiveContactCalls([]))
       .finally(() => setLoadingCalls(false));
+  }
+
+  async function toggleChangeVillage() {
+    if (showChangeVillage) {
+      setShowChangeVillage(false);
+      return;
+    }
+    setShowChangeVillage(true);
+    const targetAcNo = activeContact?.ac_no || acNo;
+    if (!targetAcNo || !token) return;
+    setLoadingModalVillages(true);
+    try {
+      const list = await request(`/api/caller/villages?ac_no=${encodeURIComponent(targetAcNo)}&has_contacts=false`, token);
+      setModalVillages(list);
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setLoadingModalVillages(false);
+    }
+  }
+
+  async function saveContactVillage() {
+    if (!activeContact || !editVillageId) return;
+    if (Number(editVillageId) === activeContact.village_id) {
+      setShowChangeVillage(false);
+      return;
+    }
+    setBusy(true); setPageError("");
+    try {
+      const updated = await request(`/api/caller/sampark-sutras/${activeContact.sid}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ village_id: Number(editVillageId) }),
+      });
+      setContacts((prev) => prev.map((c) => (c.sid === updated.sid ? { ...c, ...updated } : c)));
+      setActiveContact((prev) => ({ ...prev, ...updated }));
+      setShowChangeVillage(false);
+      setNotice(`Updated ${updated.name}'s village to ${updated.village_name || "selected village"}.`);
+      if (acNo) {
+        request(`/api/caller/villages?ac_no=${encodeURIComponent(acNo)}&has_contacts=true`, token)
+          .then(setVillages)
+          .catch(() => {});
+      }
+    } catch (error) { setPageError(error.message); }
+    finally { setBusy(false); }
   }
 
   async function directUpdateSutra() {
@@ -531,6 +607,7 @@ export default function CallerDashboard() {
         epic_id: sutraForm.epic_id.trim() || null,
         social_media: sutraForm.social_media.trim() || null,
         flag: sutraForm.flag.trim() || null,
+        village_id: editVillageId && Number(editVillageId) !== activeContact.village_id ? Number(editVillageId) : undefined,
       };
       const updated = await request(`/api/caller/sampark-sutras/${activeContact.sid}`, token, {
         method: "PATCH",
@@ -556,6 +633,7 @@ export default function CallerDashboard() {
         epic_id: sutraForm.epic_id.trim() || null,
         social_media: sutraForm.social_media.trim() || null,
         flag: sutraForm.flag.trim() || null,
+        village_id: editVillageId && Number(editVillageId) !== activeContact.village_id ? Number(editVillageId) : undefined,
       };
       const targetAcNo = activeContact.ac_no || (acNo ? Number(acNo) : 0);
       const targetVillageId = activeContact.village_id || (villageId ? Number(villageId) : 0);
@@ -576,9 +654,12 @@ export default function CallerDashboard() {
             return {
               ...(result.updated_sutra || c),
               call_count: (c.call_count || 0) + 1,
-              village_name: c.village_name,
-              ac_name: c.ac_name,
-              district_name: c.district_name,
+              last_response_status: result.response_status || c.last_response_status || null,
+              last_call_feedback: call.feedback.trim() || c.last_call_feedback || null,
+              last_call_at: result.created_at || c.last_call_at || null,
+              village_name: result.updated_sutra?.village_name || c.village_name,
+              ac_name: result.updated_sutra?.ac_name || c.ac_name,
+              district_name: result.updated_sutra?.district_name || c.district_name,
             };
           }
           return c;
@@ -664,18 +745,44 @@ export default function CallerDashboard() {
     finally { setAuditLoading(false); }
   }
 
-  // Filtered contacts based on search input and never called filter
+  const toggleResponseFilter = (statusVal) => {
+    setResponseFilters((prev) =>
+      prev.includes(statusVal) ? prev.filter((item) => item !== statusVal) : [...prev, statusVal]
+    );
+  };
+
+  const callerResponseCounts = useMemo(() => {
+    const counts = {};
+    for (const opt of CALL_RESPONSE_OPTIONS) counts[opt.value] = 0;
+    for (const c of contacts) {
+      if (neverCalledOnly && (c.call_count || 0) > 0) continue;
+      if (c.last_response_status && counts[c.last_response_status] !== undefined) {
+        counts[c.last_response_status] += 1;
+      }
+    }
+    return counts;
+  }, [contacts, neverCalledOnly]);
+
+  // Filtered contacts based on search input, never called filter, and response status filters
   const filteredContacts = contacts.filter((c) => {
     if (neverCalledOnly && (c.call_count || 0) > 0) return false;
+    if (responseFilters.length > 0) {
+      if (!c.last_response_status || !responseFilters.includes(c.last_response_status)) {
+        return false;
+      }
+    }
     if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase();
+    const term = searchTerm.trim().toLowerCase();
     return (
       (c.name && c.name.toLowerCase().includes(term)) ||
-      (c.phone && c.phone.includes(term)) ||
+      (c.phone && c.phone.toLowerCase().includes(term)) ||
       (c.fathers_name && c.fathers_name.toLowerCase().includes(term)) ||
       (c.village_name && c.village_name.toLowerCase().includes(term)) ||
       (c.ac_name && c.ac_name.toLowerCase().includes(term)) ||
-      (c.epic_id && c.epic_id.toLowerCase().includes(term))
+      (c.epic_id && c.epic_id.toLowerCase().includes(term)) ||
+      (c.flag && c.flag.toLowerCase().includes(term)) ||
+      (c.last_response_status && c.last_response_status.toLowerCase().includes(term)) ||
+      (c.last_call_feedback && c.last_call_feedback.toLowerCase().includes(term))
     );
   });
 
@@ -742,6 +849,7 @@ export default function CallerDashboard() {
       adminAcFilter ||
       selectedAdminAcs.length > 0 ||
       adminProblemFilter !== "all" ||
+      Boolean(adminResponseFilter) ||
       adminSearchQuery.trim() ||
       dateFrom !== localDate(-13) ||
       dateTo !== localDate(0)
@@ -928,6 +1036,7 @@ export default function CallerDashboard() {
       setAdminAcFilter("");
       setSelectedAdminAcs([]);
       setAdminProblemFilter("all");
+      setAdminResponseFilter("");
       setAdminSearchQuery("");
     };
 
@@ -1125,6 +1234,21 @@ export default function CallerDashboard() {
                   <option value="all">All outcomes</option>
                   <option value="issues">⚠️ Issues reported only</option>
                   <option value="clear">✓ No issue / clear only</option>
+                </select>
+              </label>
+
+              <label>
+                Response category
+                <select
+                  value={adminResponseFilter}
+                  onChange={(event) => setAdminResponseFilter(event.target.value)}
+                >
+                  <option value="">All responses</option>
+                  {CALL_RESPONSE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.value}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>
@@ -1376,6 +1500,12 @@ export default function CallerDashboard() {
                   <span className="admin-chip">
                     Status: <b>{adminProblemFilter === "issues" ? "Issues Only" : "Clear Only"}</b>
                     <button type="button" className="admin-chip-remove" onClick={() => setAdminProblemFilter("all")}>×</button>
+                  </span>
+                )}
+                {adminResponseFilter && (
+                  <span className="admin-chip">
+                    Response: <b>{adminResponseFilter}</b>
+                    <button type="button" className="admin-chip-remove" onClick={() => setAdminResponseFilter("")}>×</button>
                   </span>
                 )}
                 {adminSearchQuery.trim() && (
@@ -1678,11 +1808,18 @@ export default function CallerDashboard() {
                             🕒 {item.work_date} <b>·</b> {item.call_time}
                           </span>
                         </div>
-                        <span
-                          className={`admin-outcome ${item.has_problem ? "outcome-issue" : "outcome-clear"}`}
-                        >
-                          {item.has_problem ? "⚠️ Issue Reported" : "✓ No Issue / Clear"}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          {item.response_status && (
+                            <span className={`response-badge tone-${getResponseBadgeMeta(item.response_status)?.tone || "slate"}`}>
+                              {item.response_status}
+                            </span>
+                          )}
+                          <span
+                            className={`admin-outcome ${item.has_problem ? "outcome-issue" : "outcome-clear"}`}
+                          >
+                            {item.has_problem ? "⚠️ Issue Reported" : "✓ No Issue / Clear"}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="admin-feed-meta-row">
@@ -1930,6 +2067,14 @@ export default function CallerDashboard() {
                                 {[item.village_name, item.assembly_name, item.district_name].filter(Boolean).join(" · ")}
                               </div>
                               <p>{item.summary || "No issue reported"}</p>
+                              {item.response_status && (
+                                <span
+                                  className={`response-badge tone-${getResponseBadgeMeta(item.response_status)?.tone || "slate"}`}
+                                  style={{ marginRight: "6px" }}
+                                >
+                                  {item.response_status}
+                                </span>
+                              )}
                               {item.category && <span className="admin-category">{item.category}</span>}
                               {item.feedback && <div className="admin-feedback">Follow-up: {item.feedback}</div>}
                             </div>
@@ -2847,7 +2992,7 @@ export default function CallerDashboard() {
                   <input
                     type="search"
                     className="caller-search-input"
-                    placeholder="Search by name, phone number, or village…"
+                    placeholder="Search name, phone, EPIC ID, village, or response…"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                   />
@@ -2858,11 +3003,51 @@ export default function CallerDashboard() {
               </div>
             </div>
 
+            {/* Call Response Category Filter Bar */}
+            <div className="caller-response-filter-bar" role="group" aria-label="Filter contacts by last call response">
+              <span className="response-filter-label">Filter by Response:</span>
+              <button
+                type="button"
+                className={`response-filter-pill ${responseFilters.length === 0 && !neverCalledOnly ? "active" : ""}`}
+                onClick={() => { setResponseFilters([]); setNeverCalledOnly(false); }}
+              >
+                All ({contacts.length})
+              </button>
+              {CALL_RESPONSE_OPTIONS.map((opt) => {
+                const active = responseFilters.includes(opt.value);
+                const cnt = callerResponseCounts[opt.value] || 0;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`response-filter-pill tone-${opt.tone} ${active ? "active" : ""}`}
+                    onClick={() => {
+                      if (neverCalledOnly) setNeverCalledOnly(false);
+                      toggleResponseFilter(opt.value);
+                    }}
+                    title={`Filter contacts whose latest call was ${opt.value}`}
+                  >
+                    {opt.value} <span className="response-filter-count">{cnt}</span>
+                  </button>
+                );
+              })}
+              {(responseFilters.length > 0 || neverCalledOnly || searchTerm.trim()) && (
+                <button
+                  type="button"
+                  className="response-filter-clear"
+                  onClick={() => { setResponseFilters([]); setNeverCalledOnly(false); setSearchTerm(""); }}
+                >
+                  ✕ Clear
+                </button>
+              )}
+            </div>
+
             {notice && <div className="caller-success" role="status"><span>✓</span>{notice}<button onClick={() => setNotice("")}>×</button></div>}
 
             <div className="caller-contact-list">
               {filteredContacts.length ? filteredContacts.map((contact) => {
                 const missingCount = countMissingFields(contact);
+                const respMeta = getResponseBadgeMeta(contact.last_response_status);
                 return (
                   <article className="caller-contact-row" key={contact.sid}>
                     <div className="contact-avatar">
@@ -2877,6 +3062,15 @@ export default function CallerDashboard() {
                             {contact.call_count} call{contact.call_count === 1 ? "" : "s"} done
                           </span>
                         ) : null}
+                        {respMeta && (
+                          <span
+                            className={`response-badge tone-${respMeta.tone}`}
+                            style={{ marginLeft: "6px" }}
+                            title={contact.last_call_feedback ? `Last note: ${contact.last_call_feedback}` : respMeta.value}
+                          >
+                            {respMeta.value}
+                          </span>
+                        )}
                       </div>
 
                       <span>
@@ -2926,8 +3120,16 @@ export default function CallerDashboard() {
               }) : (
                 <div className="caller-empty">
                   <span>⌕</span>
-                  <strong>{searchTerm ? `No contacts matching "${searchTerm}"` : "No contacts found here"}</strong>
-                  <p>{searchTerm ? "Check the spelling or try searching another name." : "Click '+ Add New Contact' to add a person to this list."}</p>
+                  <strong>
+                    {searchTerm || responseFilters.length > 0 || neverCalledOnly
+                      ? "No contacts match the active filters"
+                      : "No contacts found here"}
+                  </strong>
+                  <p>
+                    {searchTerm || responseFilters.length > 0 || neverCalledOnly
+                      ? "Try clearing your response filter or search term."
+                      : "Click '+ Add New Contact' to add a person to this list."}
+                  </p>
                 </div>
               )}
             </div>
@@ -2995,11 +3197,17 @@ export default function CallerDashboard() {
                           </article>
                         );
                       }
+                      const pastRespMeta = getResponseBadgeMeta(c.response_status);
                       return (
                         <article className="past-call-entry" key={c.cid}>
                           <div className="past-call-meta">
                             <time>{c.call_time}</time>
                             <span className="past-caller-name">Caller: <b>{c.caller_username}</b></span>
+                            {pastRespMeta && (
+                              <span className={`response-badge tone-${pastRespMeta.tone}`}>
+                                {pastRespMeta.value}
+                              </span>
+                            )}
                             <span className={`admin-outcome ${c.has_problem ? "outcome-issue" : "outcome-clear"}`}>
                               {c.has_problem ? "Problem Reported" : "All Good / No Problem"}
                             </span>
@@ -3021,6 +3229,37 @@ export default function CallerDashboard() {
             </section>
 
             <form onSubmit={submitCall} className="caller-call-form">
+              <div className="call-response-section">
+                <div className="call-response-header">
+                  <span>Call Response Category (कॉल का परिणाम चुनें)</span>
+                  {call.response_status ? (
+                    <span className="badge-present">SELECTED: {call.response_status}</span>
+                  ) : (
+                    <span className="badge-missing">QUICK SELECT</span>
+                  )}
+                </div>
+                <div className="call-response-grid">
+                  {CALL_RESPONSE_OPTIONS.map((opt) => {
+                    const isSelected = call.response_status === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`response-cat-btn tone-${opt.tone} ${isSelected ? "active" : ""}`}
+                        onClick={() =>
+                          setCall((prev) => ({
+                            ...prev,
+                            response_status: prev.response_status === opt.value ? "" : opt.value,
+                          }))
+                        }
+                      >
+                        {isSelected ? "✓ " : ""}{opt.value}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <fieldset className="call-outcome">
                 <legend>Did the person report any problem or complaint? (कोई समस्या है?)</legend>
                 <label className={!call.has_problem ? "outcome-active" : ""}>
@@ -3146,6 +3385,40 @@ export default function CallerDashboard() {
                   )}
                 </>
               )}
+
+              <div className="sutra-change-village-wrap">
+                <button type="button" className="sutra-existing-toggle" onClick={toggleChangeVillage}>
+                  <span>🏘️ Change Village (गाँव बदलें){activeContact.village_name ? ` — ${activeContact.village_name}` : ""}</span>
+                  <span>{showChangeVillage ? "▴ Hide" : "▾ Change"}</span>
+                </button>
+                {showChangeVillage && (
+                  <div className="sutra-change-village-box">
+                    <select
+                      className="sutra-field-input"
+                      value={editVillageId}
+                      disabled={loadingModalVillages || busy}
+                      onChange={(e) => setEditVillageId(e.target.value)}
+                    >
+                      <option value="">
+                        {loadingModalVillages ? "Loading villages…" : "-- Select Village --"}
+                      </option>
+                      {modalVillages.map((v) => (
+                        <option key={v.village_id} value={v.village_id}>
+                          {v.name}{v.contact_count != null ? ` (${v.contact_count})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="sutra-quick-update-btn"
+                      disabled={busy || loadingModalVillages || !editVillageId || Number(editVillageId) === activeContact.village_id}
+                      onClick={saveContactVillage}
+                    >
+                      Save Village
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {pageError && <div className="caller-error" role="alert">{pageError}</div>}
               <div className="caller-form-actions">

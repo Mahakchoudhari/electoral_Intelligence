@@ -42,6 +42,7 @@ class SamparkSutraUpdate(BaseModel):
     epic_id: str | None = Field(default=None, max_length=50)
     social_media: str | None = Field(default=None, max_length=255)
     flag: str | None = Field(default=None, max_length=100)
+    village_id: int | None = None
 
 
 class CreateSamparkSutraIn(BaseModel):
@@ -57,11 +58,63 @@ class CreateSamparkSutraIn(BaseModel):
     flag: str | None = Field(default=None, max_length=100)
 
 
+CALL_RESPONSE_STATUSES: tuple[str, ...] = (
+    "NOT RECEIVE",
+    "CALL BACK",
+    "DETAIL NOT SHARE",
+    "EPIC ID NEEDED",
+    "INVALID NUMBER",
+    "WRONG NUMBER",
+    "VERIFIED",
+    "NOT INTERESTED",
+)
+
+_RESPONSE_ALIASES: dict[str, str] = {
+    "NOT RECIEVE": "NOT RECEIVE",
+    "NOT RECEIVED": "NOT RECEIVE",
+    "NOT RECIEVED": "NOT RECEIVE",
+    "DETAILS NOT SHARE": "DETAIL NOT SHARE",
+    "DETAILS NOT SHARING": "DETAIL NOT SHARE",
+    "DETAIL NOT SHARED": "DETAIL NOT SHARE",
+    "NOT INTRESTED": "NOT INTERESTED",
+    "EPIC ID NEDDED": "EPIC ID NEEDED",
+    "WRONG NO": "WRONG NUMBER",
+    "INVALID NO": "INVALID NUMBER",
+}
+
+
+def normalize_response_status(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = " ".join(value.strip().upper().replace("_", " ").split())
+    if not cleaned:
+        return None
+    canonical = _RESPONSE_ALIASES.get(cleaned, cleaned)
+    if canonical not in CALL_RESPONSE_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid response_status '{value}'. Allowed: {', '.join(CALL_RESPONSE_STATUSES)}",
+        )
+    return canonical
+
+
+def parse_response_status_filter(raw: str | None) -> list[str]:
+    if not raw or not raw.strip():
+        return []
+    items: list[str] = []
+    for part in raw.split(","):
+        norm = normalize_response_status(part)
+        if norm and norm not in items:
+            items.append(norm)
+    return items
+
+
 class CallIn(BaseModel):
     sid: int
     ac_no: int
     village_id: int
     has_problem: bool
+    response_status: str | None = Field(default=None, max_length=60)
     summary: str = Field(default="", max_length=10000)
     category: str = Field(default="", max_length=200)
     feedback: str = Field(default="", max_length=10000)
@@ -338,6 +391,20 @@ async def update_sutra_record(
         fields.append(f"flag = ${idx}")
         values.append(data.flag.strip() or None)
         idx += 1
+    if data.village_id is not None:
+        village_row = await pool.fetchrow(
+            "SELECT village_id, ac_no FROM public.villages WHERE village_id = $1",
+            data.village_id,
+        )
+        if village_row is None:
+            raise HTTPException(status_code=422, detail="Selected village does not exist")
+        fields.append(f"village_id = ${idx}")
+        values.append(data.village_id)
+        idx += 1
+        if village_row["ac_no"] is not None:
+            fields.append(f"ac_no = ${idx}")
+            values.append(village_row["ac_no"])
+            idx += 1
 
     if fields:
         values.append(sid)
@@ -354,7 +421,7 @@ async def update_sutra_record(
 
     # Record changes in audit log
     changes: dict[str, dict[str, Any]] = {}
-    for key in ("name", "phone", "fathers_name", "age", "caste", "epic_id", "social_media", "flag"):
+    for key in ("name", "phone", "fathers_name", "age", "caste", "epic_id", "social_media", "flag", "village_id", "ac_no"):
         if row_before[key] != row_after[key]:
             changes[key] = {"before": row_before[key], "after": row_after[key]}
     if changes and caller:
@@ -370,6 +437,18 @@ async def update_sutra_record(
             details={"changes": changes},
         )
 
+    loc = await pool.fetchrow(
+        """SELECT v.name AS village_name,
+                  COALESCE(a.geojson_name, a.name) AS ac_name,
+                  d.name AS district_name
+           FROM public.villages v
+           LEFT JOIN public.ac a ON a.ac_no = COALESCE($2, v.ac_no)
+           LEFT JOIN public.districts d ON d.district_code = a.district_code
+           WHERE v.village_id = $1""",
+        row_after["village_id"],
+        row_after["ac_no"],
+    )
+
     return {
         "sid": row_after["sid"],
         "ac_no": row_after["ac_no"],
@@ -382,6 +461,9 @@ async def update_sutra_record(
         "epic_id": row_after["epic_id"],
         "social_media": row_after["social_media"],
         "flag": row_after["flag"],
+        "village_name": loc["village_name"] if loc else None,
+        "ac_name": loc["ac_name"] if loc else None,
+        "district_name": loc["district_name"] if loc else None,
     }
 
 
@@ -391,6 +473,7 @@ async def list_sampark_sutras(
     ac_no: int | None = None,
     district_code: int | None = None,
     never_called: bool = False,
+    response_status: str | None = None,
     search: str | None = None,
     limit: int = 5000,
     request: Request = None,
@@ -417,9 +500,19 @@ async def list_sampark_sutras(
     if never_called:
         conditions.append("NOT EXISTS (SELECT 1 FROM public.\"call\" c WHERE c.sid = ss.sid)")
 
+    parsed_statuses = parse_response_status_filter(response_status)
+    if parsed_statuses:
+        conditions.append(f"lc.last_response_status = ANY(${idx}::text[])")
+        params.append(parsed_statuses)
+        idx += 1
+
     if search and search.strip():
         term = f"%{search.strip()}%"
-        conditions.append(f"(ss.name ILIKE ${idx} OR ss.phone ILIKE ${idx} OR ss.fathers_name ILIKE ${idx})")
+        conditions.append(
+            f"(ss.name ILIKE ${idx} OR ss.phone ILIKE ${idx} OR ss.fathers_name ILIKE ${idx} "
+            f"OR ss.\"EPIC_ID\" ILIKE ${idx} OR v.name ILIKE ${idx} "
+            f"OR lc.last_response_status ILIKE ${idx} OR lc.last_call_feedback ILIKE ${idx})"
+        )
         params.append(term)
         idx += 1
 
@@ -431,11 +524,23 @@ async def list_sampark_sutras(
                v.name AS village_name,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                d.name AS district_name,
-               (SELECT count(*) FROM public."call" c WHERE c.sid = ss.sid) AS call_count
+               (SELECT count(*) FROM public."call" c WHERE c.sid = ss.sid) AS call_count,
+               lc.last_response_status,
+               lc.last_call_feedback,
+               lc.last_call_at
         FROM sampark_sutra ss
         LEFT JOIN villages v ON v.village_id = ss.village_id
         LEFT JOIN ac a ON a.ac_no = COALESCE(ss.ac_no, v.ac_no)
         LEFT JOIN districts d ON d.district_code = a.district_code
+        LEFT JOIN LATERAL (
+            SELECT c.response_status AS last_response_status,
+                   c.feedback AS last_call_feedback,
+                   c.created_at AS last_call_at
+            FROM public."call" c
+            WHERE c.sid = ss.sid
+            ORDER BY c.created_at DESC, c.cid DESC
+            LIMIT 1
+        ) lc ON TRUE
         {where_clause}
         ORDER BY ss.name NULLS LAST, ss.sid
         LIMIT {max(1, min(limit, 10000))}
@@ -458,6 +563,9 @@ async def list_sampark_sutras(
             "ac_name": row["ac_name"],
             "district_name": row["district_name"],
             "call_count": row["call_count"],
+            "last_response_status": row["last_response_status"],
+            "last_call_feedback": row["last_call_feedback"],
+            "last_call_at": row["last_call_at"].isoformat() if row["last_call_at"] else None,
         }
         for row in rows
     ]
@@ -686,13 +794,13 @@ async def get_contact_calls(
     rows = await pool.fetch(
         """SELECT c.cid, c.sid, c.created_at,
                   to_char(timezone('Asia/Kolkata', c.created_at), 'DD Mon YYYY, HH24:MI') AS call_time,
-                  c.summary, c.category, c.feedback, c.provider,
+                  c.summary, c.category, c.feedback, c.response_status, c.provider,
                   lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive') AS has_problem,
                   u.username AS caller_username
            FROM public."call" c
            LEFT JOIN public.call_centre_user u ON u.pid = c.caller_pid
            WHERE c.sid = $1
-           ORDER BY c.created_at DESC""",
+           ORDER BY c.created_at DESC, c.cid DESC""",
         sid,
     )
     return [
@@ -705,6 +813,7 @@ async def get_contact_calls(
             "summary": r["summary"],
             "category": r["category"],
             "feedback": r["feedback"],
+            "response_status": r["response_status"],
             "has_problem": r["has_problem"],
             "provider": r["provider"],
         }
@@ -728,21 +837,36 @@ async def create_call(
     payload: CallIn, request: Request, caller: dict[str, Any] = Depends(require_caller),
 ) -> dict[str, Any]:
     pool = get_pool(request)
-    sutra = await pool.fetchrow(
-        """SELECT ss.sid, ss.ac_no, ss.village_id FROM sampark_sutra ss
-           JOIN villages v ON v.village_id = ss.village_id
-           WHERE ss.sid = $1 AND ss.village_id = $2 AND v.ac_no = $3""",
-        payload.sid, payload.village_id, payload.ac_no,
-    )
-    if sutra is None:
-        raise HTTPException(status_code=422, detail="Sampark Sutra does not match the selected village and AC")
     if payload.has_problem and not payload.summary.strip():
         raise HTTPException(status_code=422, detail="Add a short summary for a reported issue")
+
+    response_status = normalize_response_status(payload.response_status)
+
+    updated_sutra = None
+    effective_ac_no = payload.ac_no
+    effective_village_id = payload.village_id
+
+    if payload.update_sutra and payload.sutra_data is not None and payload.sutra_data.village_id is not None:
+        updated_sutra = await update_sutra_record(pool, payload.sid, payload.sutra_data, caller=caller)
+        effective_ac_no = updated_sutra["ac_no"]
+        effective_village_id = updated_sutra["village_id"]
+    else:
+        sutra = await pool.fetchrow(
+            """SELECT ss.sid, ss.ac_no, ss.village_id FROM sampark_sutra ss
+               JOIN villages v ON v.village_id = ss.village_id
+               WHERE ss.sid = $1 AND ss.village_id = $2 AND v.ac_no = $3""",
+            payload.sid, payload.village_id, payload.ac_no,
+        )
+        if sutra is None:
+            raise HTTPException(status_code=422, detail="Sampark Sutra does not match the selected village and AC")
 
     call_id = f"caller-{secrets.token_urlsafe(18)}"
     summary = payload.summary.strip()
     if not summary and not payload.has_problem:
-        summary = "Profile verified & missing details updated" if payload.update_sutra else "No issue reported"
+        if response_status and not payload.update_sutra:
+            summary = f"Response: {response_status}"
+        else:
+            summary = "Profile verified & missing details updated" if payload.update_sutra else "No issue reported"
     category = payload.category.strip()
     if not category and not payload.has_problem:
         category = "Profile & Information"
@@ -750,16 +874,16 @@ async def create_call(
     row = await pool.fetchrow(
         """INSERT INTO public."call" (
                provider, provider_call_id, created_at, summary, category,
-               sid, ac_no, village_id, caller_pid, flag, feedback
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING cid, created_at""",
+               sid, ac_no, village_id, caller_pid, flag, feedback, response_status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING cid, created_at""",
         "caller-dashboard", call_id, datetime.now(timezone.utc),
         summary or None, category or None,
-        payload.sid, payload.ac_no, payload.village_id, caller["pid"],
+        payload.sid, effective_ac_no, effective_village_id, caller["pid"],
         "true" if payload.has_problem else "false", payload.feedback.strip() or None,
+        response_status,
     )
 
-    updated_sutra = None
-    if payload.update_sutra and payload.sutra_data is not None:
+    if updated_sutra is None and payload.update_sutra and payload.sutra_data is not None:
         updated_sutra = await update_sutra_record(pool, payload.sid, payload.sutra_data, caller=caller)
 
     return {
@@ -767,6 +891,7 @@ async def create_call(
         "call_id": call_id,
         "created_at": row["created_at"].isoformat(),
         "caller_pid": caller["pid"],
+        "response_status": response_status,
         "updated_sutra": updated_sutra,
     }
 
@@ -780,6 +905,7 @@ async def fetch_filtered_admin_calls(
     ac_no: int | None = None,
     ac_nos: list[int] | None = None,
     has_problem: bool | None = None,
+    response_statuses: list[str] | None = None,
     search: str | None = None,
 ) -> list[asyncpg.Record]:
     conditions = ["c.caller_pid IS NOT NULL"]
@@ -821,12 +947,18 @@ async def fetch_filtered_admin_calls(
         else:
             conditions.append("lower(COALESCE(c.flag, '')) NOT IN ('true', '1', 'yes', 'problem', 'substantive')")
 
+    if response_statuses:
+        conditions.append(f"c.response_status = ANY(${idx}::text[])")
+        params.append(response_statuses)
+        idx += 1
+
     if search and search.strip():
         term = f"%{search.strip()}%"
         conditions.append(
             f"(u.username ILIKE ${idx} OR ss.name ILIKE ${idx} OR ss.phone ILIKE ${idx} "
             f"OR v.name ILIKE ${idx} OR c.summary ILIKE ${idx} OR c.category ILIKE ${idx} "
-            f"OR c.feedback ILIKE ${idx} OR a.name ILIKE ${idx} OR d.name ILIKE ${idx} "
+            f"OR c.feedback ILIKE ${idx} OR c.response_status ILIKE ${idx} "
+            f"OR a.name ILIKE ${idx} OR d.name ILIKE ${idx} "
             f"OR CAST(COALESCE(c.ac_no, ss.ac_no) AS text) ILIKE ${idx})"
         )
         params.append(term)
@@ -841,7 +973,7 @@ async def fetch_filtered_admin_calls(
                to_char(timezone('Asia/Kolkata', c.created_at), 'HH24:MI') AS call_time,
                to_char(timezone('Asia/Kolkata', c.created_at), 'YYYY-MM-DD HH24:MI:SS') AS created_at_formatted,
                c.created_at,
-               c.summary, c.category, c.feedback, c.provider,
+               c.summary, c.category, c.feedback, c.response_status, c.provider,
                lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive') AS has_problem,
                ss.name AS sampark_sutra_name, ss.phone AS sampark_sutra_phone,
                v.name AS village_name,
@@ -871,6 +1003,7 @@ async def admin_activity(
     ac_no: int | None = None,
     ac_nos: str | None = None,
     has_problem: bool | None = None,
+    response_status: str | None = None,
     search: str | None = None,
     _: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -886,6 +1019,8 @@ async def admin_activity(
         except ValueError:
             parsed_ac_nos = None
 
+    parsed_response_statuses = parse_response_status_filter(response_status)
+
     rows = await fetch_filtered_admin_calls(
         pool=pool,
         date_from=date_from,
@@ -895,12 +1030,14 @@ async def admin_activity(
         ac_no=ac_no,
         ac_nos=parsed_ac_nos,
         has_problem=has_problem,
+        response_statuses=parsed_response_statuses or None,
         search=search,
     )
 
     groups: dict[tuple[int, str, date], dict[str, Any]] = {}
     caller_summary_map: dict[int, dict[str, Any]] = {}
     category_counts: dict[str, dict[str, int]] = {}
+    response_counts: dict[str, int] = {status: 0 for status in CALL_RESPONSE_STATUSES}
     assembly_counts: dict[str, int] = {}
     district_counts: dict[str, int] = {}
     all_calls: list[dict[str, Any]] = []
@@ -958,11 +1095,14 @@ async def admin_activity(
             "summary": row["summary"],
             "category": row["category"] or "General / Uncategorized",
             "feedback": row["feedback"],
+            "response_status": row["response_status"],
             "has_problem": has_problem,
             "provider": row["provider"],
         }
         group["calls"].append(call_item)
         all_calls.append(call_item)
+        if row["response_status"] in response_counts:
+            response_counts[row["response_status"]] += 1
 
         c_stat = caller_summary_map.setdefault(row["caller_pid"], {
             "caller_pid": row["caller_pid"],
@@ -1102,6 +1242,7 @@ async def admin_activity(
             "top_categories": sorted_categories[:12],
             "top_assemblies": sorted_assemblies[:12],
             "top_districts": sorted_districts[:12],
+            "response_counts": response_counts,
         },
         "caller_stats": caller_stats,
         "daily_activity": list(groups.values()),
@@ -1120,6 +1261,7 @@ async def export_admin_report(
     ac_no: int | None = None,
     ac_nos: str | None = None,
     has_problem: bool | None = None,
+    response_status: str | None = None,
     search: str | None = None,
     _: dict[str, Any] = Depends(require_admin),
 ) -> Response:
@@ -1131,6 +1273,8 @@ async def export_admin_report(
         except ValueError:
             parsed_ac_nos = None
 
+    parsed_response_statuses = parse_response_status_filter(response_status)
+
     rows = await fetch_filtered_admin_calls(
         pool=pool,
         date_from=date_from,
@@ -1140,6 +1284,7 @@ async def export_admin_report(
         ac_no=ac_no,
         ac_nos=parsed_ac_nos,
         has_problem=has_problem,
+        response_statuses=parsed_response_statuses or None,
         search=search,
     )
     output = io.StringIO()
@@ -1159,6 +1304,7 @@ async def export_admin_report(
         "Sampark Sutra Name",
         "Contact Phone",
         "Call Outcome",
+        "Response Status",
         "Category",
         "Call Summary",
         "Feedback / Notes",
@@ -1177,6 +1323,7 @@ async def export_admin_report(
             row["sampark_sutra_name"] or "",
             row["sampark_sutra_phone"] or "",
             "Issue Reported" if row["has_problem"] else "No Issue / Clear",
+            row["response_status"] or "",
             row["category"] or "",
             row["summary"] or "",
             row["feedback"] or "",
