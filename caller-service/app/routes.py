@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import csv
 import io
+from bisect import bisect_left, bisect_right
 import hmac
 import hashlib
 import json
 import secrets
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import asyncpg
@@ -305,7 +306,7 @@ async def list_assemblies(
 async def list_villages(
     ac_no: int,
     request: Request,
-    has_contacts: bool = True,
+    has_contacts: bool = False,
     _: dict[str, Any] = Depends(require_user),
 ):
     pool = get_pool(request)
@@ -967,7 +968,7 @@ async def fetch_filtered_admin_calls(
     where_clause = "WHERE " + " AND ".join(conditions)
 
     query = f"""
-        SELECT c.caller_pid, u.username,
+        SELECT c.sid, c.caller_pid, u.username,
                timezone('Asia/Kolkata', c.created_at)::date AS work_date,
                c.cid,
                to_char(timezone('Asia/Kolkata', c.created_at), 'HH24:MI') AS call_time,
@@ -991,6 +992,196 @@ async def fetch_filtered_admin_calls(
         ORDER BY work_date DESC, u.username, c.created_at DESC, c.cid DESC
     """
     return await pool.fetch(query, *params)
+
+
+def normalize_phone_for_call_check(value: str | None) -> str:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    # Caller exports use ten-digit Indian numbers; database records may include +91.
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+@router.post("/admin/verify-dialer-report")
+async def verify_dialer_report(
+    request: Request,
+    filename: str | None = None,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """Compare missed/callback database call records with a caller-software CSV."""
+    if not filename or not filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=422, detail="Upload a .csv caller report")
+    content = await request.body()
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV is too large (maximum 10 MB)")
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = content.decode("cp1252")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail="CSV text encoding is not supported") from exc
+
+    reader = csv.DictReader(io.StringIO(text))
+    required = {"Date Time", "CallerID", "Call Type", "CallStatus"}
+    headers = {str(name or "").strip() for name in (reader.fieldnames or [])}
+    if not required.issubset(headers):
+        missing = ", ".join(sorted(required - headers))
+        raise HTTPException(status_code=422, detail=f"CSV is missing required columns: {missing}")
+
+    report_rows: list[dict[str, Any]] = []
+    rejected_rows = 0
+    for line_number, raw in enumerate(reader, start=2):
+        row = {str(k or "").strip(): (v or "").strip() for k, v in raw.items()}
+        if not any(row.values()):
+            continue
+        if row.get("Call Type", "").casefold() != "outgoing":
+            continue
+        phone = normalize_phone_for_call_check(row.get("CallerID"))
+        raw_time = row.get("Date Time", "")
+        try:
+            # Caller reports use local wall time without a timezone, in Asia/Kolkata.
+            dialed_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if dialed_at.tzinfo is not None:
+                ist = timezone(timedelta(hours=5, minutes=30))
+                dialed_at = dialed_at.astimezone(ist).replace(tzinfo=None)
+        except ValueError:
+            rejected_rows += 1
+            continue
+        if len(phone) != 10:
+            rejected_rows += 1
+            continue
+        report_rows.append({
+            "line": line_number,
+            "phone": phone,
+            "dialed_at": dialed_at,
+            "call_status": row.get("CallStatus", "").strip(),
+        })
+        if len(report_rows) > 100000:
+            raise HTTPException(status_code=413, detail="CSV has more than 100,000 outgoing rows")
+
+    if not report_rows:
+        raise HTTPException(status_code=422, detail="No valid outgoing call rows found in this CSV")
+
+    phones = sorted({row["phone"] for row in report_rows})
+    report_start_day = min(row["dialed_at"].date() for row in report_rows)
+    report_end_day = max(row["dialed_at"].date() for row in report_rows)
+    min_day = report_start_day - timedelta(days=1)
+    max_day = report_end_day + timedelta(days=1)
+    records = await get_pool(request).fetch(
+        """SELECT c.cid, c.sid, c.created_at,
+                  timezone('Asia/Kolkata', c.created_at) AS local_created_at,
+                  c.response_status, c.feedback, ss.phone, ss.name AS contact_name,
+                  u.username AS caller_username
+           FROM public."call" c
+           JOIN public.sampark_sutra ss ON ss.sid = c.sid
+           LEFT JOIN public.call_centre_user u ON u.pid = c.caller_pid
+           WHERE right(regexp_replace(COALESCE(ss.phone, ''), '\\D', '', 'g'), 10) = ANY($1::text[])
+             AND timezone('Asia/Kolkata', c.created_at)::date BETWEEN $2::date AND $3::date
+           ORDER BY c.created_at, c.cid""",
+        phones, min_day, max_day,
+    )
+
+    # Group and sort report attempts first so large daily exports avoid a full
+    # database-calls x CSV-rows comparison.
+    reports_by_phone: dict[str, list[tuple[datetime, int]]] = {}
+    for report_index, report in enumerate(report_rows):
+        reports_by_phone.setdefault(report["phone"], []).append((report["dialed_at"], report_index))
+    for phone_reports in reports_by_phone.values():
+        phone_reports.sort()
+
+    # Assign each dialer row to at most one database record (closest timestamp wins).
+    candidates: list[tuple[float, int, int]] = []
+    for db_index, record in enumerate(records):
+        phone = normalize_phone_for_call_check(record["phone"])
+        db_time = record["local_created_at"].replace(tzinfo=None)
+        phone_reports = reports_by_phone.get(phone, [])
+        start = bisect_left(phone_reports, (db_time - timedelta(minutes=30), -1))
+        end = bisect_right(phone_reports, (db_time + timedelta(minutes=30), 10**12))
+        for dialed_at, report_index in phone_reports[start:end]:
+            delta = abs((db_time - dialed_at).total_seconds())
+            candidates.append((delta, db_index, report_index))
+    candidates.sort()
+    db_to_report: dict[int, int] = {}
+    used_report_rows: set[int] = set()
+    for _, db_index, report_index in candidates:
+        if db_index not in db_to_report and report_index not in used_report_rows:
+            db_to_report[db_index] = report_index
+            used_report_rows.add(report_index)
+
+    checks = []
+    counts = {"matched": 0, "consistent": 0, "conflict": 0, "not_connected": 0, "answered": 0, "other_status": 0, "missing": 0}
+    report_scope_indexes = [
+        db_index
+        for db_index, record in enumerate(records)
+        if record["response_status"] in {"NOT RECEIVE", "CALL BACK"}
+        and (
+            report_start_day <= record["local_created_at"].date() <= report_end_day
+            or db_index in db_to_report
+        )
+    ]
+
+    for db_index in report_scope_indexes:
+        record = records[db_index]
+        report = report_rows[db_to_report[db_index]] if db_index in db_to_report else None
+        if report is None:
+            result = "no_dialer_match"
+            conflict_reason = "No outgoing dialer attempt for this phone within 30 minutes."
+            counts["missing"] += 1
+        else:
+            counts["matched"] += 1
+            status = report["call_status"].casefold()
+            disconnected = status in {"not connected", "failed", "busy", "no answer", "no answer/reject"}
+            answered = status == "answered"
+            if disconnected:
+                counts["not_connected"] += 1
+            elif answered:
+                counts["answered"] += 1
+            else:
+                counts["other_status"] += 1
+            expected_not_connected = record["response_status"] == "NOT RECEIVE" and disconnected
+            expected_callback = record["response_status"] == "CALL BACK" and answered
+            if expected_not_connected or expected_callback:
+                result = "consistent"
+                counts["consistent"] += 1
+            else:
+                result = "status_conflict"
+                conflict_reason = (
+                    f"Database says {record['response_status']}; caller report says {report['call_status'] or 'no status'}."
+                )
+                counts["conflict"] += 1
+        # Keep the result focused on accountability exceptions. Consistent calls
+        # are counted above but do not need to be reviewed or exported.
+        if result == "consistent":
+            continue
+        checks.append({
+            "call_id": record["cid"],
+            "sid": record["sid"],
+            "contact_name": record["contact_name"] or "Unknown contact",
+            "phone": record["phone"],
+            "database_time": record["local_created_at"].strftime("%Y-%m-%d %H:%M:%S"),
+            "response_status": record["response_status"],
+            "caller": record["caller_username"] or "Unknown caller",
+            "result": result,
+            "conflict_reason": conflict_reason,
+            "csv_line": report["line"] if report else None,
+            "csv_time": report["dialed_at"].strftime("%Y-%m-%d %H:%M:%S") if report else None,
+            "csv_status": report["call_status"] if report else None,
+        })
+    checks.sort(key=lambda item: (
+        1 if item["result"] == "status_conflict" else 0,
+        item["database_time"],
+    ), reverse=True)
+    return {
+        "filename": filename,
+        "report_rows": len(report_rows),
+        "report_start_date": report_start_day.isoformat(),
+        "report_end_date": report_end_day.isoformat(),
+        "rejected_rows": rejected_rows,
+        "eligible_database_calls": len(report_scope_indexes),
+        "counts": counts,
+        "checks": checks,
+        "matching_window_minutes": 30,
+        "checked_statuses": ["NOT RECEIVE", "CALL BACK"],
+    }
 
 
 @router.get("/admin/activity")
@@ -1079,6 +1270,7 @@ async def admin_activity(
 
         call_item = {
             "report_id": row["cid"],
+            "sid": row["sid"],
             "call_time": row["call_time"],
             "created_at_formatted": row["created_at_formatted"],
             "created_at": row["created_at"].isoformat() if row["created_at"] else None,

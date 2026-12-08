@@ -13,11 +13,13 @@ const localDate = (offset = 0) => {
 
 async function request(path, token, options = {}) {
   let response;
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  const isBlob = typeof Blob !== "undefined" && options.body instanceof Blob;
   try {
     response = await fetch(`${API}${path}`, {
       ...options,
       headers: {
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.body && !isFormData && !isBlob ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers,
       },
@@ -41,6 +43,21 @@ async function request(path, token, options = {}) {
     throw new Error(detail || "Request failed. Please try again.");
   }
   return payload;
+}
+
+function ActionIcon({ name, size = 15 }) {
+  const paths = {
+    phone: <><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.2 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.9.33 1.78.62 2.63a2 2 0 0 1-.45 2.11L8 9.74a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.85.29 1.73.5 2.63.62A2 2 0 0 1 22 16.92Z" /></>,
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    check: <><path d="m5 12 4 4L19 6" /></>,
+    download: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5M12 15V3" /></>,
+    file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h8" /></>,
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.6 9A7 7 0 0 1 17.3 6.4L20 12M4 12l2.7 5.6A7 7 0 0 0 18.4 15" /></>,
+    clipboard: <><rect x="5" y="4" width="14" height="18" rx="2" /><path d="M9 4.5h6a1.5 1.5 0 0 0-3-1.5h0a1.5 1.5 0 0 0-3 1.5ZM9 12h6M9 16h6" /></>,
+    logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5M21 12H9" /></>,
+    chart: <><path d="M3 3v18h18" /><path d="m19 9-5 5-4-4-5 5" /></>,
+  };
+  return <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
 function downloadCallsCSV(calls, filename) {
@@ -96,6 +113,33 @@ function downloadCallsCSV(calls, filename) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function downloadVerificationExceptionsCSV(checks, filename) {
+  const headers = ["Result", "Conflict Detail", "Database Call ID", "Sampark Sutra", "Phone", "Caller", "Database Remark", "Database Time (IST)", "Caller Software Status", "Caller Software Time", "CSV Row"];
+  const escapeCSV = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const rows = checks.map((item) => [
+    item.result === "status_conflict" ? "Status conflict" : "No dialer match",
+    item.conflict_reason,
+    item.call_id,
+    item.contact_name,
+    item.phone,
+    item.caller,
+    item.response_status,
+    item.database_time,
+    item.csv_status,
+    item.csv_time,
+    item.csv_line,
+  ].map(escapeCSV).join(","));
+  const blob = new Blob(["\uFEFF", [headers.map(escapeCSV).join(","), ...rows].join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
   URL.revokeObjectURL(url);
 }
 
@@ -249,11 +293,12 @@ const blankNewContact = {
 export default function CallerDashboard() {
   const [token, setToken] = useState(() => sessionStorage.getItem("caller-token") || "");
   const [role, setRole] = useState(() => sessionStorage.getItem("caller-role") || "");
-  const [portalMode, setPortalMode] = useState(() => sessionStorage.getItem("caller-portal-mode") || "");
-  const currentView = portalMode || (role === "admin" ? "admin" : "caller");
+  const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
+  const pathView = currentPath === "/admin" ? "admin" : currentPath === "/caller" ? "caller" : "";
+  const currentView = pathView || (role === "admin" ? "admin" : "caller");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [isAdminLogin, setIsAdminLogin] = useState(false);
+  const isAdminLogin = currentPath === "/admin";
   const [districts, setDistricts] = useState([]);
   const [assemblies, setAssemblies] = useState([]);
   const [villages, setVillages] = useState([]);
@@ -309,9 +354,19 @@ export default function CallerDashboard() {
   const [debouncedAdminSearch, setDebouncedAdminSearch] = useState("");
   const [adminActiveTab, setAdminActiveTab] = useState("feed");
   const [adminSelectedCall, setAdminSelectedCall] = useState(null);
+  const [showSamparkSutraDetails, setShowSamparkSutraDetails] = useState(false);
+  const [samparkSutraDetails, setSamparkSutraDetails] = useState(null);
+  const [samparkSutraCalls, setSamparkSutraCalls] = useState([]);
+  const [samparkSutraDetailsLoading, setSamparkSutraDetailsLoading] = useState(false);
+  const [samparkSutraDetailsError, setSamparkSutraDetailsError] = useState("");
   const [adminAssemblies, setAdminAssemblies] = useState([]);
   const [adminExporting, setAdminExporting] = useState(false);
   const [adminNotice, setAdminNotice] = useState("");
+  const [dialerVerification, setDialerVerification] = useState(null);
+  const [dialerVerificationLoading, setDialerVerificationLoading] = useState(false);
+  const [dialerVerificationError, setDialerVerificationError] = useState("");
+  const [dialerExceptionFilters, setDialerExceptionFilters] = useState({ type: "all", response: "all", dialerStatus: "all", search: "" });
+  const dialerReportInputRef = useRef(null);
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
   const [newUserData, setNewUserData] = useState({ username: "", password: "", role: "caller" });
   const [createUserError, setCreateUserError] = useState("");
@@ -326,9 +381,29 @@ export default function CallerDashboard() {
     sessionStorage.removeItem("caller-portal-mode");
     setToken(""); setDistricts([]); setAssemblies([]); setVillages([]); setContacts([]);
     setRole("");
-    setPortalMode("");
     setDistrictCode(""); setAcNo(""); setVillageId(""); setActiveContact(null);
   }, []);
+
+  async function openSamparkSutraDetails(sid) {
+    if (!sid) return;
+    setShowSamparkSutraDetails(true);
+    setSamparkSutraDetails(null);
+    setSamparkSutraCalls([]);
+    setSamparkSutraDetailsLoading(true);
+    setSamparkSutraDetailsError("");
+    try {
+      const [details, calls] = await Promise.all([
+        request(`/api/caller/sampark-sutras/${sid}`, token),
+        request(`/api/caller/sampark-sutras/${sid}/calls`, token),
+      ]);
+      setSamparkSutraDetails(details);
+      setSamparkSutraCalls(calls);
+    } catch (error) {
+      setSamparkSutraDetailsError(error.message);
+    } finally {
+      setSamparkSutraDetailsLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (!token) return;
@@ -346,7 +421,7 @@ export default function CallerDashboard() {
 
   useEffect(() => {
     if (!token || !acNo) { setVillages([]); setVillageId(""); return; }
-    request(`/api/caller/villages?ac_no=${encodeURIComponent(acNo)}&has_contacts=true`, token)
+    request(`/api/caller/villages?ac_no=${encodeURIComponent(acNo)}&has_contacts=false`, token)
       .then(setVillages).catch((error) => setPageError(error.message));
   }, [token, acNo]);
 
@@ -494,11 +569,8 @@ export default function CallerDashboard() {
       const initialPortal = isAdminLogin ? "admin" : "caller";
       sessionStorage.setItem("caller-token", result.access_token);
       sessionStorage.setItem("caller-role", result.role);
-      sessionStorage.setItem("caller-portal-mode", initialPortal);
-      setToken(result.access_token);
-      setRole(result.role);
-      setPortalMode(initialPortal);
-      setPassword("");
+      sessionStorage.removeItem("caller-portal-mode");
+      window.location.assign(initialPortal === "admin" ? "/admin" : "/caller");
     } catch (error) { setLoginError(error.message); }
     finally { setBusy(false); }
   }
@@ -587,7 +659,7 @@ export default function CallerDashboard() {
       setShowChangeVillage(false);
       setNotice(`Updated ${updated.name}'s village to ${updated.village_name || "selected village"}.`);
       if (acNo) {
-        request(`/api/caller/villages?ac_no=${encodeURIComponent(acNo)}&has_contacts=true`, token)
+        request(`/api/caller/villages?ac_no=${encodeURIComponent(acNo)}&has_contacts=false`, token)
           .then(setVillages)
           .catch(() => {});
       }
@@ -786,6 +858,22 @@ export default function CallerDashboard() {
     );
   });
 
+  const filteredDialerExceptions = useMemo(() => {
+    const checks = dialerVerification?.checks || [];
+    const term = dialerExceptionFilters.search.trim().toLowerCase();
+    const notConnectedStatuses = new Set(["not connected", "failed", "busy", "no answer", "no answer/reject"]);
+    return checks.filter((item) => {
+      if (dialerExceptionFilters.type !== "all" && item.result !== dialerExceptionFilters.type) return false;
+      if (dialerExceptionFilters.response !== "all" && item.response_status !== dialerExceptionFilters.response) return false;
+      if (dialerExceptionFilters.dialerStatus === "no_match" && item.result !== "no_dialer_match") return false;
+      if (dialerExceptionFilters.dialerStatus === "answered" && item.csv_status?.trim().toLowerCase() !== "answered") return false;
+      if (dialerExceptionFilters.dialerStatus === "not_connected" && !notConnectedStatuses.has(item.csv_status?.trim().toLowerCase())) return false;
+      if (dialerExceptionFilters.dialerStatus === "other" && (item.result === "no_dialer_match" || item.csv_status?.trim().toLowerCase() === "answered" || notConnectedStatuses.has(item.csv_status?.trim().toLowerCase()))) return false;
+      if (term && ![item.contact_name, item.phone, item.caller, item.conflict_reason, item.response_status, item.csv_status].some((value) => String(value || "").toLowerCase().includes(term))) return false;
+      return true;
+    });
+  }, [dialerVerification, dialerExceptionFilters]);
+
   // Calculate active level title
   const activeLevelInfo = villageId
     ? { level: "VILLAGE ROSTER", name: villages.find((v) => String(v.village_id) === String(villageId))?.name || "Village" }
@@ -810,7 +898,7 @@ export default function CallerDashboard() {
         </form>
         <div className="caller-auth-switch">
           {isAdminLogin ? "Looking for caller sign in?" : "Administrator?"}{" "}
-          <button type="button" onClick={() => { setIsAdminLogin((prev) => !prev); setLoginError(""); }}>
+          <button type="button" onClick={() => window.location.assign(isAdminLogin ? "/caller" : "/admin")}>
             {isAdminLogin ? "Caller sign in" : "Admin sign in"}
           </button>
         </div>
@@ -1028,6 +1116,28 @@ export default function CallerDashboard() {
       }
     };
 
+    const handleDialerReportUpload = async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      setDialerVerificationLoading(true);
+      setDialerVerificationError("");
+      setDialerVerification(null);
+      setDialerExceptionFilters({ type: "all", response: "all", dialerStatus: "all", search: "" });
+      try {
+        const result = await request(`/api/caller/admin/verify-dialer-report?filename=${encodeURIComponent(file.name)}`, token, {
+          method: "POST",
+          body: file,
+          headers: { "Content-Type": "text/csv" },
+        });
+        setDialerVerification(result);
+      } catch (error) {
+        setDialerVerificationError(error.message);
+      } finally {
+        setDialerVerificationLoading(false);
+      }
+    };
+
     const resetAdminFilters = () => {
       setDateFrom(localDate(-13));
       setDateTo(localDate(0));
@@ -1049,21 +1159,18 @@ export default function CallerDashboard() {
     return (
       <main className="caller-app admin-app">
         <header className="caller-header">
-          <a href="/" className="caller-logo">
+          <a href="/admin" className="caller-logo">
             <span className="caller-logo-mark">EI</span>
             <span>Electoral Intelligence<small>ADMIN CONSOLE</small></span>
           </a>
           <div className="caller-header-right">
             <button
-              onClick={() => {
-                sessionStorage.setItem("caller-portal-mode", "caller");
-                setPortalMode("caller");
-              }}
+              onClick={() => window.location.assign("/caller")}
               className="admin-action-btn-secondary"
               title="Open Caller Workspace as caller"
               style={{ background: "#f0fdf4", color: "#166534", borderColor: "#bbf7d0", fontWeight: 650 }}
             >
-              📞 Open Caller Workspace
+              <ActionIcon name="phone" /> Open Caller Workspace
             </button>
             <button
               onClick={() => { setShowCreateUserModal(true); setCreateUserError(""); }}
@@ -1071,37 +1178,53 @@ export default function CallerDashboard() {
               title="Create a new caller or admin ID"
               style={{ background: "#2563eb", borderColor: "#2563eb" }}
             >
-              <span>+</span> Add New User
+              <ActionIcon name="plus" /> Add New User
             </button>
+            <button
+              onClick={() => dialerReportInputRef.current?.click()}
+              className="admin-action-btn-primary"
+              title="Compare missed and call-back outcomes with a caller-software CSV"
+              disabled={dialerVerificationLoading}
+              style={{ background: "#0f766e", borderColor: "#0f766e" }}
+            >
+              <ActionIcon name="check" /> {dialerVerificationLoading ? "Checking report…" : "Verify Caller CSV"}
+            </button>
+            <input
+              ref={dialerReportInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleDialerReportUpload}
+              style={{ display: "none" }}
+            />
             <button
               onClick={() => handleDownloadReport()}
               className="admin-action-btn-primary"
               title="Download filtered calls report as CSV"
               disabled={adminLoading || callsList.length === 0}
             >
-              <span>📥</span> Download CSV ({callsList.length})
+              <ActionIcon name="download" /> Download CSV ({callsList.length})
             </button>
             <button
               onClick={() => setShowPdfReportModal(true)}
               className="admin-action-btn-primary"
               title="Generate Executive PDF Report with Pie Charts & Bar Graphs"
               disabled={adminLoading || callsList.length === 0}
-              style={{ background: "#059669", borderColor: "#059669" }}
+              style={{ background: "#047857", borderColor: "#047857" }}
             >
-              <span>📄</span> Export PDF Report
+              <ActionIcon name="file" /> Export PDF Report
             </button>
             <button
               onClick={() => loadAdminActivity(true)}
               className="admin-action-btn-secondary"
               title="Refresh database records"
             >
-              <span>↻</span> Refresh
+              <ActionIcon name="refresh" /> Refresh
             </button>
             <button onClick={() => openAuditTrail()} className="caller-action-btn">
-              Audit Trail 📜
+              <ActionIcon name="clipboard" /> Audit Trail
             </button>
             <span className="admin-role-pill">ADMIN</span>
-            <button onClick={signOut}>Sign out ↗</button>
+            <button onClick={signOut}><ActionIcon name="logout" /> Sign out</button>
           </div>
         </header>
 
@@ -1122,6 +1245,99 @@ export default function CallerDashboard() {
               <span>✓ {adminNotice}</span>
               <button className="admin-toast-close" onClick={() => setAdminNotice("")}>×</button>
             </div>
+          )}
+
+          {dialerVerificationError && (
+            <div className="caller-error dialer-verification-error" role="alert">{dialerVerificationError}</div>
+          )}
+          {dialerVerification && (
+            <section className="dialer-verification-card" aria-live="polite">
+              <div className="dialer-verification-heading">
+                <div>
+                  <span className="caller-kicker">DAILY CALL CHECK</span>
+                  <h2>Accountability exceptions</h2>
+                  <p>{dialerVerification.filename} · {dialerVerification.report_rows.toLocaleString()} outgoing rows · {dialerVerification.report_start_date} to {dialerVerification.report_end_date} · compared by phone and nearest time within {dialerVerification.matching_window_minutes} minutes</p>
+                  <p>Expected: NOT RECEIVE ↔ Not Connected; CALL BACK ↔ Answered. Only outcome conflicts and calls with no matching dialer attempt are listed. Consistent calls are excluded; no database records are changed.</p>
+                </div>
+                <div className="dialer-verification-actions">
+                  <button
+                    type="button"
+                    className="admin-action-btn-primary"
+                    disabled={filteredDialerExceptions.length === 0}
+                    onClick={() => downloadVerificationExceptionsCSV(filteredDialerExceptions, `caller-accountability-exceptions-${dialerVerification.report_start_date}-to-${dialerVerification.report_end_date}.csv`)}
+                  >
+                    <ActionIcon name="download" /> Download filtered CSV ({filteredDialerExceptions.length})
+                  </button>
+                  <button type="button" className="caller-action-btn" onClick={() => setDialerVerification(null)}>Close</button>
+                </div>
+              </div>
+              <div className="dialer-verification-metrics">
+                <div><strong>{dialerVerification.eligible_database_calls.toLocaleString()}</strong><span>Eligible database calls</span></div>
+                <div className={dialerVerification.counts.conflict ? "is-alert" : "is-good"}><strong>{dialerVerification.counts.conflict.toLocaleString()}</strong><span>Outcome conflicts</span></div>
+                <div className={dialerVerification.counts.missing ? "is-alert" : "is-good"}><strong>{dialerVerification.counts.missing.toLocaleString()}</strong><span>No dialer match</span></div>
+                <div><strong>{dialerVerification.counts.consistent.toLocaleString()}</strong><span>Consistent, excluded</span></div>
+                <div><strong>{dialerVerification.counts.matched.toLocaleString()}</strong><span>Matched to CSV</span></div>
+              </div>
+              {dialerVerification.rejected_rows > 0 && <p className="dialer-verification-note">{dialerVerification.rejected_rows} outgoing rows were skipped because the phone or date was invalid.</p>}
+              {dialerVerification.checks.length > 0 && (
+                <div className="dialer-verification-filters">
+                  <label>
+                    Search
+                    <input
+                      type="search"
+                      value={dialerExceptionFilters.search}
+                      onChange={(event) => setDialerExceptionFilters((current) => ({ ...current, search: event.target.value }))}
+                      placeholder="Sampark Sutra, phone, caller, or conflict…"
+                    />
+                  </label>
+                  <label>
+                    Exception type
+                    <select value={dialerExceptionFilters.type} onChange={(event) => setDialerExceptionFilters((current) => ({ ...current, type: event.target.value }))}>
+                      <option value="all">All exceptions</option>
+                      <option value="status_conflict">Outcome conflicts</option>
+                      <option value="no_dialer_match">No dialer match</option>
+                    </select>
+                  </label>
+                  <label>
+                    Database remark
+                    <select value={dialerExceptionFilters.response} onChange={(event) => setDialerExceptionFilters((current) => ({ ...current, response: event.target.value }))}>
+                      <option value="all">All remarks</option>
+                      <option value="NOT RECEIVE">NOT RECEIVE</option>
+                      <option value="CALL BACK">CALL BACK</option>
+                    </select>
+                  </label>
+                  <label>
+                    Caller software status
+                    <select value={dialerExceptionFilters.dialerStatus} onChange={(event) => setDialerExceptionFilters((current) => ({ ...current, dialerStatus: event.target.value }))}>
+                      <option value="all">All statuses</option>
+                      <option value="answered">Answered</option>
+                      <option value="not_connected">Not Connected</option>
+                      <option value="other">Other status</option>
+                      <option value="no_match">No dialer attempt</option>
+                    </select>
+                  </label>
+                  <button type="button" className="dialer-filter-reset" onClick={() => setDialerExceptionFilters({ type: "all", response: "all", dialerStatus: "all", search: "" })}>Reset filters</button>
+                  <span className="dialer-filter-count">Showing {filteredDialerExceptions.length.toLocaleString()} of {dialerVerification.checks.length.toLocaleString()} exceptions</span>
+                </div>
+              )}
+              {dialerVerification.checks.length > 0 ? (
+                <div className="dialer-verification-table-wrap">
+                  <table className="dialer-verification-table">
+                    <thead><tr><th>Exception</th><th>Database call / Sampark Sutra</th><th>Phone</th><th>Caller</th><th>Database remark / time</th><th>Caller software / time</th><th>CSV row</th></tr></thead>
+                    <tbody>{filteredDialerExceptions.slice(0, 100).map((item) => (
+                      <tr key={item.call_id} className="row-alert">
+                        <td><strong className={item.result === "status_conflict" ? "dialer-conflict-label" : "dialer-missing-label"}>{item.result === "status_conflict" ? "Outcome conflict" : "No dialer match"}<small className="dialer-conflict-reason">{item.conflict_reason}</small></strong></td>
+                        <td>#{item.call_id} · {item.sid ? <button type="button" className="dialer-contact-link" onClick={() => openSamparkSutraDetails(item.sid)}>{item.contact_name}</button> : item.contact_name}</td><td>{item.phone || "—"}</td><td>{item.caller}</td>
+                        <td>{item.response_status}<br /><small>{item.database_time}</small></td>
+                        <td>{item.csv_status || "—"}<br /><small>{item.csv_time || "—"}</small></td><td>{item.csv_line ?? "—"}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                  {filteredDialerExceptions.length > 100 && <p className="dialer-verification-note">Showing first 100 of {filteredDialerExceptions.length.toLocaleString()} filtered exceptions. Download the filtered CSV for the complete selection.</p>}
+                  {filteredDialerExceptions.length === 0 && <p className="dialer-verification-note">No exceptions match these filters.</p>}
+                </div>
+              ) : <p className="dialer-verification-note">{dialerVerification.eligible_database_calls ? "No accountability exceptions found. All eligible calls matched the caller report with consistent outcomes." : "No eligible database calls were found for the report dates and phone numbers."}</p>}
+            </section>
           )}
 
           {adminError && <div className="caller-error" role="alert">{adminError}</div>}
@@ -1824,9 +2040,15 @@ export default function CallerDashboard() {
 
                       <div className="admin-feed-meta-row">
                         <div className="admin-feed-contact-info">
-                          <span className="admin-feed-contact-name">
+                          <button
+                            type="button"
+                            className="admin-feed-contact-name admin-contact-profile-button"
+                            onClick={(event) => { event.stopPropagation(); openSamparkSutraDetails(item.sid); }}
+                            disabled={!item.sid}
+                            title="View Sampark Sutra profile and call history"
+                          >
                             {item.sampark_sutra_name || "Unknown Sampark Sutra"}
-                          </span>
+                          </button>
                           {item.sampark_sutra_phone && (
                             <a
                               href={`tel:${item.sampark_sutra_phone}`}
@@ -2053,7 +2275,15 @@ export default function CallerDashboard() {
                             <time>{item.call_time}</time>
                             <div className="admin-call-main">
                               <div className="admin-call-contact">
-                                <strong>{item.sampark_sutra_name || "Unknown Sampark Sutra"}</strong>
+                                <button
+                                  type="button"
+                                  className="admin-contact-profile-button"
+                                  onClick={(event) => { event.stopPropagation(); openSamparkSutraDetails(item.sid); }}
+                                  disabled={!item.sid}
+                                  title="View Sampark Sutra profile and call history"
+                                >
+                                  {item.sampark_sutra_name || "Unknown Sampark Sutra"}
+                                </button>
                                 {item.sampark_sutra_phone && (
                                   <a
                                     href={`tel:${item.sampark_sutra_phone}`}
@@ -2314,7 +2544,11 @@ export default function CallerDashboard() {
                   <div className="admin-detail-row">
                     <div className="admin-detail-field">
                       <span className="admin-detail-label">Contact Name</span>
-                      <span className="admin-detail-value">{adminSelectedCall.sampark_sutra_name || "Unknown"}</span>
+                      <span className="admin-detail-value">
+                        <button type="button" className="dialer-contact-link" onClick={() => openSamparkSutraDetails(adminSelectedCall.sid)} disabled={!adminSelectedCall.sid}>
+                          {adminSelectedCall.sampark_sutra_name || "Unknown"}
+                        </button>
+                      </span>
                     </div>
                     <div className="admin-detail-field">
                       <span className="admin-detail-label">Phone</span>
@@ -2404,6 +2638,62 @@ export default function CallerDashboard() {
                   </button>
                 </div>
               </div>
+            </section>
+          </div>
+        )}
+
+        {showSamparkSutraDetails && (
+          <div
+            className="caller-modal-scrim sampark-sutra-profile-scrim"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setShowSamparkSutraDetails(false);
+            }}
+          >
+            <section className="caller-modal sampark-sutra-profile-modal" role="dialog" aria-modal="true" aria-labelledby="sampark-profile-title">
+              <header className="caller-modal-header">
+                <div>
+                  <div className="caller-kicker">SAMPARK SUTRA PROFILE</div>
+                  <h2 id="sampark-profile-title">{samparkSutraDetails?.name || "Contact details"}</h2>
+                </div>
+                <button className="modal-close" onClick={() => setShowSamparkSutraDetails(false)} aria-label="Close contact details">×</button>
+              </header>
+              {samparkSutraDetailsLoading ? <div className="caller-empty">Loading contact profile and call history…</div> : null}
+              {samparkSutraDetailsError ? <div className="caller-error" role="alert">{samparkSutraDetailsError}</div> : null}
+              {samparkSutraDetails && (
+                <>
+                  <section className="sampark-profile-grid">
+                    <div><span>Phone</span><strong>{samparkSutraDetails.phone || "—"}</strong></div>
+                    <div><span>Father's name</span><strong>{samparkSutraDetails.fathers_name || "—"}</strong></div>
+                    <div><span>Age</span><strong>{samparkSutraDetails.age ?? "—"}</strong></div>
+                    <div><span>Caste</span><strong>{samparkSutraDetails.caste || "—"}</strong></div>
+                    <div><span>EPIC ID</span><strong>{samparkSutraDetails.epic_id || "—"}</strong></div>
+                    <div><span>Social media</span><strong>{samparkSutraDetails.social_media || "—"}</strong></div>
+                    <div><span>Flag</span><strong>{samparkSutraDetails.flag || "—"}</strong></div>
+                    <div><span>District</span><strong>{samparkSutraDetails.district_name || "—"}</strong></div>
+                    <div><span>Assembly</span><strong>{samparkSutraDetails.ac_name || "—"}{samparkSutraDetails.ac_no ? ` (${samparkSutraDetails.ac_no})` : ""}</strong></div>
+                    <div><span>Village / town</span><strong>{samparkSutraDetails.village_name || "—"}</strong></div>
+                    <div><span>Total calls</span><strong>{samparkSutraDetails.call_count ?? samparkSutraCalls.length}</strong></div>
+                  </section>
+                  <section className="sampark-profile-history">
+                    <div className="sampark-profile-history-heading">
+                      <h3>Call history</h3><span>{samparkSutraCalls.length} records</span>
+                    </div>
+                    {samparkSutraCalls.length ? samparkSutraCalls.map((entry) => (
+                      <article className="sampark-history-entry" key={entry.cid}>
+                        <header>
+                          <strong>{entry.call_time} · {entry.caller_username}</strong>
+                          {entry.response_status && <span className={`response-badge tone-${getResponseBadgeMeta(entry.response_status)?.tone || "slate"}`}>{entry.response_status}</span>}
+                          <span className={`admin-outcome ${entry.has_problem ? "outcome-issue" : "outcome-clear"}`}>{entry.has_problem ? "Issue reported" : "Clear"}</span>
+                        </header>
+                        <p>{entry.summary || "No call summary recorded."}</p>
+                        <div className="sampark-history-meta">{entry.category || "Uncategorized"}{entry.provider ? ` · ${entry.provider}` : ""}</div>
+                        {entry.feedback && <div className="sampark-history-feedback"><b>Notes:</b> {entry.feedback}</div>}
+                      </article>
+                    )) : <div className="past-calls-empty">No call history has been recorded for this contact.</div>}
+                  </section>
+                </>
+              )}
             </section>
           </div>
         )}
@@ -2893,27 +3183,24 @@ export default function CallerDashboard() {
   return (
     <main className="caller-app">
       <header className="caller-header">
-        <a href="/" className="caller-logo"><span className="caller-logo-mark">EI</span><span>Electoral Intelligence<small>FIELD CALLING</small></span></a>
+        <a href="/caller" className="caller-logo"><span className="caller-logo-mark">EI</span><span>Electoral Intelligence<small>FIELD CALLING</small></span></a>
         <div className="caller-header-right">
           {role === "admin" && (
             <button
-              onClick={() => {
-                sessionStorage.setItem("caller-portal-mode", "admin");
-                setPortalMode("admin");
-              }}
+              onClick={() => window.location.assign("/admin")}
               className="caller-action-btn"
               style={{ background: "#4f46e5", color: "#ffffff", borderColor: "#6366f1", fontWeight: 650 }}
               title="Return to Admin Console"
             >
-              📊 Switch to Admin Dashboard
+              <ActionIcon name="chart" /> Admin Dashboard
             </button>
           )}
           {role === "admin" && (
             <span className="admin-role-pill" style={{ margin: "0 4px" }}>ADMIN (CALLER MODE)</span>
           )}
-          <button onClick={() => openAuditTrail()} className="caller-action-btn">Audit Trail 📜</button>
+          <button onClick={() => openAuditTrail()} className="caller-action-btn"><ActionIcon name="clipboard" /> Audit Trail</button>
           <span className="caller-live-dot"/> Secure workspace
-          <button onClick={signOut}>Sign out ↗</button>
+          <button onClick={signOut}><ActionIcon name="logout" /> Sign out</button>
         </div>
       </header>
 
