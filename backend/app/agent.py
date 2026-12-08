@@ -243,6 +243,7 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
         return {
             "ac_no": ac_info["ac_no"],
             "ac_name": ac_info["ac_name"],
+            "district_code": ac_info["district_code"],
             "district_name": ac_info["district_name"],
             "state_name": ac_info["state_name"],
             "village_count": v_count or 0,
@@ -280,6 +281,7 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
     return {
         "ac_no": ac_info["ac_no"],
         "ac_name": ac_info["ac_name"],
+        "district_code": ac_info["district_code"],
         "district_name": ac_info["district_name"],
         "state_name": ac_info["state_name"],
         "election_year": election_year,
@@ -521,14 +523,29 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
     filter_clause = "WHERE 1=1"
     params: list[Any] = []
     scope_name = "Statewide (All Covered Areas)"
+    resolved_ac_no: int | None = None
+    resolved_ac_name: str | None = None
+    resolved_district_code: int | None = None
+    resolved_district_name: str | None = None
 
     if ac_identifier:
         ac_no = await _resolve_ac_no(pool, ac_identifier)
         if ac_no:
             params.append(ac_no)
             filter_clause += f" AND c.ac_no = ${len(params)}"
-            ac_name = await pool.fetchval("SELECT COALESCE(geojson_name, name) FROM ac WHERE ac_no = $1", ac_no)
-            scope_name = f"AC #{ac_no} ({ac_name})"
+            ac_row = await pool.fetchrow(
+                """SELECT a.ac_no, COALESCE(a.geojson_name, a.name) AS ac_name,
+                          d.district_code, d.name AS district_name
+                   FROM ac a
+                   LEFT JOIN districts d ON d.district_code = a.district_code
+                   WHERE a.ac_no = $1""",
+                ac_no,
+            )
+            resolved_ac_no = ac_no
+            resolved_ac_name = ac_row["ac_name"] if ac_row else None
+            resolved_district_code = ac_row["district_code"] if ac_row else None
+            resolved_district_name = ac_row["district_name"] if ac_row else None
+            scope_name = f"AC #{ac_no} ({resolved_ac_name})"
 
     elif district_identifier:
         d_code = await _resolve_district_code(pool, district_identifier)
@@ -536,6 +553,8 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
             params.append(d_code)
             filter_clause += f" AND a.district_code = ${len(params)}"
             d_name = await pool.fetchval("SELECT name FROM districts WHERE district_code = $1", d_code)
+            resolved_district_code = d_code
+            resolved_district_name = d_name
             scope_name = f"District {d_name}"
 
     overall = await pool.fetchrow(f"""
@@ -567,6 +586,10 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
 
     return {
         "scope": scope_name,
+        "ac_no": resolved_ac_no,
+        "ac_name": resolved_ac_name,
+        "district_code": resolved_district_code,
+        "district_name": resolved_district_name,
         "total_calls": tot,
         "issues_reported": iss,
         "clear_calls": overall["clear_calls"] if overall else 0,
@@ -610,6 +633,7 @@ async def get_recent_calls(
                c.flag,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                c.ac_no,
+               a.district_code,
                v.name AS village_name
         FROM public."call" c
         LEFT JOIN ac a ON a.ac_no = c.ac_no
@@ -628,6 +652,8 @@ async def get_recent_calls(
             "category": r["category"] or "General",
             "summary": r["summary"] or "Call record",
             "feedback": r["feedback"] or "",
+            "ac_no": r["ac_no"],
+            "district_code": r["district_code"],
             "ac_name": r["ac_name"] or f"AC {r['ac_no']}",
             "village_name": r["village_name"] or "N/A",
             "has_issue": r["flag"] in ("true", "1", "yes", "problem"),
@@ -661,6 +687,11 @@ async def get_booth_and_village_data(
 
     rows = await pool.fetch(f"""
         SELECT eb.booth_no,
+               eb.ac_no,
+               COALESCE(a.geojson_name, a.name) AS ac_name,
+               a.district_code,
+               d.name AS district_name,
+               v.village_id,
                COALESCE(v.name, 'Unassigned') AS village_name,
                ps.name AS polling_station_name,
                br.electors,
@@ -671,6 +702,8 @@ async def get_booth_and_village_data(
                ROUND(100.0 * br.votes_polled / NULLIF(br.electors, 0), 1) AS turnout_pct
         FROM election_booths eb
         JOIN elections e ON e.election_id = eb.election_id
+        JOIN ac a ON a.ac_no = eb.ac_no
+        LEFT JOIN districts d ON d.district_code = a.district_code
         LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
         LEFT JOIN villages v ON v.village_id = eb.village_id
         LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
@@ -680,6 +713,297 @@ async def get_booth_and_village_data(
     """, *params)
 
     return [dict(r) for r in rows]
+
+
+async def _resolve_village(
+    pool: Any,
+    village_identifier: str | int,
+    ac_identifier: str | int | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Resolve a village record with parent AC and district metadata."""
+    if pool is None or village_identifier is None:
+        return None, []
+
+    ac_no = await _resolve_ac_no(pool, ac_identifier) if ac_identifier else None
+
+    if isinstance(village_identifier, int) or (isinstance(village_identifier, str) and village_identifier.strip().isdigit()):
+        vid = int(village_identifier)
+        row = await pool.fetchrow(
+            """SELECT v.village_id, v.name AS village_name, v.ac_no,
+                      COALESCE(a.geojson_name, a.name) AS ac_name,
+                      a.district_code, d.name AS district_name, d.state_name
+               FROM villages v
+               JOIN ac a ON a.ac_no = v.ac_no
+               JOIN districts d ON d.district_code = a.district_code
+               WHERE v.village_id = $1
+                 AND ($2::bigint IS NULL OR v.ac_no = $2)
+               LIMIT 1""",
+            vid, ac_no,
+        )
+        return (dict(row) if row else None), []
+
+    raw = str(village_identifier).strip()
+    cleaned = re.sub(r"^(?:village|gram|gaon|gaav)\s+", "", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+(?:village|gram|gaon|gaav)$", "", cleaned, flags=re.IGNORECASE).strip()
+    if not cleaned or len(cleaned) < 2:
+        return None, []
+
+    norm = re.sub(r"[^a-z0-9\u0900-\u097f]", "", cleaned.lower())
+
+    # Try exact and normalized matches in villages table
+    rows = await pool.fetch(
+        """SELECT v.village_id, v.name AS village_name, v.ac_no,
+                  COALESCE(a.geojson_name, a.name) AS ac_name,
+                  a.district_code, d.name AS district_name, d.state_name,
+                  COUNT(eb.booth_id)::int AS booth_count
+           FROM villages v
+           JOIN ac a ON a.ac_no = v.ac_no
+           JOIN districts d ON d.district_code = a.district_code
+           LEFT JOIN election_booths eb ON eb.village_id = v.village_id
+           WHERE ($1::bigint IS NULL OR v.ac_no = $1)
+             AND (
+                 LOWER(TRIM(v.name)) = LOWER($2)
+                 OR regexp_replace(LOWER(v.name), '[^a-z0-9\u0900-\u097f]', '', 'g') = $3
+             )
+           GROUP BY v.village_id, v.name, v.ac_no, a.geojson_name, a.name, a.district_code, d.name, d.state_name
+           ORDER BY COUNT(eb.booth_id) DESC, LENGTH(v.name) ASC, v.village_id ASC
+           LIMIT 10""",
+        ac_no, cleaned, norm,
+    )
+
+    # Fuzzy fallback in villages table
+    if not rows:
+        rows = await pool.fetch(
+            """SELECT v.village_id, v.name AS village_name, v.ac_no,
+                      COALESCE(a.geojson_name, a.name) AS ac_name,
+                      a.district_code, d.name AS district_name, d.state_name,
+                      COUNT(eb.booth_id)::int AS booth_count
+               FROM villages v
+               JOIN ac a ON a.ac_no = v.ac_no
+               JOIN districts d ON d.district_code = a.district_code
+               LEFT JOIN election_booths eb ON eb.village_id = v.village_id
+               WHERE ($1::bigint IS NULL OR v.ac_no = $1)
+                 AND LOWER(v.name) LIKE $2
+               GROUP BY v.village_id, v.name, v.ac_no, a.geojson_name, a.name, a.district_code, d.name, d.state_name
+               ORDER BY COUNT(eb.booth_id) DESC, LENGTH(v.name) ASC, v.village_id ASC
+               LIMIT 10""",
+            ac_no, f"%{cleaned.lower()}%",
+        )
+
+    # Fallback to village_boundaries table if not found in villages
+    if not rows:
+        rows = await pool.fetch(
+            """SELECT vb.village_id,
+                      vb.name AS village_name,
+                      vb.ac_no,
+                      COALESCE(a.geojson_name, a.name) AS ac_name,
+                      vb.district_code,
+                      d.name AS district_name,
+                      d.state_name,
+                      0::int AS booth_count
+               FROM village_boundaries vb
+               JOIN ac a ON a.ac_no = vb.ac_no
+               JOIN districts d ON d.district_code = vb.district_code
+               WHERE ($1::bigint IS NULL OR vb.ac_no = $1)
+                 AND (
+                     LOWER(TRIM(vb.name)) = LOWER($2)
+                     OR LOWER(TRIM(COALESCE(vb.alternate_name, ''))) = LOWER($2)
+                     OR LOWER(vb.name) LIKE $3
+                 )
+               ORDER BY (LOWER(TRIM(vb.name)) = LOWER($2)) DESC, LENGTH(vb.name) ASC
+               LIMIT 10""",
+            ac_no, cleaned, f"%{cleaned.lower()}%",
+        )
+
+    if not rows:
+        return None, []
+
+    primary = dict(rows[0])
+    other_matches = [
+        {"village_id": r["village_id"], "village_name": r["village_name"], "ac_no": r["ac_no"], "ac_name": r["ac_name"], "district_name": r["district_name"]}
+        for r in rows[1:]
+        if r["ac_no"] != primary["ac_no"]
+    ]
+    return primary, other_matches
+
+
+async def get_village_details(
+    pool: Any,
+    village_identifier: str | int,
+    ac_identifier: str | int | None = None,
+    election_year: int = 2022,
+) -> dict[str, Any]:
+    """Get election results, party vote shares, booths, and call stats for a single village."""
+    if pool is None:
+        return {"error": "Database connection not available"}
+
+    match, other_matches = await _resolve_village(pool, village_identifier, ac_identifier)
+    if not match:
+        return {"error": f"Village '{village_identifier}' could not be found."}
+
+    vid = match.get("village_id")
+    ac_no = match["ac_no"]
+    village_name = match["village_name"]
+
+    # Collect sibling village_ids in the same AC sharing normalized name (matches GIS aggregation)
+    norm_v = re.sub(r"[^a-z0-9\u0900-\u097f]", "", str(village_name).lower())
+    related_rows = await pool.fetch(
+        """SELECT village_id FROM villages
+           WHERE ac_no = $1
+             AND regexp_replace(LOWER(name), '[^a-z0-9\u0900-\u097f]', '', 'g') = $2""",
+        ac_no, norm_v,
+    )
+    village_ids = list({int(r["village_id"]) for r in related_rows})
+    if vid is not None and int(vid) not in village_ids:
+        village_ids.append(int(vid))
+
+    booth_rows = []
+    actual_year = election_year
+    if village_ids:
+        booth_rows = await pool.fetch(
+            """WITH target_elec AS (
+                   SELECT e.election_id, e.election_year
+                   FROM elections e
+                   JOIN election_booths eb ON eb.election_id = e.election_id
+                   WHERE eb.village_id = ANY($1::bigint[])
+                     AND ($2::int IS NULL OR e.election_year = $2)
+                   ORDER BY e.election_year DESC, e.election_id DESC
+                   LIMIT 1
+               )
+               SELECT te.election_year,
+                      eb.booth_no,
+                      COALESCE(NULLIF(TRIM(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
+                      COALESCE(br.electors, 0)::bigint AS electors,
+                      COALESCE(br.votes_polled, 0)::bigint AS votes_polled,
+                      COALESCE(br.valid_votes, 0)::bigint AS valid_votes,
+                      COALESCE(br.votes_bjp, 0)::bigint AS bjp,
+                      COALESCE(br.votes_rld, 0)::bigint AS rld,
+                      COALESCE(br.votes_samajwadi, 0)::bigint AS sp,
+                      COALESCE(br.votes_bsp, 0)::bigint AS bsp,
+                      COALESCE(br.votes_inc, 0)::bigint AS inc,
+                      COALESCE(br.votes_aap, 0)::bigint AS aap,
+                      COALESCE(br.votes_aimim, 0)::bigint AS aimim,
+                      COALESCE(br.votes_asp, 0)::bigint AS asp,
+                      COALESCE(br.votes_ind, 0)::bigint AS ind,
+                      COALESCE(br.votes_nota, 0)::bigint AS nota
+               FROM target_elec te
+               JOIN election_booths eb ON eb.election_id = te.election_id AND eb.village_id = ANY($1::bigint[])
+               LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
+               LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
+               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST, eb.booth_no ASC""",
+            village_ids, election_year,
+        )
+        if not booth_rows and election_year is not None:
+            # Fallback to latest available election year for this village
+            booth_rows = await pool.fetch(
+                """WITH target_elec AS (
+                       SELECT e.election_id, e.election_year
+                       FROM elections e
+                       JOIN election_booths eb ON eb.election_id = e.election_id
+                       WHERE eb.village_id = ANY($1::bigint[])
+                       ORDER BY e.election_year DESC, e.election_id DESC
+                       LIMIT 1
+                   )
+                   SELECT te.election_year,
+                          eb.booth_no,
+                          COALESCE(NULLIF(TRIM(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
+                          COALESCE(br.electors, 0)::bigint AS electors,
+                          COALESCE(br.votes_polled, 0)::bigint AS votes_polled,
+                          COALESCE(br.valid_votes, 0)::bigint AS valid_votes,
+                          COALESCE(br.votes_bjp, 0)::bigint AS bjp,
+                          COALESCE(br.votes_rld, 0)::bigint AS rld,
+                          COALESCE(br.votes_samajwadi, 0)::bigint AS sp,
+                          COALESCE(br.votes_bsp, 0)::bigint AS bsp,
+                          COALESCE(br.votes_inc, 0)::bigint AS inc,
+                          COALESCE(br.votes_aap, 0)::bigint AS aap,
+                          COALESCE(br.votes_aimim, 0)::bigint AS aimim,
+                          COALESCE(br.votes_asp, 0)::bigint AS asp,
+                          COALESCE(br.votes_ind, 0)::bigint AS ind,
+                          COALESCE(br.votes_nota, 0)::bigint AS nota
+                   FROM target_elec te
+                   JOIN election_booths eb ON eb.election_id = te.election_id AND eb.village_id = ANY($1::bigint[])
+                   LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
+                   LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
+                   ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST, eb.booth_no ASC""",
+                village_ids,
+            )
+
+    calls = None
+    if village_ids:
+        calls = await pool.fetchrow(
+            """SELECT COUNT(*)::int AS total_calls,
+                      COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported
+               FROM public."call" c
+               LEFT JOIN sampark_sutra ss ON ss.sid = c.sid
+               WHERE COALESCE(c.village_id, ss.village_id) = ANY($1::bigint[])""",
+            village_ids,
+        )
+
+    electors = sum(r["electors"] for r in booth_rows)
+    polled = sum(r["votes_polled"] for r in booth_rows)
+    if booth_rows:
+        actual_year = booth_rows[0]["election_year"]
+
+    party_totals = {
+        p: sum(r[p.lower()] for r in booth_rows)
+        for p in ("BJP", "RLD", "SP", "BSP", "INC", "AAP", "AIMIM", "ASP", "IND", "NOTA")
+    }
+    sorted_parties = sorted(party_totals.items(), key=lambda x: -x[1])
+    winner_party, winner_votes = sorted_parties[0] if sorted_parties else ("N/A", 0)
+    runner_up_party, runner_up_votes = sorted_parties[1] if len(sorted_parties) > 1 else ("N/A", 0)
+    turnout_pct = round(100.0 * polled / electors, 2) if electors > 0 else 0.0
+    party_shares = {
+        p: round(100.0 * v / polled, 2) if polled > 0 else 0.0
+        for p, v in party_totals.items() if v > 0
+    }
+
+    booths_summary = [
+        {
+            "booth_no": r["booth_no"],
+            "booth_name": r["booth_name"],
+            "electors": r["electors"],
+            "votes_polled": r["votes_polled"],
+            "turnout_pct": round(100.0 * r["votes_polled"] / r["electors"], 1) if r["electors"] > 0 else 0.0,
+            "bjp": r["bjp"],
+            "rld": r["rld"],
+            "sp": r["sp"],
+            "bsp": r["bsp"],
+        }
+        for r in booth_rows[:15]
+    ]
+
+    result: dict[str, Any] = {
+        "village_id": vid,
+        "village_name": village_name,
+        "ac_no": ac_no,
+        "ac_name": match["ac_name"],
+        "district_code": match["district_code"],
+        "district_name": match["district_name"],
+        "state_name": match["state_name"],
+        "election_year": actual_year,
+        "booth_count": len(booth_rows),
+        "electors": electors,
+        "votes_polled": polled,
+        "turnout_percent": turnout_pct,
+        "party_votes": {k: v for k, v in party_totals.items() if v > 0},
+        "party_shares": party_shares,
+        "booths": booths_summary,
+        "call_stats": dict(calls) if calls else {},
+    }
+    if polled > 0 and winner_votes > 0:
+        result["winner"] = {
+            "party": winner_party,
+            "votes": winner_votes,
+            "share_percent": round(100.0 * winner_votes / polled, 2),
+            "runner_up": runner_up_party,
+            "runner_up_votes": runner_up_votes,
+        }
+    else:
+        result["status"] = f"No booth voting results loaded for village '{village_name}' in AC #{ac_no}."
+
+    if other_matches:
+        result["other_matches"] = other_matches[:5]
+    return result
 
 
 async def get_top_villages_by_party(
@@ -896,6 +1220,19 @@ AVAILABLE_TOOLS = {
             },
         },
     },
+    "get_village_details": {
+        "fn": get_village_details,
+        "description": "Get election results, party vote shares, winner, polling booths, and call stats for a specific village (by village name or village_id, optionally scoped by AC name/number).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "village_identifier": {"type": "string", "description": "Village name (e.g. 'Bawli', 'Malakpur') or numeric village_id"},
+                "ac_identifier": {"type": "string", "description": "Optional AC name or number to disambiguate if multiple ACs have a village with the same name"},
+                "election_year": {"type": "integer", "description": "Election year (2022 or 2017), defaults to 2022"},
+            },
+            "required": ["village_identifier"],
+        },
+    },
     "get_booth_and_village_data": {
         "fn": get_booth_and_village_data,
         "description": "Get booth-level polling results and village mappings for a constituency.",
@@ -947,12 +1284,13 @@ SYSTEM_PROMPT = """You are the Electoral Intelligence AI Analyst.
 You are an expert political, electoral, and demographic analyst assisting users exploring election results and ground sentiment data across Uttar Pradesh.
 
 You have direct access to tools that query the live database:
+- Single village results, booths, vote shares, and call stats (`get_village_details`)
 - Top villages by party vote share/performance (`get_top_villages_by_party`)
-- Assembly constituencies & election results (BJP, RLD, SP, BSP, INC, margins, turnout %, winner)
-- 2017 vs 2022 historical comparison & vote swings
-- District summaries for 16 focus districts and 403 ACs statewide
-- Granular booth results and village mappings
-- Telephony call grievances (real-time citizen reports and ground feedback)
+- Assembly constituencies & election results (BJP, RLD, SP, BSP, INC, margins, turnout %, winner) (`get_assembly_details`)
+- 2017 vs 2022 historical comparison & vote swings (`compare_elections`)
+- District summaries for 16 focus districts and 403 ACs statewide (`get_district_summary`)
+- Granular booth results and village mappings (`get_booth_and_village_data`)
+- Telephony call grievances (real-time citizen reports and ground feedback) (`get_call_analytics`, `get_recent_calls`)
 - Read-only custom SQL analytics (`execute_analytical_sql`)
 
 DATABASE SCHEMA & JOIN RELATIONSHIPS (CRITICAL FOR CUSTOM SQL):
@@ -973,10 +1311,13 @@ DATABASE SCHEMA & JOIN RELATIONSHIPS (CRITICAL FOR CUSTOM SQL):
 
 Guidelines:
 1. Always call the relevant tool first to fetch precise numbers. Never invent or hallucinate figures.
-2. When asked about top or consistent villages for a party (e.g. 'top 5 villages where RLD has been consistent'), ALWAYS call `get_top_villages_by_party(party="RLD")`.
-3. Provide natural, intelligent, conversational analysis: explain the context of margins (was it a nail-biter or a landslide?), discuss voter turnout implications, and cite specific numbers.
-4. Be articulate, perceptive, and direct. Use GitHub Markdown with bold highlights, bullet points, and tables when comparing multiple entities.
-5. Answer in the same language or tone as the user (English, Hindi, or Hinglish).
+2. When asked about a specific village (results, booths, issues, or opening/showing a village), ALWAYS call `get_village_details`.
+3. When asked about a specific assembly constituency (or opening/panning to an AC), call `get_assembly_details`.
+4. When asked about a specific district (or opening/panning to a district), call `get_district_summary`.
+5. When asked about top or consistent villages for a party (e.g. 'top 5 villages where RLD has been consistent'), ALWAYS call `get_top_villages_by_party(party="RLD")`.
+6. Provide natural, intelligent, conversational analysis: explain the context of margins (was it a nail-biter or a landslide?), discuss voter turnout implications, and cite specific numbers.
+7. Be articulate, perceptive, and direct. Use GitHub Markdown with bold highlights, bullet points, and tables when comparing multiple entities.
+8. Answer in the same language or tone as the user (English, Hindi, or Hinglish).
 """
 
 
@@ -1117,7 +1458,7 @@ async def _run_gemini_agent(
                 fn_name = fc.get("name")
                 fn_args = fc.get("args", {})
                 res = await _execute_tool_call(pool, fn_name, fn_args)
-                tools_called.append({"tool": fn_name, "args": fn_args})
+                tools_called.append({"tool": fn_name, "args": fn_args, "_result": res})
                 response_parts.append({
                     "functionResponse": {
                         "name": fn_name,
@@ -1184,7 +1525,7 @@ async def _run_openai_compatible_agent(
                 fn_name = tc["function"]["name"]
                 fn_args = json.loads(tc["function"].get("arguments", "{}"))
                 res = await _execute_tool_call(pool, fn_name, fn_args)
-                tools_called.append({"tool": fn_name, "args": fn_args})
+                tools_called.append({"tool": fn_name, "args": fn_args, "_result": res})
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc["id"],
@@ -1253,6 +1594,35 @@ def _generate_fallback_response(
             f"- **Victory Margin**: **{w['margin_votes']:,}** votes ({w['margin_percent']}% margin)\n"
             f"- **Voter Turnout**: **{data['turnout_percent']}%** ({data['votes_polled']:,} polled out of {data['electors']:,} electors)\n"
             f"- **Booths & Coverage**: {data['booth_count']} polling booths across {data['village_count']} villages\n\n"
+            f"**Party Vote Shares**:\n{shares_text}{call_info}"
+        )
+
+    if tool_name == "get_village_details":
+        if "winner" not in data:
+            return (
+                f"### 🏘️ {data.get('village_name')} — {data.get('ac_name')} (AC #{data.get('ac_no')})\n\n"
+                f"- **District**: {data.get('district_name')}, {data.get('state_name')}\n"
+                f"- **Booths Mapped**: {data.get('booth_count', 0)}\n"
+                f"- **Status**: {data.get('status', 'No booth voting results loaded')}"
+            )
+
+        w = data["winner"]
+        shares = data.get("party_shares", {})
+        shares_text = " · ".join([f"**{p}**: {s}%" for p, s in sorted(shares.items(), key=lambda x: -x[1])[:5]])
+        call_info = ""
+        c = data.get("call_stats", {})
+        if c.get("total_calls"):
+            call_info = (
+                f"\n\n**📞 Village Call Intelligence**:\n"
+                f"- Total calls: **{c.get('total_calls', 0):,}** · Issues reported: **{c.get('issues_reported', 0):,}**"
+            )
+        return (
+            f"### 🏘️ {data['village_name']} — {data['ac_name']} (AC #{data['ac_no']}, {data['election_year']})\n\n"
+            f"- **District**: {data['district_name']}, {data['state_name']}\n"
+            f"- **Leading Party**: 🏆 **{w['party']}** with **{w['votes']:,}** votes ({w['share_percent']}%)\n"
+            f"- **Runner-Up**: {w['runner_up']} with **{w['runner_up_votes']:,}** votes\n"
+            f"- **Voter Turnout**: **{data['turnout_percent']}%** ({data['votes_polled']:,} polled out of {data['electors']:,} electors)\n"
+            f"- **Polling Booths**: {data['booth_count']}\n\n"
             f"**Party Vote Shares**:\n{shares_text}{call_info}"
         )
 
@@ -1350,6 +1720,73 @@ def _generate_fallback_response(
     return f"```json\n{json.dumps(data, indent=2, default=str)}\n```"
 
 
+def _extract_year_from_message(msg: str, context: dict[str, Any] | None) -> int:
+    if re.search(r"\b2017\b", msg):
+        return 2017
+    if re.search(r"\b2022\b", msg):
+        return 2022
+    if context and context.get("election_year"):
+        try:
+            return int(context["election_year"])
+        except (TypeError, ValueError):
+            pass
+    return 2022
+
+
+async def _find_ac_in_message(pool: Any, msg: str) -> str | int | None:
+    """Detect an AC number or name inside a free-text query using DB records."""
+    ac_match = re.search(r"\b(?:ac\s*#?|constituency\s*#?|ac_no\s*)(\d+)\b", msg)
+    if ac_match:
+        return int(ac_match.group(1))
+
+    if pool is None:
+        return None
+
+    rows = await pool.fetch("SELECT ac_no, COALESCE(geojson_name, name) AS ac_name FROM ac ORDER BY LENGTH(COALESCE(geojson_name, name)) DESC")
+    for r in rows:
+        name = (r["ac_name"] or "").strip().lower()
+        if name and len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", msg):
+            return r["ac_no"]
+    return None
+
+
+async def _find_district_in_message(pool: Any, msg: str) -> str | int | None:
+    """Detect a district name inside a free-text query using DB records."""
+    if pool is None:
+        return None
+    rows = await pool.fetch("SELECT district_code, name FROM districts ORDER BY LENGTH(name) DESC")
+    for r in rows:
+        name = (r["name"] or "").strip().lower()
+        if name and len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", msg):
+            return r["district_code"]
+    return None
+
+
+def _extract_village_candidate(msg: str) -> str | None:
+    """Extract a likely village name from natural language prompts."""
+    patterns = [
+        r"\bvillage\s+(?:called\s+|named\s+)?([a-z0-9\s\u0900-\u097f\-]+?)(?:\s+(?:in|of|under|from|on|for|results|election|booths|map|gis|2017|2022)\b|$|\?|\.)",
+        r"\b([a-z0-9\u0900-\u097f\-]+(?:\s+[a-z0-9\u0900-\u097f\-]+)?)\s+village\b",
+        r"\b(?:gram|gaon|gaav)\s+([a-z0-9\s\u0900-\u097f\-]+?)(?:\s+(?:in|of|under|from|on|for|results|election|booths|map|gis)\b|$|\?|\.)",
+    ]
+    leading_noise = re.compile(
+        r"^(?:tell\s+me\s+about|show\s+me|open|pan\s+to|zoom\s+to|go\s+to|about|for|of|in|at|to|from|the|a|an|me|show|results|details|info)\s+",
+        re.IGNORECASE,
+    )
+    for pat in patterns:
+        m = re.search(pat, msg, re.IGNORECASE)
+        if m:
+            cand = m.group(1).strip(" .,?!")
+            while True:
+                trimmed = leading_noise.sub("", cand).strip()
+                if trimmed == cand:
+                    break
+                cand = trimmed
+            if cand and cand.lower() not in ("the", "this", "that", "a", "my", "any", "top", "best", "all"):
+                return cand
+    return None
+
+
 async def _run_smart_intent_agent(
     pool: Any,
     user_message: str,
@@ -1358,125 +1795,296 @@ async def _run_smart_intent_agent(
     """Smart intent matcher that executes database tools without needing an external LLM key."""
     msg = user_message.strip().lower()
     tools_called = []
+    target_year = _extract_year_from_message(msg, context)
 
     # 1. Database overview / summary questions
     if any(k in msg for k in ("database", "overview", "how many ac", "how many booth", "how much data", "what data do you have", "system stats")):
         res = await get_database_overview(pool)
-        tools_called.append({"tool": "get_database_overview", "args": {}})
+        tools_called.append({"tool": "get_database_overview", "args": {}, "_result": res})
         return _generate_fallback_response("overview", "get_database_overview", {}, res), tools_called
 
     # 1b. Top / Strongest Villages for a party (e.g. "top 5 villages where rld has been consistent/strong")
-    if ("village" in msg or "villages" in msg) and any(p in msg for p in ("rld", "bjp", "sp", "samajwadi", "bsp", "inc", "congress", "aap")):
+    if ("village" in msg or "villages" in msg) and any(re.search(rf"\b{p}\b", msg) for p in ("rld", "bjp", "sp", "samajwadi", "bsp", "inc", "congress", "aap")) and any(k in msg for k in ("top", "consistent", "strong", "strongest", "best", "highest", "leading")):
         party_found = "RLD"
         for p in ("rld", "bjp", "sp", "samajwadi", "bsp", "inc", "congress", "aap"):
             if re.search(rf"\b{p}\b", msg):
                 party_found = "SP" if p == "samajwadi" else ("INC" if p == "congress" else p.upper())
                 break
-        res = await get_top_villages_by_party(pool, party=party_found, limit=5, election_year=2022)
-        tools_called.append({"tool": "get_top_villages_by_party", "args": {"party": party_found, "limit": 5}})
+        res = await get_top_villages_by_party(pool, party=party_found, limit=5, election_year=target_year)
+        tools_called.append({"tool": "get_top_villages_by_party", "args": {"party": party_found, "limit": 5}, "_result": res})
         return _generate_fallback_response("top_villages", "get_top_villages_by_party", {"party": party_found}, res), tools_called
 
     # 2. Top / Highest / Lowest Turnout / Leaderboard
     if (("turnout" in msg) and any(k in msg for k in ("highest", "top", "best", "lowest", "least", "bottom", "most", "leaderboard"))) or any(k in msg for k in ("top turnout", "highest turnout", "lowest turnout", "most votes", "top 5", "top ac", "best turnout")):
         order = "asc" if any(k in msg for k in ("lowest", "least", "bottom")) else "desc"
-        res = await get_top_constituencies(pool, metric="turnout", order=order, limit=5, election_year=2022)
-        tools_called.append({"tool": "get_top_constituencies", "args": {"metric": "turnout", "order": order, "limit": 5}})
+        res = await get_top_constituencies(pool, metric="turnout", order=order, limit=5, election_year=target_year)
+        tools_called.append({"tool": "get_top_constituencies", "args": {"metric": "turnout", "order": order, "limit": 5}, "_result": res})
         return _generate_fallback_response("top", "get_top_constituencies", {"metric": "turnout"}, res), tools_called
 
     # 3. Call reports / Citizen feedback / Grievance questions
     if any(k in msg for k in ("call", "telephony", "complaint", "issue", "problem", "grievance", "sampark")):
+        ac_id = await _find_ac_in_message(pool, msg)
+        d_id = None if ac_id else await _find_district_in_message(pool, msg)
         if "recent" in msg or "latest" in msg or "last" in msg:
-            ac_match = re.search(r"ac\s*#?\s*(\d+)", msg)
-            ac_id = ac_match.group(1) if ac_match else (context.get("current_ac") if context else None)
-            res = await get_recent_calls(pool, ac_identifier=ac_id, only_issues=True, limit=6)
-            tools_called.append({"tool": "get_recent_calls", "args": {"ac_identifier": ac_id, "only_issues": True}})
+            scoped_ac = ac_id or (context.get("current_ac") if context else None)
+            res = await get_recent_calls(pool, ac_identifier=scoped_ac, only_issues=True, limit=6)
+            tools_called.append({"tool": "get_recent_calls", "args": {"ac_identifier": scoped_ac, "only_issues": True}, "_result": res})
             return _generate_fallback_response("recent_calls", "get_recent_calls", {}, res), tools_called
         else:
-            res = await get_call_analytics(pool)
-            tools_called.append({"tool": "get_call_analytics", "args": {}})
+            res = await get_call_analytics(pool, ac_identifier=ac_id, district_identifier=d_id)
+            tools_called.append({"tool": "get_call_analytics", "args": {"ac_identifier": ac_id, "district_identifier": d_id}, "_result": res})
             return _generate_fallback_response("calls", "get_call_analytics", {}, res), tools_called
 
     # 4. Compare 2017 vs 2022
-    if any(k in msg for k in ("compare", "2017 vs 2022", "difference", "swing", "history")):
-        # Look for AC
-        ac_match = re.search(r"ac\s*#?\s*(\d+)", msg)
-        ac_id = ac_match.group(1) if ac_match else None
+    if any(k in msg for k in ("compare", "comparison", "2017 vs 2022", "2022 vs 2017", "difference", "swing", "history")):
+        ac_id = await _find_ac_in_message(pool, msg)
         if not ac_id and context and context.get("current_ac"):
             ac_id = context.get("current_ac")
 
-        # Try to extract constituency name from common list
-        if not ac_id:
-            known_acs = ["baghpat", "deoband", "nakur", "behat", "sardhana", "meerut", "kithore", "siwalkhas", "kairana", "budhana"]
-            for ac_name in known_acs:
-                if ac_name in msg:
-                    ac_id = ac_name
-                    break
-
         if ac_id:
             res = await compare_elections(pool, ac_identifier=ac_id)
-            tools_called.append({"tool": "compare_elections", "args": {"ac_identifier": ac_id}})
+            tools_called.append({"tool": "compare_elections", "args": {"ac_identifier": ac_id}, "_result": res})
             return _generate_fallback_response("compare", "compare_elections", {"ac_identifier": ac_id}, res), tools_called
 
     # 5. List districts
     if any(k in msg for k in ("list district", "districts", "which district", "what district", "covered district")):
         res = await list_districts(pool, focus_only=True)
-        tools_called.append({"tool": "list_districts", "args": {"focus_only": True}})
+        tools_called.append({"tool": "list_districts", "args": {"focus_only": True}, "_result": res})
         return _generate_fallback_response("districts", "list_districts", {}, res), tools_called
 
-    known_districts = [
-        "meerut", "baghpat", "muzaffarnagar", "bulandshahr", "ghaziabad", "saharanpur", "moradabad", "mathura",
-        "aligarh", "agra", "gautam buddha nagar", "shamli", "hapur", "hathras", "amroha", "bijnor"
-    ]
+    # 5b. Specific village query
+    village_cand = _extract_village_candidate(msg)
+    if village_cand or "village" in msg:
+        ac_hint = await _find_ac_in_message(pool, msg) or (context.get("current_ac") if context else None)
+        if village_cand:
+            res = await get_village_details(pool, village_identifier=village_cand, ac_identifier=ac_hint, election_year=target_year)
+            tools_called.append({"tool": "get_village_details", "args": {"village_identifier": village_cand, "ac_identifier": ac_hint, "election_year": target_year}, "_result": res})
+            return _generate_fallback_response("village_details", "get_village_details", {"village_identifier": village_cand}, res), tools_called
 
-    # 5. Check if query is explicitly asking about a district
+    # 6. Explicit district query
     if "district" in msg:
-        for d in known_districts:
-            if d in msg:
-                res = await get_district_summary(pool, district_identifier=d, election_year=2022)
-                tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d, "election_year": 2022}})
-                return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d}, res), tools_called
+        d_id = await _find_district_in_message(pool, msg)
+        if d_id:
+            res = await get_district_summary(pool, district_identifier=d_id, election_year=target_year)
+            tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d_id, "election_year": target_year}, "_result": res})
+            return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d_id}, res), tools_called
 
-    # 6. Extract AC number or name
-    ac_match = re.search(r"\b(?:ac\s*#?|constituency\s*#?|ac_no\s*)(\d+)\b", msg)
-    ac_id = ac_match.group(1) if ac_match else None
-
-    # Check for known AC names in message
-    if not ac_id:
-        known_acs = [
-            "baghpat", "siwalkhas", "sardhana", "hastinapur", "kithore", "meerut cantt", "meerut", "meerut south",
-            "chhaprauli", "baraut", "kairana", "thana bhawan", "shamli", "budhana", "charthawal", "purqazi",
-            "khatoli", "muzaffarnagar", "nakur", "behat", "saharanpur nagar", "saharanpur", "deoband", "gangoh",
-            "loni", "muradnagar", "sahibabad", "ghaziabad", "modi nagar", "dadri", "noida", "jewar", "agra cantt",
-            "agra south", "agra north", "agra rural", "fatehpur sikri", "khair", "baroli", "atrauli", "aligarh",
-            "mathura", "vrindavan", "hapur", "dholana", "garhia", "bijnor", "chandpur", "dhampur", "najibabad"
-        ]
-        for name in known_acs:
-            if name in msg:
-                ac_id = name
-                break
-
-    # If AC is found or context has it
+    # 7. AC number or name
+    ac_id = await _find_ac_in_message(pool, msg)
     if ac_id or (context and context.get("current_ac") and any(k in msg for k in ("winner", "turnout", "votes", "who won", "results", "margin", "bjp", "sp", "rld", "bsp"))):
         target_ac = ac_id or context.get("current_ac")
-        res = await get_assembly_details(pool, ac_identifier=target_ac, election_year=2022)
-        tools_called.append({"tool": "get_assembly_details", "args": {"ac_identifier": target_ac, "election_year": 2022}})
+        res = await get_assembly_details(pool, ac_identifier=target_ac, election_year=target_year)
+        tools_called.append({"tool": "get_assembly_details", "args": {"ac_identifier": target_ac, "election_year": target_year}, "_result": res})
         return _generate_fallback_response("ac_details", "get_assembly_details", {"ac_identifier": target_ac}, res), tools_called
 
-    # 7. Check for District Name without explicit 'district' keyword
-    for d in known_districts:
-        if d in msg:
-            res = await get_district_summary(pool, district_identifier=d, election_year=2022)
-            tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d, "election_year": 2022}})
-            return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d}, res), tools_called
+    # 8. District name without explicit 'district' keyword
+    d_id = await _find_district_in_message(pool, msg)
+    if d_id:
+        res = await get_district_summary(pool, district_identifier=d_id, election_year=target_year)
+        tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d_id, "election_year": target_year}, "_result": res})
+        return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d_id}, res), tools_called
 
-    # 8. Default fallback: search assemblies or show overview
+    # 9. Default fallback: show overview
     res = await get_database_overview(pool)
-    tools_called.append({"tool": "get_database_overview", "args": {}})
+    tools_called.append({"tool": "get_database_overview", "args": {}, "_result": res})
     response_text = (
-        f"I can answer election results, turnout numbers, party margins, and voter grievances for any Uttar Pradesh constituency or district.\n\n"
+        f"I can answer election results, turnout numbers, party margins, and voter grievances for any Uttar Pradesh constituency, district, or village.\n\n"
         + _generate_fallback_response("overview", "get_database_overview", {}, res)
     )
     return response_text, tools_called
+
+
+# ============================================================================
+# GIS NAVIGATION TARGET EXTRACTION (SINGLE ENTITY ONLY, NEVER COMPARISONS)
+# ============================================================================
+
+_DISQUALIFYING_TOOLS = {
+    "compare_elections",
+    "get_top_constituencies",
+    "get_top_villages_by_party",
+    "list_districts",
+    "get_database_overview",
+}
+
+
+def _is_comparison_request(user_message: str, tools_called: list[dict[str, Any]]) -> bool:
+    """Return True if the request is a comparison or multi-entity ranking rather than a single-area query."""
+    if any(t.get("tool") in _DISQUALIFYING_TOOLS for t in tools_called):
+        return True
+
+    msg_l = (user_message or "").lower()
+    if re.search(r"\b(compare|comparison|comparing|versus|difference between|swing|tulna)\b", msg_l):
+        return True
+    if re.search(r"\b2017\s*(?:vs\.?|versus|and|to|-)\s*2022\b", msg_l):
+        return True
+    if re.search(r"\b2022\s*(?:vs\.?|versus|and|to|-)\s*2017\b", msg_l):
+        return True
+    return False
+
+
+def _extract_gis_target(
+    user_message: str,
+    tools_called: list[dict[str, Any]],
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Extract a single GIS pan/insight target (district, AC, or village) if and only if the query is for one area."""
+    if not tools_called or _is_comparison_request(user_message, tools_called):
+        return None
+
+    targets: list[dict[str, Any]] = []
+    default_year = None
+    if context and context.get("election_year"):
+        try:
+            default_year = int(context["election_year"])
+        except (TypeError, ValueError):
+            default_year = None
+
+    for t in tools_called:
+        tool_name = t.get("tool")
+        args = t.get("args") or {}
+        res = t.get("_result")
+        if res is None:
+            continue
+        if isinstance(res, dict) and "error" in res:
+            continue
+
+        if tool_name == "get_village_details" and isinstance(res, dict):
+            if res.get("ac_no") is not None and res.get("district_code") is not None:
+                targets.append({
+                    "level": "village",
+                    "district_code": str(res["district_code"]),
+                    "district_name": res.get("district_name"),
+                    "ac_no": str(res["ac_no"]),
+                    "ac_name": res.get("ac_name"),
+                    "village_id": res.get("village_id"),
+                    "village_name": res.get("village_name"),
+                    "election_year": res.get("election_year") or args.get("election_year") or default_year,
+                })
+
+        elif tool_name == "get_booth_and_village_data" and isinstance(res, list) and res:
+            ac_nos = {str(r["ac_no"]) for r in res if r.get("ac_no") is not None}
+            if len(ac_nos) == 1:
+                r0 = res[0]
+                if args.get("village_name"):
+                    v_names = {
+                        str(r["village_name"]).strip().lower()
+                        for r in res
+                        if r.get("village_name") and r.get("village_name") != "Unassigned"
+                    }
+                    if len(v_names) == 1 and r0.get("district_code") is not None:
+                        targets.append({
+                            "level": "village",
+                            "district_code": str(r0["district_code"]),
+                            "district_name": r0.get("district_name"),
+                            "ac_no": str(r0["ac_no"]),
+                            "ac_name": r0.get("ac_name"),
+                            "village_id": r0.get("village_id"),
+                            "village_name": r0.get("village_name"),
+                            "election_year": args.get("election_year") or default_year,
+                        })
+                elif r0.get("district_code") is not None:
+                    targets.append({
+                        "level": "ac",
+                        "district_code": str(r0["district_code"]),
+                        "district_name": r0.get("district_name"),
+                        "ac_no": str(r0["ac_no"]),
+                        "ac_name": r0.get("ac_name"),
+                        "election_year": args.get("election_year") or default_year,
+                    })
+
+        elif tool_name == "get_assembly_details" and isinstance(res, dict):
+            if res.get("ac_no") is not None and res.get("district_code") is not None:
+                targets.append({
+                    "level": "ac",
+                    "district_code": str(res["district_code"]),
+                    "district_name": res.get("district_name"),
+                    "ac_no": str(res["ac_no"]),
+                    "ac_name": res.get("ac_name"),
+                    "election_year": res.get("election_year") or args.get("election_year") or default_year,
+                })
+
+        elif tool_name == "get_district_summary" and isinstance(res, dict):
+            if res.get("district_code") is not None:
+                targets.append({
+                    "level": "district",
+                    "district_code": str(res["district_code"]),
+                    "district_name": res.get("district_name"),
+                    "election_year": res.get("election_year") or args.get("election_year") or default_year,
+                })
+
+        elif tool_name == "search_assemblies" and isinstance(res, list) and res:
+            if len(res) == 1 and args.get("query") and res[0].get("district_code") is not None:
+                r0 = res[0]
+                targets.append({
+                    "level": "ac",
+                    "district_code": str(r0["district_code"]),
+                    "district_name": r0.get("district_name"),
+                    "ac_no": str(r0["ac_no"]),
+                    "ac_name": r0.get("ac_name"),
+                    "election_year": default_year,
+                })
+            elif args.get("district_query") and not args.get("query"):
+                d_codes = {str(r["district_code"]) for r in res if r.get("district_code") is not None}
+                if len(d_codes) == 1:
+                    r0 = res[0]
+                    targets.append({
+                        "level": "district",
+                        "district_code": str(r0["district_code"]),
+                        "district_name": r0.get("district_name"),
+                        "election_year": default_year,
+                    })
+                else:
+                    return None
+            else:
+                return None
+
+        elif tool_name == "get_call_analytics" and isinstance(res, dict):
+            if res.get("ac_no") is not None and res.get("district_code") is not None:
+                targets.append({
+                    "level": "ac",
+                    "district_code": str(res["district_code"]),
+                    "district_name": res.get("district_name"),
+                    "ac_no": str(res["ac_no"]),
+                    "ac_name": res.get("ac_name"),
+                    "election_year": default_year,
+                })
+            elif res.get("district_code") is not None:
+                targets.append({
+                    "level": "district",
+                    "district_code": str(res["district_code"]),
+                    "district_name": res.get("district_name"),
+                    "election_year": default_year,
+                })
+
+        elif tool_name == "get_recent_calls" and isinstance(res, list) and res and args.get("ac_identifier"):
+            ac_nos = {str(r["ac_no"]) for r in res if r.get("ac_no") is not None}
+            if len(ac_nos) == 1 and res[0].get("district_code") is not None:
+                r0 = res[0]
+                targets.append({
+                    "level": "ac",
+                    "district_code": str(r0["district_code"]),
+                    "ac_no": str(r0["ac_no"]),
+                    "ac_name": r0.get("ac_name"),
+                    "election_year": default_year,
+                })
+
+    if not targets:
+        return None
+
+    distinct_districts = {t["district_code"] for t in targets if t.get("district_code")}
+    distinct_acs = {t["ac_no"] for t in targets if t.get("ac_no")}
+    distinct_villages = {
+        (t.get("village_id"), (t.get("village_name") or "").strip().lower())
+        for t in targets
+        if t.get("level") == "village"
+    }
+
+    if len(distinct_districts) > 1 or len(distinct_acs) > 1 or len(distinct_villages) > 1:
+        return None
+
+    level_rank = {"district": 1, "ac": 2, "village": 3}
+    chosen = max(targets, key=lambda t: level_rank.get(t["level"], 0))
+    return chosen
 
 
 # ============================================================================
@@ -1486,6 +2094,19 @@ async def _run_smart_intent_agent(
 def _generate_suggestions(user_message: str, tools_called: list[dict[str, Any]]) -> list[str]:
     """Generate dynamic follow-up suggestions based on context."""
     tool_names = [t["tool"] for t in tools_called]
+    if "get_village_details" in tool_names:
+        v_name = ""
+        for t in tools_called:
+            if t["tool"] == "get_village_details":
+                v_name = str(t.get("args", {}).get("village_identifier", ""))
+                break
+        return [
+            f"Show booth-level turnout in {v_name or 'this village'}",
+            "Which AC had the highest turnout in UP?",
+            "Show voter complaints and call statistics",
+            "Give me a database overview",
+        ]
+
     if "get_assembly_details" in tool_names:
         ac_name = ""
         for t in tools_called:
@@ -1598,11 +2219,14 @@ async def answer_question(
             "> *To activate conversational AI reasoning, add a free **GEMINI_API_KEY** or **GROQ_API_KEY** in `backend/.env` or in the chat settings.*"
         )
 
-    suggestions = _generate_suggestions(user_message, tools_called)
+    gis_target = _extract_gis_target(user_message, tools_called, context)
+    clean_tools = [{"tool": t["tool"], "args": t.get("args", {})} for t in tools_called]
+    suggestions = _generate_suggestions(user_message, clean_tools)
 
     return {
         "reply": reply,
-        "tools_called": tools_called,
+        "tools_called": clean_tools,
         "suggested_questions": suggestions,
         "mode": mode,
+        "gis_target": gis_target,
     }
