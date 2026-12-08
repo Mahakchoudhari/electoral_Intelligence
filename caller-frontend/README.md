@@ -12,6 +12,13 @@ npm run dev
 
 The caller app runs at `http://localhost:5174` by default.
 
+The caller workspace is available at `/caller` and the admin console at
+`/admin`. Both routes use the same sign-in session, so an admin can move
+between them or bookmark either page. Configure the production static host to
+serve `index.html` for both paths so direct visits and refreshes work.
+For a Render static site, add a rewrite rule from `/*` to `/index.html` in the
+site's Redirects/Rewrites settings.
+
 Set `VITE_CALLER_API_URL` to the deployed Caller Service URL at build time.
 The production host must serve `index.html` for unknown paths so refreshes work
 on the app route. Build with `npm run build`; the static site is written to
