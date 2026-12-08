@@ -375,6 +375,13 @@ export default function CallerDashboard() {
   const [pdfGenerating, setPdfGenerating] = useState(false);
   const reportPrintRef = useRef(null);
 
+  // Keep authenticated sessions on a named portal route. This also fixes
+  // older bookmarks that opened an admin session at the site root.
+  useEffect(() => {
+    if (!token || currentPath !== "/") return;
+    window.history.replaceState(null, "", role === "admin" ? "/admin" : "/caller");
+  }, [token, role, currentPath]);
+
   const signOut = useCallback(() => {
     sessionStorage.removeItem("caller-token");
     sessionStorage.removeItem("caller-role");
@@ -1164,14 +1171,14 @@ export default function CallerDashboard() {
             <span>Electoral Intelligence<small>ADMIN CONSOLE</small></span>
           </a>
           <div className="caller-header-right">
-            <button
-              onClick={() => window.location.assign("/caller")}
-              className="admin-action-btn-secondary"
+            <a
+              href="/caller"
+              className="admin-action-btn-secondary portal-switch-link"
               title="Open Caller Workspace as caller"
               style={{ background: "#f0fdf4", color: "#166534", borderColor: "#bbf7d0", fontWeight: 650 }}
             >
               <ActionIcon name="phone" /> Open Caller Workspace
-            </button>
+            </a>
             <button
               onClick={() => { setShowCreateUserModal(true); setCreateUserError(""); }}
               className="admin-action-btn-primary"
@@ -3186,14 +3193,14 @@ export default function CallerDashboard() {
         <a href="/caller" className="caller-logo"><span className="caller-logo-mark">EI</span><span>Electoral Intelligence<small>FIELD CALLING</small></span></a>
         <div className="caller-header-right">
           {role === "admin" && (
-            <button
-              onClick={() => window.location.assign("/admin")}
-              className="caller-action-btn"
+            <a
+              href="/admin"
+              className="caller-action-btn portal-switch-link"
               style={{ background: "#4f46e5", color: "#ffffff", borderColor: "#6366f1", fontWeight: 650 }}
               title="Return to Admin Console"
             >
               <ActionIcon name="chart" /> Admin Dashboard
-            </button>
+            </a>
           )}
           {role === "admin" && (
             <span className="admin-role-pill" style={{ margin: "0 4px" }}>ADMIN (CALLER MODE)</span>
