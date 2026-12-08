@@ -293,7 +293,11 @@ const blankNewContact = {
 export default function CallerDashboard() {
   const [token, setToken] = useState(() => sessionStorage.getItem("caller-token") || "");
   const [role, setRole] = useState(() => sessionStorage.getItem("caller-role") || "");
-  const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
+  const [currentPath, setCurrentPath] = useState(() => window.location.pathname.replace(/\/+$/, "") || "/");
+  const navigateTo = useCallback((path, replace = false) => {
+    window.history[replace ? "replaceState" : "pushState"](null, "", path);
+    setCurrentPath(path);
+  }, []);
   const pathView = currentPath === "/admin" ? "admin" : currentPath === "/caller" ? "caller" : "";
   const currentView = pathView || (role === "admin" ? "admin" : "caller");
   const [username, setUsername] = useState("");
@@ -379,8 +383,14 @@ export default function CallerDashboard() {
   // older bookmarks that opened an admin session at the site root.
   useEffect(() => {
     if (!token || currentPath !== "/") return;
-    window.history.replaceState(null, "", role === "admin" ? "/admin" : "/caller");
-  }, [token, role, currentPath]);
+    navigateTo(role === "admin" ? "/admin" : "/caller", true);
+  }, [token, role, currentPath, navigateTo]);
+
+  useEffect(() => {
+    const handlePopState = () => setCurrentPath(window.location.pathname.replace(/\/+$/, "") || "/");
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const signOut = useCallback(() => {
     sessionStorage.removeItem("caller-token");
@@ -577,7 +587,9 @@ export default function CallerDashboard() {
       sessionStorage.setItem("caller-token", result.access_token);
       sessionStorage.setItem("caller-role", result.role);
       sessionStorage.removeItem("caller-portal-mode");
-      window.location.assign(initialPortal === "admin" ? "/admin" : "/caller");
+      setToken(result.access_token);
+      setRole(result.role);
+      navigateTo(initialPortal === "admin" ? "/admin" : "/caller");
     } catch (error) { setLoginError(error.message); }
     finally { setBusy(false); }
   }
@@ -905,7 +917,7 @@ export default function CallerDashboard() {
         </form>
         <div className="caller-auth-switch">
           {isAdminLogin ? "Looking for caller sign in?" : "Administrator?"}{" "}
-          <button type="button" onClick={() => window.location.assign(isAdminLogin ? "/caller" : "/admin")}>
+          <button type="button" onClick={() => navigateTo(isAdminLogin ? "/caller" : "/admin")}>
             {isAdminLogin ? "Caller sign in" : "Admin sign in"}
           </button>
         </div>
@@ -1166,13 +1178,14 @@ export default function CallerDashboard() {
     return (
       <main className="caller-app admin-app">
         <header className="caller-header">
-          <a href="/admin" className="caller-logo">
+          <a href="/admin" onClick={(event) => { event.preventDefault(); navigateTo("/admin"); }} className="caller-logo">
             <span className="caller-logo-mark">EI</span>
             <span>Electoral Intelligence<small>ADMIN CONSOLE</small></span>
           </a>
           <div className="caller-header-right">
             <a
               href="/caller"
+              onClick={(event) => { event.preventDefault(); navigateTo("/caller"); }}
               className="admin-action-btn-secondary portal-switch-link"
               title="Open Caller Workspace as caller"
               style={{ background: "#f0fdf4", color: "#166534", borderColor: "#bbf7d0", fontWeight: 650 }}
@@ -3190,11 +3203,12 @@ export default function CallerDashboard() {
   return (
     <main className="caller-app">
       <header className="caller-header">
-        <a href="/caller" className="caller-logo"><span className="caller-logo-mark">EI</span><span>Electoral Intelligence<small>FIELD CALLING</small></span></a>
+        <a href="/caller" onClick={(event) => { event.preventDefault(); navigateTo("/caller"); }} className="caller-logo"><span className="caller-logo-mark">EI</span><span>Electoral Intelligence<small>FIELD CALLING</small></span></a>
         <div className="caller-header-right">
           {role === "admin" && (
             <a
               href="/admin"
+              onClick={(event) => { event.preventDefault(); navigateTo("/admin"); }}
               className="caller-action-btn portal-switch-link"
               style={{ background: "#4f46e5", color: "#ffffff", borderColor: "#6366f1", fontWeight: 650 }}
               title="Return to Admin Console"
