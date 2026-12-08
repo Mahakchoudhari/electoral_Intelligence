@@ -13,6 +13,7 @@ import {
   IconCheck,
   IconZap,
   IconLock,
+  IconPin,
 } from "./Icons.jsx";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
@@ -188,9 +189,14 @@ function MarkdownText({ content, onNavigateAC, onNavigateDistrict }) {
 export default function Chatbot({
   selectedAC,
   selectedDistrictCode,
+  selectedDistrictName,
+  selectedVillage,
   selectedElectionYear,
   onSelectAC,
   onSelectDistrict,
+  onNavigateGIS,
+  isGisView = false,
+  hasInsightPanel = false,
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -343,6 +349,7 @@ export default function Chatbot({
       const contextPayload = {
         current_ac: selectedAC ? String(selectedAC) : undefined,
         current_district: selectedDistrictCode ? String(selectedDistrictCode) : undefined,
+        current_village: selectedVillage ? String(selectedVillage) : undefined,
         election_year: selectedElectionYear ? Number(selectedElectionYear) : 2022,
       };
 
@@ -365,17 +372,23 @@ export default function Chatbot({
       }
 
       const data = await res.json();
+      const gisTarget = data.gis_target || null;
       const assistantMsg = {
         id: `assistant-${Date.now()}`,
         role: "assistant",
         content: data.reply,
         tools: data.tools_called || [],
         mode: data.mode,
+        gisTarget,
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
       if (data.suggested_questions && data.suggested_questions.length > 0) {
         setSuggestions(data.suggested_questions);
+      }
+      if (gisTarget && onNavigateGIS) {
+        setIsMaximized(false);
+        onNavigateGIS(gisTarget);
       }
     } catch (err) {
       clearTimeout(stepTimer);
@@ -426,13 +439,15 @@ export default function Chatbot({
     return null;
   }, [apiKey, provider, backendStatus]);
 
+  const offsetClass = isGisView && hasInsightPanel ? "with-insight-panel" : "";
+
   return (
     <>
       {/* Floating Action Button */}
       {!isOpen && (
         <button
           type="button"
-          className="chatbot-launcher-btn heritage-ai-agent"
+          className={`chatbot-launcher-btn heritage-ai-agent ${offsetClass}`}
           onClick={() => setIsOpen(true)}
           title="Open Electoral AI Agent (Alt+A)"
           aria-label="Open Electoral AI Agent"
@@ -452,7 +467,7 @@ export default function Chatbot({
 
       {/* Floating Chat Modal / Drawer */}
       {isOpen && (
-        <div className={`chatbot-window ${isMaximized ? "maximized" : ""}`}>
+        <div className={`chatbot-window ${isMaximized ? "maximized" : ""} ${offsetClass}`}>
           {/* Header */}
           <div className="chatbot-header">
             <div className="chatbot-header-left">
@@ -483,9 +498,21 @@ export default function Chatbot({
                   )}
                 </div>
                 <div className="chatbot-context-tag">
-                  {selectedAC ? (
+                  {selectedVillage ? (
+                    <span>
+                      Focus: <strong>{selectedVillage}</strong>
+                      {selectedAC ? ` (AC #${selectedAC})` : ""}
+                    </span>
+                  ) : selectedAC ? (
                     <span>
                       Focus: <strong onClick={() => onSelectAC && onSelectAC(selectedAC)}>AC #{selectedAC}</strong>
+                    </span>
+                  ) : selectedDistrictName || selectedDistrictCode ? (
+                    <span>
+                      Focus:{" "}
+                      <strong onClick={() => onSelectDistrict && onSelectDistrict(selectedDistrictCode)}>
+                        {selectedDistrictName || `District #${selectedDistrictCode}`}
+                      </strong>
                     </span>
                   ) : (
                     <span>16 Focus Districts · 403 ACs</span>
@@ -714,6 +741,27 @@ export default function Chatbot({
                   {/* Message Action Footer */}
                   {msg.role === "assistant" && (
                     <div className="chatbot-msg-footer">
+                      {msg.gisTarget && onNavigateGIS && (
+                        <button
+                          type="button"
+                          className="chatbot-gis-nav-btn"
+                          onClick={() => {
+                            setIsMaximized(false);
+                            onNavigateGIS(msg.gisTarget);
+                          }}
+                          title="Pan GIS map & show insight panel for this area"
+                        >
+                          <IconPin size={12} />
+                          <span>
+                            GIS Map &amp; Insights:{" "}
+                            {msg.gisTarget.level === "village"
+                              ? `${msg.gisTarget.village_name || "Village"}${msg.gisTarget.ac_name ? ` (${msg.gisTarget.ac_name})` : ""}`
+                              : msg.gisTarget.level === "ac"
+                              ? `${msg.gisTarget.ac_name || `AC #${msg.gisTarget.ac_no}`}`
+                              : `${msg.gisTarget.district_name || `District #${msg.gisTarget.district_code}`}`}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="chatbot-copy-btn"

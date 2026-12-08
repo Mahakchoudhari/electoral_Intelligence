@@ -26,7 +26,6 @@ import {
   IconLogOut,
   IconSparkles,
 } from "./Icons.jsx";
-import Chatbot from "./Chatbot.jsx";
 
 
 const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
@@ -183,6 +182,7 @@ function StackedRatioBar({ segments }) {
 // ============================================================================
 export default function LandingDashboard({
   onOpenGIS,
+  onSelectionChange = null,
   initialAC = "",
   initialVillage = "",
   initialElectionYear = "2022",
@@ -572,6 +572,18 @@ export default function LandingDashboard({
 
   // Backwards compatibility alias for single-village lookups
   const selectedVillageData = selectedVillage1Data;
+
+  useEffect(() => {
+    if (!onSelectionChange) return;
+    const distMatch = availableDistricts.find((d) => String(d.district_code) === String(selectedDistrictCode));
+    onSelectionChange({
+      districtCode: selectedDistrictCode ? String(selectedDistrictCode) : "",
+      districtName: distMatch?.name || "",
+      acNo: selectedAC ? String(selectedAC) : "",
+      village: selectedVillage1Data?.name || (selectedVillageId ? String(selectedVillageId) : ""),
+      electionYear: electionYear ? String(electionYear) : "2022",
+    });
+  }, [onSelectionChange, selectedDistrictCode, availableDistricts, selectedAC, selectedVillage1Data, selectedVillageId, electionYear]);
 
   const activeBoothsForTable = useMemo(() => {
     if (boothScopeTab === "village1" && selectedVillage1Data) {
@@ -2074,24 +2086,6 @@ export default function LandingDashboard({
           </button>
         </section>
       </main>
-
-      {/* AI Assistant Chatbot */}
-      <Chatbot
-        selectedAC={selectedAC}
-        selectedDistrictCode={selectedDistrictCode}
-        selectedElectionYear={electionYear}
-        onSelectAC={(ac) => {
-          setSelectedAC(String(ac));
-          const match = constituencies.find((c) => c.ac_no === String(ac));
-          if (match && match.district_code) {
-            setSelectedDistrictCode(match.district_code);
-          }
-        }}
-        onSelectDistrict={(dist) => {
-          setSelectedDistrictCode(String(dist));
-          setSelectedAC("");
-        }}
-      />
     </div>
   );
 }

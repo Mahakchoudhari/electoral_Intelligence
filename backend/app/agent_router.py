@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -31,11 +31,23 @@ class ToolCallInfo(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
 
 
+class GisTarget(BaseModel):
+    level: Literal["district", "ac", "village"]
+    district_code: str
+    district_name: str | None = None
+    ac_no: str | None = None
+    ac_name: str | None = None
+    village_id: int | None = None
+    village_name: str | None = None
+    election_year: int | None = None
+
+
 class ChatResponse(BaseModel):
     reply: str
     tools_called: list[ToolCallInfo] = Field(default_factory=list)
     suggested_questions: list[str] = Field(default_factory=list)
     mode: str
+    gis_target: GisTarget | None = None
 
 
 @agent_router.post("/chat", response_model=ChatResponse)
@@ -56,11 +68,14 @@ async def chat_with_agent(req: ChatRequest, request: Request):
         provider=req.provider,
     )
 
+    gis_target = GisTarget(**result["gis_target"]) if result.get("gis_target") else None
+
     return ChatResponse(
         reply=result["reply"],
         tools_called=[ToolCallInfo(tool=t["tool"], args=t.get("args", {})) for t in result["tools_called"]],
         suggested_questions=result["suggested_questions"],
         mode=result["mode"],
+        gis_target=gis_target,
     )
 
 

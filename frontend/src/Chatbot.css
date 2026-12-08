@@ -952,3 +952,54 @@
 .chatbot-send-btn:disabled{background:#e4eae3;color:#7d9784}
 @media(max-width:640px){.chatbot-launcher-btn{bottom:16px;right:16px;min-height:50px}.chatbot-window,.chatbot-window.maximized{inset:auto 0 0 0;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none}.chatbot-header{padding:12px 14px}.chatbot-messages-container{padding:14px 10px}.chatbot-msg-row{max-width:98%}}
 @media(prefers-reduced-motion:reduce){.chatbot-window,.chatbot-window *,.chatbot-launcher-btn{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* GIS Insight Panel offset & navigation pill */
+.chatbot-msg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chatbot-gis-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 8px;
+  border: 1px solid #9cc7aa;
+  background: #e3f2e7;
+  color: #0e583a;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.chatbot-gis-nav-btn:hover {
+  background: #cde8d5;
+  border-color: #176b45;
+  color: #09452c;
+}
+.chatbot-launcher-btn.with-insight-panel,
+.chatbot-window.with-insight-panel {
+  right: 410px;
+}
+@media (max-width: 1350px) {
+  .chatbot-launcher-btn.with-insight-panel,
+  .chatbot-window.with-insight-panel {
+    right: 365px;
+  }
+}
+@media (max-width: 1050px) {
+  .chatbot-launcher-btn.with-insight-panel,
+  .chatbot-window.with-insight-panel {
+    right: 340px;
+  }
+}
+@media (max-width: 900px) {
+  .chatbot-launcher-btn.with-insight-panel,
+  .chatbot-window.with-insight-panel {
+    right: 16px;
+  }
+}
+

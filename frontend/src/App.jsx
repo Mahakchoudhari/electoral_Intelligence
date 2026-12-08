@@ -12,6 +12,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "./index.css";
 import "./ElectoralStyles.css";
+import Chatbot from "./Chatbot.jsx";
 import "./GISAlignment.css";
 import LandingDashboard from "./LandingDashboard.jsx";
 import LoginScreen from "./LoginScreen.jsx";
@@ -413,7 +414,7 @@ function SearchSelect({ label, value, options, placeholder, onChange, disabled =
 // MAP AUTO ZOOM & BOUNDS
 // =========================================================
 
-function MapController({ selectedFeature, level, dashboardOpen }) {
+function MapController({ selectedFeature, level, dashboardOpen, panNonce = 0 }) {
   const map = useMap();
 
   useEffect(() => {
@@ -423,19 +424,21 @@ function MapController({ selectedFeature, level, dashboardOpen }) {
       const bounds = L.geoJSON(selectedFeature).getBounds();
       if (!bounds.isValid()) return;
 
+      map.invalidateSize({ animate: false });
+
       const zoomLevels = { state: 7, district: 10, assembly: 12, village: 16 };
 
       map.flyToBounds(bounds, {
         paddingTopLeft: [40, 40],
-        paddingBottomRight: dashboardOpen ? [420, 40] : [40, 40],
-        duration: 1.1,
-        easeLinearity: 0.2,
+        paddingBottomRight: [40, 40],
+        duration: 1.0,
+        easeLinearity: 0.25,
         maxZoom: zoomLevels[level] || 7,
       });
     } catch (error) {
       console.error("Map zoom error:", error);
     }
-  }, [selectedFeature, level, map, dashboardOpen]);
+  }, [selectedFeature, level, map, dashboardOpen, panNonce]);
 
   return null;
 }
@@ -1121,7 +1124,7 @@ export default function App() {
     districts: true,
     assemblies: true,
     villageBoundary: true,
-    villageHotspots: true,
+    villageHotspots: false,
   });
 
   const toggleLayer = (key) => {
@@ -1220,35 +1223,154 @@ export default function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
+  const [panNonce, setPanNonce] = useState(0);
+  const [landingContext, setLandingContext] = useState({
+    districtCode: "",
+    districtName: "",
+    acNo: "",
+    village: "",
+    electionYear: "2022",
+  });
+  const pendingVillageIdRef = useRef(null);
+
   const handleOpenGIS = (acNo, villageId, year, districtCode) => {
     setActiveView("gis");
+    setComparisonRows([]);
+    setCallReportsOpen(false);
+    setDashboardOpen(true);
     try {
       const searchParams = new URLSearchParams(window.location.search);
-      if (acNo) searchParams.set("ac", acNo);
-      if (villageId) searchParams.set("village", villageId);
-      if (year) searchParams.set("year", year);
       if (districtCode) searchParams.set("district", districtCode);
+      else searchParams.delete("district");
+      if (acNo) searchParams.set("ac", acNo);
+      else searchParams.delete("ac");
+      if (villageId) searchParams.set("village", villageId);
+      else searchParams.delete("village");
+      if (year) searchParams.set("year", year);
       const searchStr = searchParams.toString() ? `?${searchParams.toString()}` : "";
       window.history.pushState({}, "", `/gis${searchStr}`);
     } catch {}
     if (year) {
-      setSelectedElectionYear(Number(year));
+      setSelectedElectionYear(String(year));
     }
     if (!selectedState) setSelectedState("UTTAR PRADESH");
     if (districtCode) {
+      if (String(districtCode) !== String(selectedDistrictCode)) {
+        setSelectedDistrict("");
+        setSelectedDistrictFeature(null);
+      }
       setSelectedDistrictCode(String(districtCode));
     }
     if (acNo) {
+      if (String(acNo) !== String(selectedAssemblyNumber)) {
+        setSelectedAssembly("");
+        setSelectedAssemblyFeature(null);
+      }
       setSelectedAssemblyNumber(String(acNo));
+    } else {
+      setSelectedAssembly("");
+      setSelectedAssemblyNumber("");
+      setSelectedAssemblyFeature(null);
     }
     if (villageId) {
+      pendingVillageIdRef.current = /^\d+$/.test(String(villageId).trim()) ? String(villageId).trim() : null;
       setSelectedVillage(String(villageId));
+      setSelectedVillageFeature(null);
       setMapLevel("village");
-    } else if (acNo) {
-      setMapLevel("assembly");
-    } else if (districtCode) {
-      setMapLevel("district");
+    } else {
+      pendingVillageIdRef.current = null;
+      setSelectedVillage("");
+      setSelectedVillageFeature(null);
+      if (acNo) setMapLevel("assembly");
+      else if (districtCode) setMapLevel("district");
     }
+    setPanNonce((n) => n + 1);
+  };
+
+  const handleChatbotNavigateGIS = (gisTarget) => {
+    if (!gisTarget || !gisTarget.district_code) return;
+
+    const distCode = String(gisTarget.district_code);
+    const acNo = gisTarget.ac_no ? String(gisTarget.ac_no) : "";
+    const villageName = gisTarget.village_name ? String(gisTarget.village_name) : "";
+    const villageId = gisTarget.village_id !== null && gisTarget.village_id !== undefined ? String(gisTarget.village_id) : "";
+    const villageDisplay = villageName || villageId;
+    const year = gisTarget.election_year ? String(gisTarget.election_year) : "";
+
+    const scopeChanged =
+      normalizeCode(distCode) !== normalizeCode(selectedDistrictCode) ||
+      String(acNo) !== String(selectedAssemblyNumber) ||
+      String(villageDisplay).trim().toLowerCase() !== String(selectedVillage).trim().toLowerCase();
+
+    // Keep insight panel for one single area at a time, not for comparisons
+    setComparisonRows([]);
+    setCallReportsOpen(false);
+    setDashboardOpen(true);
+    if (scopeChanged) {
+      setAssemblyDashboard(null);
+      setDashboardError("");
+      setDashboardLoading(true);
+    }
+
+    setActiveView("gis");
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      searchParams.set("view", "gis");
+      searchParams.set("district", distCode);
+      if (acNo) searchParams.set("ac", acNo);
+      else searchParams.delete("ac");
+      if (villageDisplay) searchParams.set("village", villageDisplay);
+      else searchParams.delete("village");
+      if (year) searchParams.set("year", year);
+      const searchStr = searchParams.toString() ? `?${searchParams.toString()}` : "";
+      window.history.pushState({}, "", `/gis${searchStr}`);
+    } catch {}
+
+    setLayersVisible((prev) => ({
+      ...prev,
+      districts: true,
+      assemblies: acNo ? true : prev.assemblies,
+      villageBoundary: gisTarget.level === "village" ? true : prev.villageBoundary,
+    }));
+
+    if (year) {
+      setSelectedElectionYear(year);
+    }
+    setSelectedState("UTTAR PRADESH");
+
+    if (normalizeCode(distCode) !== normalizeCode(selectedDistrictCode)) {
+      setSelectedDistrictFeature(null);
+    }
+    setSelectedDistrictCode(distCode);
+    setSelectedDistrict(gisTarget.district_name || "");
+
+    if (acNo) {
+      if (String(acNo) !== String(selectedAssemblyNumber)) {
+        setSelectedAssemblyFeature(null);
+      }
+      setSelectedAssemblyNumber(acNo);
+      setSelectedAssembly(gisTarget.ac_name || "");
+    } else {
+      setSelectedAssembly("");
+      setSelectedAssemblyNumber("");
+      setSelectedAssemblyFeature(null);
+    }
+
+    if (gisTarget.level === "village" && villageDisplay) {
+      pendingVillageIdRef.current = villageId || null;
+      if (String(villageDisplay).trim().toLowerCase() !== String(selectedVillage).trim().toLowerCase()) {
+        setSelectedVillageFeature(null);
+      }
+      setSelectedVillage(villageDisplay);
+      setMapLevel("village");
+    } else {
+      pendingVillageIdRef.current = null;
+      setSelectedVillage("");
+      setSelectedVillageFeature(null);
+      setMapLevel(acNo ? "assembly" : "district");
+    }
+
+    setPanNonce((n) => n + 1);
   };
 
   const handleOpenLanding = () => {
@@ -1523,15 +1645,39 @@ export default function App() {
   useEffect(() => {
     if (selectedVillage && villages?.features) {
       const target = String(selectedVillage).trim().toLowerCase();
-      const updatedFeature = villages.features.find((f) => {
-        const vName = String(getVillageName(f) || "").trim().toLowerCase();
+      const targetNorm = target.replace(/[^a-z0-9\u0900-\u097f]/g, "");
+      const pendingId = pendingVillageIdRef.current ? String(pendingVillageIdRef.current).trim().toLowerCase() : null;
+
+      const matchesById = (f) => {
         const vId = String(f.properties?.village_id || f.properties?.objectid || "").trim().toLowerCase();
         const vIds = (f.properties?.village_ids || []).map((x) => String(x).trim().toLowerCase());
-        return vName === target || vId === target || vIds.includes(target);
-      });
+        return (pendingId && (vId === pendingId || vIds.includes(pendingId))) || vId === target || vIds.includes(target);
+      };
+
+      const matchesExactName = (f) => {
+        const vName = String(getVillageName(f) || "").trim().toLowerCase();
+        const altName = String(f.properties?.alternate_name || "").trim().toLowerCase();
+        return vName === target || (altName && altName === target);
+      };
+
+      const matchesNormName = (f) => {
+        if (!targetNorm) return false;
+        const vNameNorm = String(getVillageName(f) || "").trim().toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+        const altNameNorm = String(f.properties?.alternate_name || "").trim().toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+        return vNameNorm === targetNorm || (altNameNorm && altNameNorm === targetNorm);
+      };
+
+      const updatedFeature =
+        villages.features.find(matchesById) ||
+        villages.features.find(matchesExactName) ||
+        villages.features.find(matchesNormName);
+
       if (updatedFeature) {
         setSelectedVillageFeature(updatedFeature);
-        setSelectedVillage(getVillageName(updatedFeature));
+        const resolvedName = getVillageName(updatedFeature);
+        if (resolvedName && resolvedName !== selectedVillage) {
+          setSelectedVillage(resolvedName);
+        }
         setMapLevel("village");
       }
     }
@@ -1548,13 +1694,13 @@ export default function App() {
       if (updatedFeature) {
         setSelectedAssemblyFeature(updatedFeature);
         const acName = getAssemblyName(updatedFeature);
-        if (acName) setSelectedAssembly(acName);
+        if (acName && acName !== selectedAssembly) setSelectedAssembly(acName);
         if (!selectedVillage) {
           setMapLevel("assembly");
         }
       }
     }
-  }, [assemblies, selectedAssemblyNumber, selectedVillage]);
+  }, [assemblies, selectedAssemblyNumber, selectedVillage, selectedAssembly]);
 
   // Keep selectedDistrictFeature in sync when districts data loads or selectedDistrictCode changes
   useEffect(() => {
@@ -1567,10 +1713,25 @@ export default function App() {
       if (updatedFeature) {
         setSelectedDistrictFeature(updatedFeature);
         const distName = getDistrictName(updatedFeature);
-        if (distName && !selectedDistrict) setSelectedDistrict(distName);
+        if (distName && selectedDistrict !== distName) setSelectedDistrict(distName);
       }
     }
   }, [districts, selectedDistrictCode, selectedDistrict]);
+
+  // Keep selectedStateFeature & selectedStateCode in sync when states data loads
+  useEffect(() => {
+    if (selectedState && states?.features) {
+      const targetState = String(selectedState).trim().toLowerCase();
+      const updatedFeature = states.features.find(
+        (f) => String(getStateName(f) || "").trim().toLowerCase() === targetState
+      );
+      if (updatedFeature) {
+        setSelectedStateFeature(updatedFeature);
+        const sCode = String(getStateCode(updatedFeature) || "");
+        if (sCode && sCode !== selectedStateCode) setSelectedStateCode(sCode);
+      }
+    }
+  }, [states, selectedState, selectedStateCode]);
 
   const stateOptions = useMemo(() => {
     if (!states?.features) return [];
@@ -1950,31 +2111,6 @@ export default function App() {
     return <LoginScreen onLoginSuccess={(adminData) => setAuthAdmin(adminData)} />;
   }
 
-  if (activeView === "landing") {
-    return (
-      <LandingDashboard
-        onOpenGIS={handleOpenGIS}
-        initialAC={selectedAssemblyNumber || ""}
-        initialVillage={selectedVillage || ""}
-        initialElectionYear={selectedElectionYear ? String(selectedElectionYear) : "2022"}
-        initialDistrictCode={selectedDistrictCode || ""}
-        authAdmin={authAdmin}
-        onLogout={handleAdminLogout}
-      />
-    );
-  }
-
-  if (loading) {
-    return (
-      <div className="loading-screen">
-        <div className="loading-logo">EI</div>
-        <div className="loader" />
-        <h2>Electoral Intelligence</h2>
-        <p>Initializing GIS layers...</p>
-      </div>
-    );
-  }
-
   const currentLocation =
     selectedVillage || selectedAssembly || selectedDistrict || selectedState || "India";
   const dashboardTitle = currentLocation;
@@ -1982,8 +2118,34 @@ export default function App() {
     .filter(Boolean)
     .join(" / ");
 
+  const chatbotSelectedAC = activeView === "landing" ? landingContext.acNo : selectedAssemblyNumber;
+  const chatbotSelectedDistrictCode = activeView === "landing" ? landingContext.districtCode : selectedDistrictCode;
+  const chatbotSelectedDistrictName = activeView === "landing" ? landingContext.districtName : selectedDistrict;
+  const chatbotSelectedVillage = activeView === "landing" ? landingContext.village : selectedVillage;
+  const chatbotSelectedYear = activeView === "landing" ? landingContext.electionYear : (selectedElectionYear || "2022");
+
   return (
-    <div className="app">
+    <>
+      {activeView === "landing" ? (
+        <LandingDashboard
+          onOpenGIS={handleOpenGIS}
+          onSelectionChange={setLandingContext}
+          initialAC={selectedAssemblyNumber || ""}
+          initialVillage={selectedVillage || ""}
+          initialElectionYear={selectedElectionYear ? String(selectedElectionYear) : "2022"}
+          initialDistrictCode={selectedDistrictCode || ""}
+          authAdmin={authAdmin}
+          onLogout={handleAdminLogout}
+        />
+      ) : loading ? (
+        <div className="loading-screen">
+          <div className="loading-logo">EI</div>
+          <div className="loader" />
+          <h2>Electoral Intelligence</h2>
+          <p>Initializing GIS layers...</p>
+        </div>
+      ) : (
+        <div className="app">
       <header className="header">
         <div className="brand-area">
           <div className="brand-icon">EI</div>
@@ -2665,13 +2827,15 @@ export default function App() {
 
             <MapController
               selectedFeature={
-                selectedVillageFeature ||
-                selectedAssemblyFeature ||
-                selectedDistrictFeature ||
-                selectedStateFeature
+                (selectedVillageFeature?.geometry && selectedVillageFeature) ||
+                (selectedAssemblyFeature?.geometry && selectedAssemblyFeature) ||
+                (selectedDistrictFeature?.geometry && selectedDistrictFeature) ||
+                (selectedStateFeature?.geometry && selectedStateFeature) ||
+                null
               }
               level={mapLevel}
               dashboardOpen={dashboardOpen}
+              panNonce={panNonce}
             />
           </MapContainer>
 
@@ -2988,6 +3152,33 @@ export default function App() {
         </main>
       </div>
     </div>
+      )}
+
+      <Chatbot
+        selectedAC={chatbotSelectedAC}
+        selectedDistrictCode={chatbotSelectedDistrictCode}
+        selectedDistrictName={chatbotSelectedDistrictName}
+        selectedVillage={chatbotSelectedVillage}
+        selectedElectionYear={chatbotSelectedYear}
+        isGisView={activeView === "gis" && !loading}
+        hasInsightPanel={activeView === "gis" && !loading && (dashboardOpen || callReportsOpen)}
+        onNavigateGIS={handleChatbotNavigateGIS}
+        onSelectAC={(ac) => {
+          if (activeView === "landing") {
+            handleOpenGIS(String(ac), "", chatbotSelectedYear, chatbotSelectedDistrictCode);
+          } else {
+            setPanNonce((n) => n + 1);
+          }
+        }}
+        onSelectDistrict={(dist) => {
+          if (activeView === "landing") {
+            handleOpenGIS("", "", chatbotSelectedYear, String(dist));
+          } else {
+            setPanNonce((n) => n + 1);
+          }
+        }}
+      />
+    </>
   );
 }
 
