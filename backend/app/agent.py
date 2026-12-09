@@ -679,7 +679,7 @@ async def get_booth_and_village_data(
     params.append(min(limit, 50))
 
     rows = await db.fetch(f"""
-        SELECT eb.booth_no,
+        SELECT eb.booth_no::text AS booth_no,
                eb.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                a.district_code,
@@ -864,7 +864,7 @@ async def get_village_details(
                    LIMIT 1
                )
                SELECT te.election_year,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(TRIM(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       COALESCE(br.electors, 0)::bigint AS electors,
                       COALESCE(br.votes_polled, 0)::bigint AS votes_polled,
@@ -883,7 +883,7 @@ async def get_village_details(
                JOIN election_booths eb ON eb.election_id = te.election_id AND eb.village_id = ANY($1::bigint[])
                LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST, eb.booth_no ASC""",
+               ORDER BY eb.booth_no NULLS LAST, eb.booth_no ASC""",
             village_ids, election_year,
         )
         if not booth_rows and election_year is not None:
@@ -898,7 +898,7 @@ async def get_village_details(
                        LIMIT 1
                    )
                    SELECT te.election_year,
-                          eb.booth_no,
+                          eb.booth_no::text AS booth_no,
                           COALESCE(NULLIF(TRIM(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                           COALESCE(br.electors, 0)::bigint AS electors,
                           COALESCE(br.votes_polled, 0)::bigint AS votes_polled,
@@ -917,7 +917,7 @@ async def get_village_details(
                    JOIN election_booths eb ON eb.election_id = te.election_id AND eb.village_id = ANY($1::bigint[])
                    LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
                    LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
-                   ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST, eb.booth_no ASC""",
+                   ORDER BY eb.booth_no NULLS LAST, eb.booth_no ASC""",
                 village_ids,
             )
 
@@ -1098,6 +1098,7 @@ async def execute_analytical_sql(db: Any, sql_query: str) -> dict[str, Any]:
         "ac", "booth_results", "candidates", "districts", "election_booths",
         "election_candidates", "elections", "parties", "polling_stations",
         "village_boundaries", "village_boundary_village_links", "villages",
+        "states", "urban_wards", "booth_history", "booth_votes",
     }
     ctes = set(re.findall(r"(?:WITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][\w]*)\s+AS\s*\(", clean, re.I))
     referenced = re.findall(r"\b(?:FROM|JOIN)\s+(?:([A-Za-z_][\w]*)\.)?\"?([A-Za-z_][\w]*)\"?", clean, re.I)

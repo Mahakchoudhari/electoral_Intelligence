@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from electoral_db.query import fetch_all, fetch_one
+from electoral_db.compatibility import BetterNFDataError
 
 csv.field_size_limit(10_000_000)
 
@@ -130,6 +131,8 @@ async def states(session: Any = None, election_year: int | None = None) -> dict[
                 props["electors"] = 0
             features.append({**feature, "properties": props})
         return {**states_data, "features": features}
+    except BetterNFDataError:
+        raise
     except Exception as exc:
         print("Error enriching states with votes:", exc)
         return states_data
@@ -218,6 +221,8 @@ async def districts(session: Any, state_name: str | None = None, election_year: 
                     props["electors"] = 0
                 enriched_features.append({**feature, "properties": props})
             features = enriched_features
+        except BetterNFDataError:
+            raise
         except Exception as exc:
             print("Error enriching districts with votes:", exc)
 
@@ -834,7 +839,7 @@ async def poll_results(
     if level == "village" and effective_village_ids and row["election_id"]:
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
@@ -857,7 +862,7 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.village_id = ANY($2::bigint[])
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],
@@ -866,7 +871,7 @@ async def poll_results(
     elif level == "ac" and ac_no and row["election_id"]:
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
@@ -889,7 +894,7 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.ac_no::text = $2
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],

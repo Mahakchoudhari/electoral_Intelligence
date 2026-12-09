@@ -104,12 +104,17 @@ INDIA/*
 /TASKS.json
 /TEST_RESULTS.json
 
-# Generated dashboard/reporting tools and local implementation state.
+# Local implementation state, audit workspaces, and generated dashboard artifacts.
+# Selectively allow required migration docs, engineering validators, and CI workflows.
 docs
 scripts
+.github
+
+# Local Supabase CLI generated temp files
+**/supabase/.temp/
 
 # Local builds for the shared database package
 /packages/electoral_db/build/
 /packages/electoral_db/src/*.egg-info/
-.github
 AGENTS.md
+DECISIONS.md

@@ -35,6 +35,21 @@ class AnalyticalSqlSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("outside the approved", result["error"])
         self.assertEqual(executor.statements, [])
 
+    async def test_normalized_votes_remain_read_only_and_exclude_identity_data(self):
+        executor = ReadOnlyExecutor()
+        result = await execute_analytical_sql(
+            executor,
+            "SELECT ec.election_id, sum(bv.votes) FROM booth_votes bv "
+            "JOIN election_candidates ec USING (election_candidate_id) "
+            "GROUP BY ec.election_id",
+        )
+        self.assertEqual(result["row_count"], 1)
+        self.assertIn("LIMIT 25", executor.statements[0])
+        for table in ("call", "call_centre_user", "sampark_sutra_audit_log", "auth.users"):
+            blocked = await execute_analytical_sql(executor, f"SELECT * FROM {table}")
+            self.assertIn("error", blocked)
+        self.assertEqual(len(executor.statements), 1)
+
     async def test_multiple_statements_and_unsafe_functions_are_rejected(self):
         executor = ReadOnlyExecutor()
         for query in (

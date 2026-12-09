@@ -243,6 +243,19 @@ async def receive_call_report(
                         "village_id": village_id,
                     },
                 }
+            # Better NF currently has no provider/call-ID uniqueness contract.
+            # A read-then-insert replacement would race and lose idempotency.
+            if not any(
+                index.unique and [column.name for column in index.columns]
+                == ["provider", "provider_call_id"]
+                for index in Call.__table__.indexes
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail="Better NF lacks the unique provider/provider_call_id index required "
+                           "for idempotent webhook persistence. No event was saved; "
+                           "the team must provide an approved idempotency mapping.",
+                )
             insert_stmt = pg_insert(Call).values(
                 provider=report.provider.strip(),
                 provider_call_id=report.call_id.strip(),

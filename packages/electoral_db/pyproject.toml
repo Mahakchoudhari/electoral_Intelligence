@@ -18,6 +18,7 @@ migrations = ["alembic>=1.20,<2", "sqlparse>=0.5,<1"]
 
 [project.scripts]
 electoral-db-check-schema = "electoral_db.schema_check:main"
+electoral-db-lifecycle = "electoral_db.migration_lifecycle:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

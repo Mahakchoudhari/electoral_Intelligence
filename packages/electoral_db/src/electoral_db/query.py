@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import Select
+from .compatibility import project_application_sql, require_verified_party_votes
 
 
 async def execute_sql(
@@ -18,6 +19,9 @@ async def execute_sql(
 ):
     """Execute PostgreSQL driver SQL on the session's SQLAlchemy connection."""
     connection = await session.connection()
+    statement, needs_votes = project_application_sql(statement)
+    if needs_votes:
+        await require_verified_party_votes(connection)
     return await connection.exec_driver_sql(statement, tuple(parameters))
 
 
@@ -41,6 +45,47 @@ async def fetch_value(
     result = await execute_sql(session, statement, *parameters)
     row = result.first()
     return row[0] if row is not None else None
+
+
+async def fetch_candidate_vote_totals(
+    session: AsyncSession,
+    *,
+    election_id: int | None = None,
+    ac_no: int | None = None,
+) -> list[Any]:
+    """Read verified candidate-wise Better NF votes, without inferring missing votes.
+
+    Party affiliation belongs to the election candidate, not the person. The
+    election/AC scope comes from the booth and is checked against the candidate.
+    No dependency on duplicated booth_votes context or stored percentages is
+    required. Missing rows remain missing, rather than becoming synthetic zeros.
+    Callers need the normalized tables; legacy analytics are not routed here
+    until their historical candidate mappings and response contracts are ready.
+    """
+    return await fetch_all(
+        session,
+        """
+        SELECT eb.election_id, eb.ac_no, ec.election_candidate_id,
+               ec.candidate_id, c.name AS candidate_name,
+               ec.party_id, p.name AS party_name, p.abbreviation,
+               SUM(bv.votes)::bigint AS votes,
+               COUNT(*)::bigint AS recorded_booths
+        FROM public.booth_votes bv
+        JOIN public.election_booths eb ON eb.booth_id = bv.booth_id
+        JOIN public.election_candidates ec
+          ON ec.election_candidate_id = bv.election_candidate_id
+         AND ec.election_id = eb.election_id AND ec.ac_no = eb.ac_no
+        JOIN public.candidates c ON c.candidate_id = ec.candidate_id
+        LEFT JOIN public.parties p ON p.party_id = ec.party_id
+        WHERE ($1::bigint IS NULL OR eb.election_id = $1)
+          AND ($2::bigint IS NULL OR eb.ac_no = $2)
+        GROUP BY eb.election_id, eb.ac_no, ec.election_candidate_id,
+                 ec.candidate_id, c.name, ec.party_id, p.name, p.abbreviation
+        ORDER BY eb.election_id, eb.ac_no, ec.election_candidate_id
+        """,
+        election_id,
+        ac_no,
+    )
 
 
 class SQLAlchemyExecutor:

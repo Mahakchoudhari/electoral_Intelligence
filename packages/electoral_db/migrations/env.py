@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from electoral_db.connection import DatabaseSettings, sqlalchemy_async_url
 from electoral_db.models import Base, MANAGED_TABLE_NAMES
+from electoral_db.migration_lifecycle import bind_historical_metadata
 
 config = context.config
 target_metadata = Base.metadata
@@ -77,12 +78,23 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         **migration_options(),
     )
+    bind_historical_metadata(context.get_context())
     with context.begin_transaction():
         context.run_migrations()
 
 
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, **migration_options())
+    bind_historical_metadata(context.get_context())
+    options = getattr(config, "cmd_opts", None)
+    cmd = getattr(options, "cmd", None)
+    name = config.attributes.get("command_name") or (cmd[0].__name__ if cmd else None)
+    if name in {"upgrade", "stamp"} and not config.attributes.get("lifecycle_verified"):
+        current = context.get_context().get_current_revision()
+        target = context.get_revision_argument()
+        historical_target = target in {"20261208_01", "20261208_02"}
+        if current is None and (name == "stamp" or not historical_target):
+            raise RuntimeError("Unversioned target: use electoral-db-lifecycle init or preflight/adopt; do not replay or stamp the legacy bootstrap blindly.")
     with context.begin_transaction():
         context.run_migrations()
 
@@ -95,10 +107,15 @@ async def run_migrations_online() -> None:
         connect_args={
             "prepared_statement_cache_size": settings.statement_cache_size,
             "timeout": settings.timeout_seconds,
+            "server_settings": {"search_path": "public,extensions"},
         },
     )
     try:
-        async with connectable.connect() as connection:
+        supplied = config.attributes.get("connection")
+        if supplied is not None:
+            do_run_migrations(supplied)
+            return
+        async with connectable.begin() as connection:
             if os.environ.get("ELECTORAL_DB_READ_ONLY") == "1":
                 await connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             await connection.run_sync(do_run_migrations)
@@ -106,7 +123,9 @@ async def run_migrations_online() -> None:
         await connectable.dispose()
 
 
-if context.is_offline_mode():
+if config.attributes.get("connection") is not None:
+    do_run_migrations(config.attributes["connection"])
+elif context.is_offline_mode():
     run_migrations_offline()
 else:
     asyncio.run(run_migrations_online())

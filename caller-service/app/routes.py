@@ -10,7 +10,7 @@ import hashlib
 import json
 import secrets
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 
 from electoral_db.query import fetch_all
@@ -20,17 +20,13 @@ from electoral_db.models import (
     CallCentreUser,
     Districts,
     SamparkSutra,
-    SamparkSutraAuditLog,
     Villages,
 )
-from datetime import date, datetime, timedelta, timezone
-from typing import Any
-
-import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Date, String, cast, exists, func, or_, select
+from sqlalchemy import Date, String, Text, bindparam, cast, exists, func, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/caller", tags=["Caller workspace"])
@@ -197,18 +193,12 @@ async def log_sutra_audit(
     village_id: int | None,
     details: dict[str, Any] | None,
 ) -> None:
-    normalized_details = json.loads(json.dumps(details, default=str)) if details is not None else None
-    session.add(SamparkSutraAuditLog(
-        sid=sid,
-        action=action,
-        caller_pid=caller.get("pid"),
-        username=caller.get("username"),
-        contact_name=contact_name,
-        contact_phone=contact_phone,
-        ac_no=ac_no,
-        village_id=village_id,
-        details=normalized_details,
-    ))
+    raise HTTPException(
+        status_code=503,
+        detail="Better NF has no sampark_sutra_audit_log table. This operation requires "
+               "audit persistence and has been rolled back; the team must supply "
+               "the audit storage mapping before it can complete.",
+    )
 
 
 async def require_caller(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
@@ -668,50 +658,11 @@ async def list_audit_logs(
     request: Request = None,
     _: dict[str, Any] = Depends(require_caller),
 ):
-    session = get_session(request)
-    statement = select(
-        SamparkSutraAuditLog.log_id,
-        SamparkSutraAuditLog.sid,
-        SamparkSutraAuditLog.action,
-        SamparkSutraAuditLog.caller_pid,
-        SamparkSutraAuditLog.username,
-        SamparkSutraAuditLog.contact_name,
-        SamparkSutraAuditLog.contact_phone,
-        SamparkSutraAuditLog.ac_no,
-        SamparkSutraAuditLog.village_id,
-        SamparkSutraAuditLog.details,
-        SamparkSutraAuditLog.created_at,
-        func.to_char(
-            func.timezone("Asia/Kolkata", SamparkSutraAuditLog.created_at),
-            "DD Mon YYYY, HH24:MI",
-        ).label("time_formatted"),
+    raise HTTPException(
+        status_code=503,
+        detail="Better NF has no sampark_sutra_audit_log table; audit history remains "
+               "in the unchanged Live reference and needs an approved target mapping.",
     )
-    if sid is not None:
-        statement = statement.where(SamparkSutraAuditLog.sid == sid)
-    if action and action.strip():
-        statement = statement.where(SamparkSutraAuditLog.action == action.strip().upper())
-    rows = (await session.execute(
-        statement.order_by(
-            SamparkSutraAuditLog.created_at.desc(), SamparkSutraAuditLog.log_id.desc()
-        ).limit(max(1, min(limit, 500)))
-    )).mappings().all()
-    return [
-        {
-            "log_id": r["log_id"],
-            "sid": r["sid"],
-            "action": r["action"],
-            "caller_pid": r["caller_pid"],
-            "username": r["username"] or "System",
-            "contact_name": r["contact_name"],
-            "contact_phone": r["contact_phone"],
-            "ac_no": r["ac_no"],
-            "village_id": r["village_id"],
-            "details": json.loads(r["details"]) if isinstance(r["details"], str) else (r["details"] or {}),
-            "created_at": r["created_at"].isoformat(),
-            "time_formatted": r["time_formatted"],
-        }
-        for r in rows
-    ]
 
 
 @router.get("/sampark-sutras/{sid}")
@@ -881,6 +832,7 @@ async def fetch_filtered_admin_calls(
     statement = (
         select(
             Call.caller_pid,
+            Call.sid,
             CallCentreUser.username,
             local_created_date.label("work_date"),
             Call.cid,
@@ -949,43 +901,6 @@ async def fetch_filtered_admin_calls(
         Call.cid.desc(),
     )
     return list((await session.execute(statement)).mappings().all())
-        conditions.append(
-            f"(u.username ILIKE ${idx} OR ss.name ILIKE ${idx} OR ss.phone ILIKE ${idx} "
-            f"OR v.name ILIKE ${idx} OR c.summary ILIKE ${idx} OR c.category ILIKE ${idx} "
-            f"OR c.feedback ILIKE ${idx} OR c.response_status ILIKE ${idx} "
-            f"OR a.name ILIKE ${idx} OR d.name ILIKE ${idx} "
-            f"OR CAST(COALESCE(c.ac_no, ss.ac_no) AS text) ILIKE ${idx})"
-        )
-        params.append(term)
-        idx += 1
-
-    where_clause = "WHERE " + " AND ".join(conditions)
-
-    query = f"""
-        SELECT c.sid, c.caller_pid, u.username,
-               timezone('Asia/Kolkata', c.created_at)::date AS work_date,
-               c.cid,
-               to_char(timezone('Asia/Kolkata', c.created_at), 'HH24:MI') AS call_time,
-               to_char(timezone('Asia/Kolkata', c.created_at), 'YYYY-MM-DD HH24:MI:SS') AS created_at_formatted,
-               c.created_at,
-               c.summary, c.category, c.feedback, c.response_status, c.provider,
-               lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive') AS has_problem,
-               ss.name AS sampark_sutra_name, ss.phone AS sampark_sutra_phone,
-               v.name AS village_name,
-               COALESCE(a.geojson_name, a.name) AS assembly_name,
-               COALESCE(c.ac_no, ss.ac_no) AS ac_no,
-               d.name AS district_name,
-               d.district_code
-        FROM public."call" c
-        JOIN call_centre_user u ON u.pid = c.caller_pid
-        LEFT JOIN sampark_sutra ss ON ss.sid = c.sid
-        LEFT JOIN villages v ON v.village_id = COALESCE(c.village_id, ss.village_id)
-        LEFT JOIN ac a ON a.ac_no = COALESCE(c.ac_no, ss.ac_no)
-        LEFT JOIN districts d ON d.district_code = a.district_code
-        {where_clause}
-        ORDER BY work_date DESC, u.username, c.created_at DESC, c.cid DESC
-    """
-    return await pool.fetch(query, *params)
 
 
 def normalize_phone_for_call_check(value: str | None) -> str:
@@ -1060,7 +975,7 @@ async def verify_dialer_report(
     report_end_day = max(row["dialed_at"].date() for row in report_rows)
     min_day = report_start_day - timedelta(days=1)
     max_day = report_end_day + timedelta(days=1)
-    records = await get_pool(request).fetch(
+    records_query = sql_text(
         """SELECT c.cid, c.sid, c.created_at,
                   timezone('Asia/Kolkata', c.created_at) AS local_created_at,
                   c.response_status, c.feedback, ss.phone, ss.name AS contact_name,
@@ -1068,11 +983,20 @@ async def verify_dialer_report(
            FROM public."call" c
            JOIN public.sampark_sutra ss ON ss.sid = c.sid
            LEFT JOIN public.call_centre_user u ON u.pid = c.caller_pid
-           WHERE right(regexp_replace(COALESCE(ss.phone, ''), '\\D', '', 'g'), 10) = ANY($1::text[])
-             AND timezone('Asia/Kolkata', c.created_at)::date BETWEEN $2::date AND $3::date
-           ORDER BY c.created_at, c.cid""",
-        phones, min_day, max_day,
+           WHERE right(regexp_replace(COALESCE(ss.phone, ''), '\\D', '', 'g'), 10) = ANY(:phones)
+             AND timezone('Asia/Kolkata', c.created_at)::date BETWEEN :min_day AND :max_day
+           ORDER BY c.created_at, c.cid"""
+    ).bindparams(
+        bindparam("phones", type_=ARRAY(Text())),
+        bindparam("min_day", type_=Date),
+        bindparam("max_day", type_=Date),
     )
+    records = (
+        await get_session(request).execute(
+            records_query,
+            {"phones": phones, "min_day": min_day, "max_day": max_day},
+        )
+    ).mappings().all()
 
     # Group and sort report attempts first so large daily exports avoid a full
     # database-calls x CSV-rows comparison.

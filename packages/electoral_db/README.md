@@ -1,100 +1,83 @@
 # Shared database package
 
-`electoral-db` is the single database package for the independently deployed
-Analytics Backend and Caller Service. It contains the SQLAlchemy 2.x models,
-GeoAlchemy2 mappings and one Alembic migration history. Each service owns its
-own engine and connection pools; models are not duplicated in either service.
+`electoral-db` contains the frozen Better NF application models, SQLAlchemy
+session infrastructure and one Alembic history for independently deployed
+Analytics Backend and Caller Service. Better NF is the structural authority;
+normalization proposals are deferred and do not drive schema changes.
 
-## Service installation
+## Installation and configuration
 
-- Analytics Backend: `cd backend && uv sync`. Its local package dependency is
-  declared in `backend/pyproject.toml` and locked in `backend/uv.lock`.
-- Caller Service from a repository-root build:
-  `cd caller-service && python -m pip install --no-cache-dir -r requirements.txt`.
+Analytics: `cd backend && uv sync --locked --reinstall-package electoral-db`.
+Caller Service: install `caller-service/requirements.txt` from the repository
+checkout with the sibling shared package available. Both services require their
+own `DATABASE_URL` environment variable; locally load the corresponding service
+`.env` explicitly (for example `uvicorn app.main:app --env-file .env`). There is
+no package-level `.env`. Secrets are never stored in Alembic configuration.
 
-Both installations require the full repository checkout so the sibling package
-is available. Neither application dependency manifest installs Alembic.
+`DatabaseSettings.from_environment()` preserves bounded per-service pools,
+asyncpg and prepared statement cache settings. `session.py` owns the runtime;
+`connection.py` preserves the previous public imports. The connection search
+path is `public,extensions` to resolve Better NF's PostGIS functions. One session
+per request/task, explicit write transactions, rollback on errors and engine
+disposal are required. GraphQL resolvers receive separate sessions; never share
+an AsyncSession between concurrent tasks. Neither app runs schema DDL at startup.
 
-## Runtime connection contract
+## Authoritative models
 
-`DatabaseSettings.from_environment()` reads `DATABASE_URL`, `DB_POOL_MIN_SIZE`,
-`DB_POOL_MAX_SIZE`, `DB_STATEMENT_CACHE_SIZE` and `DB_CONNECT_TIMEOUT`. It
-returns `None` when `DATABASE_URL` is absent. The default pool range remains
-1–3 connections per process and legacy asyncpg statement caching remains off.
+`models/base.py` owns one DeclarativeBase/metadata registry and the 22 managed
+public base tables. `models/__init__.py` imports every domain before exposing
+metadata. Existing supported model/table names remain available there.
 
-`create_runtime(settings)` creates one lazy `AsyncEngine` and
-`async_sessionmaker[AsyncSession]` per process. Use one session per request or
-task, `runtime.transaction()` for an explicit write unit, and
-`runtime.read_only_session()` for read-only transactions. `runtime.session()`
-does not commit implicitly and rolls back on exceptions. Dispose the engine at
-shutdown. Never share an `AsyncSession` across concurrent tasks. The backend's
-legacy asyncpg access can coexist during transition; account for its pool in
-connection limits.
+| Module | Ownership |
+|---|---|
+| geography | states, districts, ac, villages, urban_wards, village_boundaries, village_boundary_csv_matches, village_boundary_village_links |
+| elections | elections, parties, candidates, election_candidates, booth_results, booth_votes |
+| polling | polling_stations, election_booths, booth_history |
+| caller | call_centre_user, sampark_sutra, call |
+| imports | import_batches, staging_election_csv |
 
-PostgreSQL URLs are parsed before either pool is created. SQLAlchemy URLs with
-`+asyncpg` are normalized for the legacy asyncpg driver, and libpq `sslmode` is
-mapped for the SQLAlchemy asyncpg engine. Pooled providers such as PgBouncer,
-Supabase and Neon must validate prepared-statement behavior and pool mode before
-deployment.
+The legacy `localities` namespace is retained without registered tables because
+Better NF has no such tables. Audit/review/locality models absent from Better NF
+are not declared as phantom writable tables. Missing audit storage is an explicit
+Caller feature blocker; audit-required writes roll back instead of skipping it.
 
-## ORM metadata and migration history
+Models retain the actual target's keys, composite foreign keys, stored share
+columns, computed names, defaults, identity modes, expression indexes and generic
+geometry types. No redundant columns or relationships were redesigned. Automatic
+spatial indexes are off; only reference indexes are declared. Provider and
+extension-managed objects are excluded from application metadata.
 
-`electoral_db.models.Base.metadata` contains 24 managed application tables,
-excluding the legacy `public.locality_schema_migrations` ledger and all
-PostGIS/system-owned objects. Geometry columns disable GeoAlchemy2's automatic
-spatial index creation; the audited spatial indexes are explicit to avoid
-duplicate indexes. Metadata is based on the Phase 1 catalog snapshot and must
-remain aligned with the database through reviewed, forward-only migrations.
-The managed tables use PostgreSQL's default schema convention; configure each
-database role so `current_schema()` resolves to `public`. The local target was
-verified to meet this condition. Update `MANAGED_TABLE_NAMES` with every new
-application table and keep the migration filters aligned.
+`query.py` retains ORM/Core/PostgreSQL driver SQL execution. Query-only CTE
+projections in `compatibility.py` preserve existing state/boundary and party-vote
+response fields without creating database views or columns. Candidate votes are
+read from booth_votes and election_candidates; no party totals are transformed
+into candidate rows. Incomplete verified mappings raise an explicit error rather
+than synthetic party zeros. The completeness guard is conservative across the
+loaded dataset. Arbitrary AI SQL retains its separate read-only restrictions.
 
-Install migration tooling from the repository root:
+## Migration lifecycle
 
-```sh
-python -m pip install './packages/electoral_db[migrations]'
-```
+Install migration tools with `python -m pip install './packages/electoral_db[migrations]'`.
+The only configured history is `migrations/versions/`; the head is the immutable
+Better NF checkpoint `20261209_03`. Existing `_01`/`_02` revisions and their SQL
+bootstrap are preserved, and historical metadata validation is pinned separately
+from mutable current models.
 
-The only migration history is `packages/electoral_db/migrations/versions/`.
-`DATABASE_URL` supplies the connection; `alembic.ini` contains no URL or
-credentials. Revision `20261208_01` is the existing-schema adoption root;
-`20261208_02` is its bootstrap child. Fresh databases run the full schema
-snapshot, while an already provisioned schema must pass metadata parity and the
-child then records the revision without application DDL. Both paths share one
-linear history and one head.
+- New empty local database: `electoral-db-lifecycle init`, then normal Alembic
+  `upgrade head` for subsequent revisions and `check` for drift.
+- Existing Better NF: read-only `electoral-db-lifecycle preflight`; only after
+  backup, maintenance and explicit approval, `electoral-db-lifecycle adopt --apply`.
+- Existing legacy: the forward checkpoint refuses incompatible schemas without
+  data conversion or destructive rebuild. Team-provided conversion is required.
+- Future changes: update domain models, autogenerate/review a new revision, test
+  on isolated databases, apply with `upgrade head`, and run `check`.
 
-For local development, install the isolated migration extra, set
-`DATABASE_URL` to a disposable PostgreSQL/PostGIS database, then run:
+The lifecycle commands are local-only; references and canonical initialization
+are protected. The approved local adoption of electoral_intelligence_dev at
+20261209_03 and the tested workflow are documented in
+`docs/database/ALEMBIC_LIFECYCLE.md` and `migrations/README`.
 
-```sh
-python -m pip install './packages/electoral_db[migrations]'
-alembic -c packages/electoral_db/alembic.ini heads
-electoral-db-check-schema  # existing schema preflight; read-only
-alembic -c packages/electoral_db/alembic.ini upgrade head
-electoral-db-check-schema
-alembic -c packages/electoral_db/alembic.ini check
-```
-
-Create revisions only in the shared history. Review generated SQL and spatial
-objects, test on an empty PostGIS database and a schema-only adoption clone, and
-keep both service releases compatible through expand, migrate and contract.
-`alembic stamp` is not an adoption shortcut. A controlled adoption uses a
-verified backup, a direct migration connection, schema preflight, then
-`alembic upgrade head` so both revisions are registered and the bootstrap child
-verifies parity without recreating existing objects. See
-`docs/database/PHASE_08_GOVERNANCE.md` for permissions, CI, provider limits and
-the exact adoption procedure.
-
-Only the centralized `.github/workflows/electoral-db-migrate.yml` pipeline
-applies hosted revisions. Pull requests validate the history against a fresh
-disposable PostGIS service. Neither application executes migrations or schema
-DDL at startup. The legacy `public.locality_schema_migrations` ledger and
-PostGIS extension objects remain provider-managed.
-
-## Render deployment boundary
-
-Both services use repository-root native Python builds with service-specific
-commands and filters that include `packages/electoral_db/**`. The application
-services remain independently deployable. The migration workflow is separate
-and manual; it is not part of either app build or startup.
+The source checkout supplies the configured history/snapshots; installing the
+runtime wheel alone does not bundle an independent migration history. Neither
+application starts migrations automatically. Service credentials remain separate
+from migration configuration.
