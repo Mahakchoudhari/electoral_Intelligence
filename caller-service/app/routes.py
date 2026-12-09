@@ -10,11 +10,23 @@ import json
 import secrets
 import time
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, AsyncIterator
 
-import asyncpg
+from electoral_db.query import fetch_all
+from electoral_db.models import (
+    Ac,
+    Call,
+    CallCentreUser,
+    Districts,
+    SamparkSutra,
+    SamparkSutraAuditLog,
+    Villages,
+)
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import Date, String, cast, exists, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/caller", tags=["Caller workspace"])
 _sessions: dict[str, tuple[int, str, float, str]] = {}
@@ -134,47 +146,27 @@ def create_session(pid: int, username: str, role: str) -> dict[str, str | int]:
     return {"access_token": token, "token_type": "bearer", "expires_in": _SESSION_TTL, "role": role}
 
 
-# @router.post("/signup", status_code=201)
-# async def signup(payload: SignupIn, request: Request) -> dict[str, str | int]:
-#     pool = get_pool(request)
-#     username = payload.username.strip().lower()
-#     exists = await pool.fetchval(
-#         "SELECT EXISTS (SELECT 1 FROM call_centre_user WHERE lower(username) = $1)",
-#         username,
-#     )
-#     if exists:
-#         raise HTTPException(status_code=409, detail="That username is already taken")
-#     salt = secrets.token_bytes(16)
-#     salt_text = salt.hex()
-#     password_hash = hash_password(payload.password, salt)
-#     try:
-#         row = await pool.fetchrow(
-#             """INSERT INTO call_centre_user (username, hashed_password, salt)
-#                VALUES ($1, $2, $3) RETURNING pid, username, role""",
-#             username, password_hash, salt_text,
-#         )
-#     except asyncpg.UniqueViolationError as exc:
-#         raise HTTPException(status_code=409, detail="That username is already taken") from exc
-#     return create_session(row["pid"], row["username"], row["role"])
-
-
 @router.post("/login")
 async def login(payload: LoginIn, request: Request) -> dict[str, str | int]:
-    row = await get_pool(request).fetchrow(
-        """SELECT pid, username, hashed_password, salt, role FROM call_centre_user
-           WHERE lower(username) = lower($1)""", payload.username.strip(),
-    )
+    session = get_session(request)
+    row = (
+        await session.execute(
+            select(CallCentreUser).where(
+                func.lower(CallCentreUser.username) == payload.username.strip().lower()
+            )
+        )
+    ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     try:
-        salt = bytes.fromhex(row["salt"])
-        expected_hash = row["hashed_password"]
+        salt = bytes.fromhex(row.salt)
+        expected_hash = row.hashed_password
         provided_hash = hash_password(payload.password, salt)
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     if not hmac.compare_digest(provided_hash, expected_hash or ""):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
-    return create_session(row["pid"], row["username"], row["role"])
+    return create_session(row.pid, row.username, row.role)
 
 
 async def require_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
@@ -190,7 +182,7 @@ async def require_user(authorization: str | None = Header(default=None)) -> dict
 
 
 async def log_sutra_audit(
-    pool: Any,
+    session: AsyncSession,
     sid: int | None,
     action: str,
     caller: dict[str, Any],
@@ -200,18 +192,18 @@ async def log_sutra_audit(
     village_id: int | None,
     details: dict[str, Any] | None,
 ) -> None:
-    try:
-        details_json = json.dumps(details, default=str) if details is not None else None
-        await pool.execute(
-            """INSERT INTO public.sampark_sutra_audit_log (
-                   sid, action, caller_pid, username, contact_name, contact_phone,
-                   ac_no, village_id, details
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)""",
-            sid, action, caller.get("pid"), caller.get("username"),
-            contact_name, contact_phone, ac_no, village_id, details_json,
-        )
-    except Exception as exc:
-        print(f"Failed to record audit log: {exc}")
+    normalized_details = json.loads(json.dumps(details, default=str)) if details is not None else None
+    session.add(SamparkSutraAuditLog(
+        sid=sid,
+        action=action,
+        caller_pid=caller.get("pid"),
+        username=caller.get("username"),
+        contact_name=contact_name,
+        contact_phone=contact_phone,
+        ac_no=ac_no,
+        village_id=village_id,
+        details=normalized_details,
+    ))
 
 
 async def require_caller(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
@@ -224,19 +216,32 @@ async def require_admin(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
-    role = await get_pool(request).fetchval(
-        "SELECT role FROM call_centre_user WHERE pid = $1", user["pid"],
-    )
+    session = get_session(request)
+    async with session.begin():
+        role = await session.scalar(
+            select(CallCentreUser.role).where(CallCentreUser.pid == user["pid"])
+        )
     if role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
 
 
-def get_pool(request: Request) -> Any:
-    pool = getattr(request.app.state, "pool", None)
-    if pool is None:
+async def get_database_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """Provide the request-scoped SQLAlchemy session."""
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
         raise HTTPException(status_code=503, detail="Database is unavailable")
-    return pool
+    async with runtime.session() as session:
+        request.state.db_session = session
+        yield session
+
+
+def get_session(request: Request) -> AsyncSession:
+    """Retrieve the request-scoped session initialized by the router dependency."""
+    session = getattr(request.state, "db_session", None)
+    if session is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
+    return session
 
 
 TARGET_DISTRICT_NAMES = (
@@ -260,12 +265,13 @@ TARGET_DISTRICT_NAMES = (
 
 @router.get("/districts")
 async def list_districts(request: Request, _: dict[str, Any] = Depends(require_user)):
-    names_tuple = ", ".join(f"'{name}'" for name in TARGET_DISTRICT_NAMES)
-    rows = await get_pool(request).fetch(
-        f"""SELECT district_code, name FROM districts
-           WHERE name IN ({names_tuple})
-           ORDER BY name"""
-    )
+    rows = (
+        await get_session(request).execute(
+            select(Districts.district_code, Districts.name)
+            .where(Districts.name.in_(TARGET_DISTRICT_NAMES))
+            .order_by(Districts.name)
+        )
+    ).mappings().all()
     return [{"district_code": row["district_code"], "name": row["name"]} for row in rows]
 
 
@@ -275,21 +281,21 @@ async def list_assemblies(
     request: Request = None,
     _: dict[str, Any] = Depends(require_user),
 ):
-    pool = get_pool(request)
+    session = get_session(request)
+    statement = (
+        select(
+            Ac.ac_no,
+            func.coalesce(Ac.geojson_name, Ac.name).label("name"),
+            Ac.district_code,
+            Districts.name.label("district_name"),
+        )
+        .outerjoin(Districts, Districts.district_code == Ac.district_code)
+    )
     if district_code is not None:
-        rows = await pool.fetch(
-            """SELECT a.ac_no, COALESCE(a.geojson_name, a.name) AS name, a.district_code, d.name AS district_name
-               FROM ac a
-               LEFT JOIN districts d ON d.district_code = a.district_code
-               WHERE a.district_code = $1 ORDER BY a.ac_no""", district_code,
-        )
+        statement = statement.where(Ac.district_code == district_code).order_by(Ac.ac_no)
     else:
-        rows = await pool.fetch(
-            """SELECT a.ac_no, COALESCE(a.geojson_name, a.name) AS name, a.district_code, d.name AS district_name
-               FROM ac a
-               LEFT JOIN districts d ON d.district_code = a.district_code
-               ORDER BY d.name, a.name, a.ac_no"""
-        )
+        statement = statement.order_by(Districts.name, Ac.name, Ac.ac_no)
+    rows = (await session.execute(statement)).mappings().all()
     return [
         {
             "ac_no": row["ac_no"],
@@ -308,28 +314,23 @@ async def list_villages(
     has_contacts: bool = True,
     _: dict[str, Any] = Depends(require_user),
 ):
-    pool = get_pool(request)
+    session = get_session(request)
+    statement = (
+        select(
+            Villages.village_id,
+            Villages.name,
+            func.count(SamparkSutra.sid).label("contact_count"),
+        )
+        .select_from(Villages)
+    )
     if has_contacts:
-        rows = await pool.fetch(
-            """SELECT v.village_id, v.name, count(ss.sid) AS contact_count
-               FROM villages v
-               JOIN sampark_sutra ss ON ss.village_id = v.village_id
-               WHERE v.ac_no = $1
-               GROUP BY v.village_id, v.name
-               HAVING count(ss.sid) > 0
-               ORDER BY v.name""",
-            ac_no,
-        )
+        statement = statement.join(SamparkSutra, SamparkSutra.village_id == Villages.village_id)
     else:
-        rows = await pool.fetch(
-            """SELECT v.village_id, v.name, count(ss.sid) AS contact_count
-               FROM villages v
-               LEFT JOIN sampark_sutra ss ON ss.village_id = v.village_id
-               WHERE v.ac_no = $1
-               GROUP BY v.village_id, v.name
-               ORDER BY v.name""",
-            ac_no,
-        )
+        statement = statement.outerjoin(SamparkSutra, SamparkSutra.village_id == Villages.village_id)
+    statement = statement.where(Villages.ac_no == ac_no).group_by(Villages.village_id, Villages.name)
+    if has_contacts:
+        statement = statement.having(func.count(SamparkSutra.sid) > 0)
+    rows = (await session.execute(statement.order_by(Villages.name))).mappings().all()
     return [
         {
             "village_id": row["village_id"],
@@ -341,92 +342,88 @@ async def list_villages(
 
 
 async def update_sutra_record(
-    pool: Any,
+    session: AsyncSession,
     sid: int,
     data: SamparkSutraUpdate,
     caller: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    row_before = await pool.fetchrow(
-        """SELECT sid, ac_no, village_id, name, phone, fathers_name, age, caste,
-                  "EPIC_ID" AS epic_id, social_media, flag
-           FROM public.sampark_sutra WHERE sid = $1""",
-        sid,
-    )
-    if row_before is None:
+    """Update a contact within the caller's explicit transaction."""
+    contact = (
+        await session.execute(
+            select(SamparkSutra).where(SamparkSutra.sid == sid).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if contact is None:
         raise HTTPException(status_code=404, detail="Sampark Sutra not found")
 
-    fields: list[str] = []
-    values: list[Any] = []
-    idx = 1
-
+    row_before = {
+        "sid": contact.sid,
+        "ac_no": contact.ac_no,
+        "village_id": contact.village_id,
+        "name": contact.name,
+        "phone": contact.phone,
+        "fathers_name": contact.fathers_name,
+        "age": contact.age,
+        "caste": contact.caste,
+        "epic_id": contact.EPIC_ID,
+        "social_media": contact.social_media,
+        "flag": contact.flag,
+    }
     if data.name is not None and data.name.strip():
-        fields.append(f"name = ${idx}")
-        values.append(data.name.strip())
-        idx += 1
+        contact.name = data.name.strip()
     if data.phone is not None and data.phone.strip():
-        fields.append(f"phone = ${idx}")
-        values.append(data.phone.strip())
-        idx += 1
+        contact.phone = data.phone.strip()
     if data.fathers_name is not None:
-        fields.append(f"fathers_name = ${idx}")
-        values.append(data.fathers_name.strip() or None)
-        idx += 1
+        contact.fathers_name = data.fathers_name.strip() or None
     if data.age is not None:
-        fields.append(f"age = ${idx}")
-        values.append(data.age)
-        idx += 1
+        contact.age = data.age
     if data.caste is not None:
-        fields.append(f"caste = ${idx}")
-        values.append(data.caste.strip() or None)
-        idx += 1
+        contact.caste = data.caste.strip() or None
     if data.epic_id is not None:
-        fields.append(f'"EPIC_ID" = ${idx}')
-        values.append(data.epic_id.strip() or None)
-        idx += 1
+        contact.EPIC_ID = data.epic_id.strip() or None
     if data.social_media is not None:
-        fields.append(f"social_media = ${idx}")
-        values.append(data.social_media.strip() or None)
-        idx += 1
+        contact.social_media = data.social_media.strip() or None
     if data.flag is not None:
-        fields.append(f"flag = ${idx}")
-        values.append(data.flag.strip() or None)
-        idx += 1
+        contact.flag = data.flag.strip() or None
     if data.village_id is not None:
-        village_row = await pool.fetchrow(
-            "SELECT village_id, ac_no FROM public.villages WHERE village_id = $1",
-            data.village_id,
-        )
+        village_row = (
+            await session.execute(
+                select(Villages.village_id, Villages.ac_no).where(
+                    Villages.village_id == data.village_id
+                )
+            )
+        ).one_or_none()
         if village_row is None:
             raise HTTPException(status_code=422, detail="Selected village does not exist")
-        fields.append(f"village_id = ${idx}")
-        values.append(data.village_id)
-        idx += 1
-        if village_row["ac_no"] is not None:
-            fields.append(f"ac_no = ${idx}")
-            values.append(village_row["ac_no"])
-            idx += 1
+        contact.village_id = data.village_id
+        if village_row.ac_no is not None:
+            contact.ac_no = village_row.ac_no
 
-    if fields:
-        values.append(sid)
-        row_after = await pool.fetchrow(
-            f"""UPDATE public.sampark_sutra
-               SET {', '.join(fields)}
-               WHERE sid = ${idx}
-               RETURNING sid, ac_no, village_id, name, phone, fathers_name, age, caste,
-                         "EPIC_ID" AS epic_id, social_media, flag""",
-            *values,
-        )
-    else:
-        row_after = row_before
+    await session.flush()
+    row_after = {
+        "sid": contact.sid,
+        "ac_no": contact.ac_no,
+        "village_id": contact.village_id,
+        "name": contact.name,
+        "phone": contact.phone,
+        "fathers_name": contact.fathers_name,
+        "age": contact.age,
+        "caste": contact.caste,
+        "epic_id": contact.EPIC_ID,
+        "social_media": contact.social_media,
+        "flag": contact.flag,
+    }
 
-    # Record changes in audit log
     changes: dict[str, dict[str, Any]] = {}
-    for key in ("name", "phone", "fathers_name", "age", "caste", "epic_id", "social_media", "flag", "village_id", "ac_no"):
+    for key in (
+        "name", "phone", "fathers_name", "age", "caste", "epic_id",
+        "social_media", "flag", "village_id", "ac_no",
+    ):
         if row_before[key] != row_after[key]:
             changes[key] = {"before": row_before[key], "after": row_after[key]}
     if changes and caller:
         await log_sutra_audit(
-            pool=pool,
+            session=session,
             sid=sid,
             action="UPDATED",
             caller=caller,
@@ -437,17 +434,18 @@ async def update_sutra_record(
             details={"changes": changes},
         )
 
-    loc = await pool.fetchrow(
-        """SELECT v.name AS village_name,
-                  COALESCE(a.geojson_name, a.name) AS ac_name,
-                  d.name AS district_name
-           FROM public.villages v
-           LEFT JOIN public.ac a ON a.ac_no = COALESCE($2, v.ac_no)
-           LEFT JOIN public.districts d ON d.district_code = a.district_code
-           WHERE v.village_id = $1""",
-        row_after["village_id"],
-        row_after["ac_no"],
+    location_query = (
+        select(
+            Villages.name.label("village_name"),
+            func.coalesce(Ac.geojson_name, Ac.name).label("ac_name"),
+            Districts.name.label("district_name"),
+        )
+        .select_from(Villages)
+        .outerjoin(Ac, Ac.ac_no == func.coalesce(row_after["ac_no"], Villages.ac_no))
+        .outerjoin(Districts, Districts.district_code == Ac.district_code)
+        .where(Villages.village_id == row_after["village_id"])
     )
+    loc = (await session.execute(location_query)).mappings().first()
 
     return {
         "sid": row_after["sid"],
@@ -479,7 +477,7 @@ async def list_sampark_sutras(
     request: Request = None,
     _: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
+    session = get_session(request)
     conditions = []
     params = []
     idx = 1
@@ -545,7 +543,7 @@ async def list_sampark_sutras(
         ORDER BY ss.name NULLS LAST, ss.sid
         LIMIT {max(1, min(limit, 10000))}
     """
-    rows = await pool.fetch(query, *params)
+    rows = await fetch_all(session, query, *params)
     return [
         {
             "sid": row["sid"],
@@ -577,83 +575,48 @@ async def create_sampark_sutra(
     request: Request,
     caller: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
+    session = get_session(request)
     name = payload.name.strip()
     phone = payload.phone.strip()
-
-    # Check if phone already registered
-    existing = await pool.fetchrow(
-        "SELECT sid, name FROM public.sampark_sutra WHERE phone = $1", phone,
-    )
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Phone number already registered to '{existing['name']}' (ID #{existing['sid']})",
-        )
-
-    # Validate village and AC link
-    v_row = await pool.fetchrow(
-        """SELECT v.village_id, v.name AS village_name, a.name AS ac_name, d.name AS district_name
-           FROM villages v
-           JOIN ac a ON a.ac_no = v.ac_no
-           JOIN districts d ON d.district_code = a.district_code
-           WHERE v.village_id = $1 AND v.ac_no = $2""",
-        payload.village_id, payload.ac_no,
-    )
-    if v_row is None:
-        raise HTTPException(
-            status_code=422,
-            detail="Selected village does not match the chosen Assembly Constituency",
-        )
-
     fathers_name = payload.fathers_name.strip() if payload.fathers_name else None
     caste = payload.caste.strip() if payload.caste else None
     epic_id = payload.epic_id.strip() if payload.epic_id else None
     social_media = payload.social_media.strip() if payload.social_media else None
     flag = payload.flag.strip() if payload.flag else None
 
-    row = await pool.fetchrow(
-        """INSERT INTO public.sampark_sutra (
-               name, phone, ac_no, village_id, fathers_name, age, caste,
-               "EPIC_ID", social_media, flag
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-           RETURNING sid, ac_no, village_id, name, phone, fathers_name, age, caste,
-                     "EPIC_ID" AS epic_id, social_media, flag""",
-        name, phone, payload.ac_no, payload.village_id, fathers_name,
-        payload.age, caste, epic_id, social_media, flag,
-    )
-
-    contact_dict = {
-        "sid": row["sid"],
-        "ac_no": row["ac_no"],
-        "village_id": row["village_id"],
-        "name": row["name"],
-        "phone": row["phone"],
-        "fathers_name": row["fathers_name"],
-        "age": row["age"],
-        "caste": row["caste"],
-        "epic_id": row["epic_id"],
-        "social_media": row["social_media"],
-        "flag": row["flag"],
-        "village_name": v_row["village_name"],
-        "ac_name": v_row["ac_name"],
-        "district_name": v_row["district_name"],
-        "call_count": 0,
-    }
-
-    await log_sutra_audit(
-        pool=pool,
-        sid=row["sid"],
-        action="CREATED",
-        caller=caller,
-        contact_name=name,
-        contact_phone=phone,
-        ac_no=payload.ac_no,
-        village_id=payload.village_id,
-        details=contact_dict,
-    )
-
-    return contact_dict
+    try:
+        async with session.begin():
+            existing = (await session.execute(
+                select(SamparkSutra).where(SamparkSutra.phone == phone)
+            )).scalar_one_or_none()
+            if existing:
+                raise HTTPException(status_code=409, detail=f"Phone number already registered to '{existing.name}' (ID #{existing.sid})")
+            v_row = (await session.execute(
+                select(Villages.village_id, Villages.name.label("village_name"), Ac.name.label("ac_name"), Districts.name.label("district_name"))
+                .join(Ac, Ac.ac_no == Villages.ac_no)
+                .join(Districts, Districts.district_code == Ac.district_code)
+                .where(Villages.village_id == payload.village_id, Villages.ac_no == payload.ac_no)
+            )).mappings().one_or_none()
+            if v_row is None:
+                raise HTTPException(status_code=422, detail="Selected village does not match the chosen Assembly Constituency")
+            row = SamparkSutra(name=name, phone=phone, ac_no=payload.ac_no, village_id=payload.village_id,
+                fathers_name=fathers_name, age=payload.age, caste=caste, EPIC_ID=epic_id,
+                social_media=social_media, flag=flag)
+            session.add(row)
+            await session.flush()
+            contact_dict = {"sid": row.sid, "ac_no": row.ac_no, "village_id": row.village_id,
+                "name": row.name, "phone": row.phone, "fathers_name": row.fathers_name,
+                "age": row.age, "caste": row.caste, "epic_id": row.EPIC_ID,
+                "social_media": row.social_media, "flag": row.flag,
+                "village_name": v_row["village_name"], "ac_name": v_row["ac_name"],
+                "district_name": v_row["district_name"], "call_count": 0}
+            await log_sutra_audit(session, row.sid, "CREATED", caller, name, phone,
+                payload.ac_no, payload.village_id, contact_dict)
+        return contact_dict
+    except IntegrityError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise HTTPException(status_code=409, detail="Phone number is already registered") from exc
+        raise
 
 
 @router.delete("/sampark-sutras/{sid}")
@@ -663,37 +626,31 @@ async def delete_sampark_sutra(
     request: Request = None,
     caller: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
-    row = await pool.fetchrow(
-        """SELECT ss.sid, ss.name, ss.phone, ss.ac_no, ss.village_id, ss.fathers_name,
-                  ss.age, ss.caste, ss."EPIC_ID" AS epic_id, ss.social_media, ss.flag,
-                  v.name AS village_name, COALESCE(a.geojson_name, a.name) AS ac_name
-           FROM sampark_sutra ss
-           LEFT JOIN villages v ON v.village_id = ss.village_id
-           LEFT JOIN ac a ON a.ac_no = ss.ac_no
-           WHERE ss.sid = $1""",
-        sid,
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="Sampark Sutra not found")
-
-    contact_name = row["name"]
-    contact_phone = row["phone"]
-    snapshot = dict(row)
-
-    await pool.execute("DELETE FROM public.sampark_sutra WHERE sid = $1", sid)
-
-    await log_sutra_audit(
-        pool=pool,
-        sid=sid,
-        action="DELETED",
-        caller=caller,
-        contact_name=contact_name,
-        contact_phone=contact_phone,
-        ac_no=row["ac_no"],
-        village_id=row["village_id"],
-        details={"snapshot": snapshot, "reason": reason.strip() if reason else None},
-    )
+    session = get_session(request)
+    async with session.begin():
+        result = (await session.execute(
+            select(
+                SamparkSutra,
+                Villages.name.label("village_name"),
+                func.coalesce(Ac.geojson_name, Ac.name).label("ac_name"),
+            )
+            .select_from(SamparkSutra)
+            .outerjoin(Villages, Villages.village_id == SamparkSutra.village_id)
+            .outerjoin(Ac, Ac.ac_no == SamparkSutra.ac_no)
+            .where(SamparkSutra.sid == sid)
+            .with_for_update(of=SamparkSutra)
+        )).one_or_none()
+        if result is None:
+            raise HTTPException(status_code=404, detail="Sampark Sutra not found")
+        row, village_name, ac_name = result
+        contact_name, contact_phone = row.name, row.phone
+        snapshot = {"sid": row.sid, "name": row.name, "phone": row.phone, "ac_no": row.ac_no,
+            "village_id": row.village_id, "fathers_name": row.fathers_name, "age": row.age,
+            "caste": row.caste, "epic_id": row.EPIC_ID, "social_media": row.social_media,
+            "flag": row.flag, "village_name": village_name, "ac_name": ac_name}
+        await log_sutra_audit(session, sid, "DELETED", caller, contact_name, contact_phone,
+            row.ac_no, row.village_id, {"snapshot": snapshot, "reason": reason.strip() if reason else None})
+        await session.delete(row)
 
     return {"message": f"Sampark Sutra '{contact_name}' was removed successfully", "sid": sid}
 
@@ -706,30 +663,33 @@ async def list_audit_logs(
     request: Request = None,
     _: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
-    conditions = []
-    params = []
-    idx = 1
+    session = get_session(request)
+    statement = select(
+        SamparkSutraAuditLog.log_id,
+        SamparkSutraAuditLog.sid,
+        SamparkSutraAuditLog.action,
+        SamparkSutraAuditLog.caller_pid,
+        SamparkSutraAuditLog.username,
+        SamparkSutraAuditLog.contact_name,
+        SamparkSutraAuditLog.contact_phone,
+        SamparkSutraAuditLog.ac_no,
+        SamparkSutraAuditLog.village_id,
+        SamparkSutraAuditLog.details,
+        SamparkSutraAuditLog.created_at,
+        func.to_char(
+            func.timezone("Asia/Kolkata", SamparkSutraAuditLog.created_at),
+            "DD Mon YYYY, HH24:MI",
+        ).label("time_formatted"),
+    )
     if sid is not None:
-        conditions.append(f"sid = ${idx}")
-        params.append(sid)
-        idx += 1
+        statement = statement.where(SamparkSutraAuditLog.sid == sid)
     if action and action.strip():
-        conditions.append(f"action = ${idx}")
-        params.append(action.strip().upper())
-        idx += 1
-
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    query = f"""
-        SELECT log_id, sid, action, caller_pid, username, contact_name, contact_phone,
-               ac_no, village_id, details, created_at,
-               to_char(timezone('Asia/Kolkata', created_at), 'DD Mon YYYY, HH24:MI') AS time_formatted
-        FROM public.sampark_sutra_audit_log
-        {where}
-        ORDER BY created_at DESC, log_id DESC
-        LIMIT {max(1, min(limit, 500))}
-    """
-    rows = await pool.fetch(query, *params)
+        statement = statement.where(SamparkSutraAuditLog.action == action.strip().upper())
+    rows = (await session.execute(
+        statement.order_by(
+            SamparkSutraAuditLog.created_at.desc(), SamparkSutraAuditLog.log_id.desc()
+        ).limit(max(1, min(limit, 500)))
+    )).mappings().all()
     return [
         {
             "log_id": r["log_id"],
@@ -751,18 +711,21 @@ async def list_audit_logs(
 
 @router.get("/sampark-sutras/{sid}")
 async def get_sampark_sutra(sid: int, request: Request, _: dict[str, Any] = Depends(require_caller)):
-    row = await get_pool(request).fetchrow(
-        """SELECT ss.sid, ss.ac_no, ss.village_id, ss.name, ss.phone, ss.fathers_name,
-                  ss.age, ss.caste, ss."EPIC_ID" AS epic_id, ss.social_media, ss.flag,
-                  v.name AS village_name, COALESCE(a.geojson_name, a.name) AS ac_name,
-                  d.name AS district_name,
-                  (SELECT count(*) FROM public."call" c WHERE c.sid = ss.sid) AS call_count
-           FROM sampark_sutra ss
-           LEFT JOIN villages v ON v.village_id = ss.village_id
-           LEFT JOIN ac a ON a.ac_no = COALESCE(ss.ac_no, v.ac_no)
-           LEFT JOIN districts d ON d.district_code = a.district_code
-           WHERE ss.sid = $1""", sid,
-    )
+    session = get_session(request)
+    call_count = select(func.count(Call.cid)).where(Call.sid == SamparkSutra.sid).scalar_subquery()
+    row = (await session.execute(
+        select(SamparkSutra.sid, SamparkSutra.ac_no, SamparkSutra.village_id,
+            SamparkSutra.name, SamparkSutra.phone, SamparkSutra.fathers_name,
+            SamparkSutra.age, SamparkSutra.caste, SamparkSutra.EPIC_ID.label("epic_id"),
+            SamparkSutra.social_media, SamparkSutra.flag, Villages.name.label("village_name"),
+            func.coalesce(Ac.geojson_name, Ac.name).label("ac_name"),
+            Districts.name.label("district_name"), call_count.label("call_count"))
+        .select_from(SamparkSutra)
+        .outerjoin(Villages, Villages.village_id == SamparkSutra.village_id)
+        .outerjoin(Ac, Ac.ac_no == func.coalesce(SamparkSutra.ac_no, Villages.ac_no))
+        .outerjoin(Districts, Districts.district_code == Ac.district_code)
+        .where(SamparkSutra.sid == sid)
+    )).mappings().one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Sampark Sutra contact not found")
     return {
@@ -790,19 +753,19 @@ async def get_contact_calls(
     request: Request,
     _: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
-    rows = await pool.fetch(
-        """SELECT c.cid, c.sid, c.created_at,
-                  to_char(timezone('Asia/Kolkata', c.created_at), 'DD Mon YYYY, HH24:MI') AS call_time,
-                  c.summary, c.category, c.feedback, c.response_status, c.provider,
-                  lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive') AS has_problem,
-                  u.username AS caller_username
-           FROM public."call" c
-           LEFT JOIN public.call_centre_user u ON u.pid = c.caller_pid
-           WHERE c.sid = $1
-           ORDER BY c.created_at DESC, c.cid DESC""",
-        sid,
-    )
+    session = get_session(request)
+    problem_flags = ("true", "1", "yes", "problem", "substantive")
+    rows = (await session.execute(
+        select(Call.cid, Call.sid, Call.created_at,
+            func.to_char(func.timezone("Asia/Kolkata", Call.created_at), "DD Mon YYYY, HH24:MI").label("call_time"),
+            Call.summary, Call.category, Call.feedback, Call.response_status, Call.provider,
+            func.lower(func.coalesce(Call.flag, "")).in_(problem_flags).label("has_problem"),
+            CallCentreUser.username.label("caller_username"))
+        .select_from(Call)
+        .outerjoin(CallCentreUser, CallCentreUser.pid == Call.caller_pid)
+        .where(Call.sid == sid)
+        .order_by(Call.created_at.desc(), Call.cid.desc())
+    )).mappings().all()
     return [
         {
             "cid": r["cid"],
@@ -828,15 +791,16 @@ async def update_sampark_sutra_endpoint(
     request: Request,
     caller: dict[str, Any] = Depends(require_caller),
 ):
-    pool = get_pool(request)
-    return await update_sutra_record(pool, sid, payload, caller=caller)
+    session = get_session(request)
+    async with session.begin():
+        return await update_sutra_record(session, sid, payload, caller=caller)
 
 
 @router.post("/calls", status_code=201)
 async def create_call(
     payload: CallIn, request: Request, caller: dict[str, Any] = Depends(require_caller),
 ) -> dict[str, Any]:
-    pool = get_pool(request)
+    session = get_session(request)
     if payload.has_problem and not payload.summary.strip():
         raise HTTPException(status_code=422, detail="Add a short summary for a reported issue")
 
@@ -845,20 +809,6 @@ async def create_call(
     updated_sutra = None
     effective_ac_no = payload.ac_no
     effective_village_id = payload.village_id
-
-    if payload.update_sutra and payload.sutra_data is not None and payload.sutra_data.village_id is not None:
-        updated_sutra = await update_sutra_record(pool, payload.sid, payload.sutra_data, caller=caller)
-        effective_ac_no = updated_sutra["ac_no"]
-        effective_village_id = updated_sutra["village_id"]
-    else:
-        sutra = await pool.fetchrow(
-            """SELECT ss.sid, ss.ac_no, ss.village_id FROM sampark_sutra ss
-               JOIN villages v ON v.village_id = ss.village_id
-               WHERE ss.sid = $1 AND ss.village_id = $2 AND v.ac_no = $3""",
-            payload.sid, payload.village_id, payload.ac_no,
-        )
-        if sutra is None:
-            raise HTTPException(status_code=422, detail="Sampark Sutra does not match the selected village and AC")
 
     call_id = f"caller-{secrets.token_urlsafe(18)}"
     summary = payload.summary.strip()
@@ -871,25 +821,35 @@ async def create_call(
     if not category and not payload.has_problem:
         category = "Profile & Information"
 
-    row = await pool.fetchrow(
-        """INSERT INTO public."call" (
-               provider, provider_call_id, created_at, summary, category,
-               sid, ac_no, village_id, caller_pid, flag, feedback, response_status
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING cid, created_at""",
-        "caller-dashboard", call_id, datetime.now(timezone.utc),
-        summary or None, category or None,
-        payload.sid, effective_ac_no, effective_village_id, caller["pid"],
-        "true" if payload.has_problem else "false", payload.feedback.strip() or None,
-        response_status,
-    )
-
-    if updated_sutra is None and payload.update_sutra and payload.sutra_data is not None:
-        updated_sutra = await update_sutra_record(pool, payload.sid, payload.sutra_data, caller=caller)
+    async with session.begin():
+        if payload.update_sutra and payload.sutra_data is not None and payload.sutra_data.village_id is not None:
+            updated_sutra = await update_sutra_record(session, payload.sid, payload.sutra_data, caller=caller)
+            effective_ac_no = updated_sutra["ac_no"]
+            effective_village_id = updated_sutra["village_id"]
+        else:
+            sutra = (await session.execute(
+                select(SamparkSutra.sid, SamparkSutra.ac_no, SamparkSutra.village_id)
+                .join(Villages, Villages.village_id == SamparkSutra.village_id)
+                .where(SamparkSutra.sid == payload.sid, SamparkSutra.village_id == payload.village_id,
+                       Villages.ac_no == payload.ac_no)
+            )).one_or_none()
+            if sutra is None:
+                raise HTTPException(status_code=422, detail="Sampark Sutra does not match the selected village and AC")
+        if updated_sutra is None and payload.update_sutra and payload.sutra_data is not None:
+            updated_sutra = await update_sutra_record(session, payload.sid, payload.sutra_data, caller=caller)
+        row = Call(provider="caller-dashboard", provider_call_id=call_id,
+            created_at=datetime.now(timezone.utc), summary=summary or None, category=category or "",
+            sid=payload.sid, ac_no=effective_ac_no, village_id=effective_village_id,
+            caller_pid=caller["pid"], flag="true" if payload.has_problem else "false",
+            feedback=payload.feedback.strip(), response_status=response_status)
+        session.add(row)
+        await session.flush()
+        call_result = {"cid": row.cid, "created_at": row.created_at}
 
     return {
-        "report_id": row["cid"],
+        "report_id": call_result["cid"],
         "call_id": call_id,
-        "created_at": row["created_at"].isoformat(),
+        "created_at": call_result["created_at"].isoformat(),
         "caller_pid": caller["pid"],
         "response_status": response_status,
         "updated_sutra": updated_sutra,
@@ -897,7 +857,7 @@ async def create_call(
 
 
 async def fetch_filtered_admin_calls(
-    pool: Any,
+    session: AsyncSession,
     date_from: date | None = None,
     date_to: date | None = None,
     caller_pid: int | None = None,
@@ -907,90 +867,83 @@ async def fetch_filtered_admin_calls(
     has_problem: bool | None = None,
     response_statuses: list[str] | None = None,
     search: str | None = None,
-) -> list[asyncpg.Record]:
-    conditions = ["c.caller_pid IS NOT NULL"]
-    params: list[Any] = []
-    idx = 1
-
+) -> list[Any]:
+    local_created_date = cast(func.timezone("Asia/Kolkata", Call.created_at), Date)
+    ac_scope = func.coalesce(Call.ac_no, SamparkSutra.ac_no)
+    is_problem = func.lower(func.coalesce(Call.flag, "")).in_(
+        ("true", "1", "yes", "problem", "substantive")
+    )
+    statement = (
+        select(
+            Call.caller_pid,
+            CallCentreUser.username,
+            local_created_date.label("work_date"),
+            Call.cid,
+            func.to_char(func.timezone("Asia/Kolkata", Call.created_at), "HH24:MI").label("call_time"),
+            func.to_char(
+                func.timezone("Asia/Kolkata", Call.created_at), "YYYY-MM-DD HH24:MI:SS"
+            ).label("created_at_formatted"),
+            Call.created_at,
+            Call.summary,
+            Call.category,
+            Call.feedback,
+            Call.response_status,
+            Call.provider,
+            is_problem.label("has_problem"),
+            SamparkSutra.name.label("sampark_sutra_name"),
+            SamparkSutra.phone.label("sampark_sutra_phone"),
+            Villages.name.label("village_name"),
+            func.coalesce(Ac.geojson_name, Ac.name).label("assembly_name"),
+            ac_scope.label("ac_no"),
+            Districts.name.label("district_name"),
+            Districts.district_code,
+        )
+        .select_from(Call)
+        .join(CallCentreUser, CallCentreUser.pid == Call.caller_pid)
+        .outerjoin(SamparkSutra, SamparkSutra.sid == Call.sid)
+        .outerjoin(Villages, Villages.village_id == func.coalesce(Call.village_id, SamparkSutra.village_id))
+        .outerjoin(Ac, Ac.ac_no == ac_scope)
+        .outerjoin(Districts, Districts.district_code == Ac.district_code)
+        .where(Call.caller_pid.is_not(None))
+    )
     if date_from is not None:
-        conditions.append(f"timezone('Asia/Kolkata', c.created_at)::date >= ${idx}")
-        params.append(date_from)
-        idx += 1
-
+        statement = statement.where(local_created_date >= date_from)
     if date_to is not None:
-        conditions.append(f"timezone('Asia/Kolkata', c.created_at)::date <= ${idx}")
-        params.append(date_to)
-        idx += 1
-
+        statement = statement.where(local_created_date <= date_to)
     if caller_pid is not None:
-        conditions.append(f"c.caller_pid = ${idx}")
-        params.append(caller_pid)
-        idx += 1
-
+        statement = statement.where(Call.caller_pid == caller_pid)
     if district_code is not None:
-        conditions.append(f"d.district_code = ${idx}")
-        params.append(district_code)
-        idx += 1
-
+        statement = statement.where(Districts.district_code == district_code)
     if ac_nos:
-        conditions.append(f"COALESCE(c.ac_no, ss.ac_no) = ANY(${idx}::bigint[])")
-        params.append(ac_nos)
-        idx += 1
+        statement = statement.where(ac_scope.in_(ac_nos))
     elif ac_no is not None:
-        conditions.append(f"COALESCE(c.ac_no, ss.ac_no) = ${idx}")
-        params.append(ac_no)
-        idx += 1
-
+        statement = statement.where(ac_scope == ac_no)
     if has_problem is not None:
-        if has_problem:
-            conditions.append("lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive')")
-        else:
-            conditions.append("lower(COALESCE(c.flag, '')) NOT IN ('true', '1', 'yes', 'problem', 'substantive')")
-
+        statement = statement.where(is_problem if has_problem else ~is_problem)
     if response_statuses:
-        conditions.append(f"c.response_status = ANY(${idx}::text[])")
-        params.append(response_statuses)
-        idx += 1
-
+        statement = statement.where(Call.response_status.in_(response_statuses))
     if search and search.strip():
         term = f"%{search.strip()}%"
-        conditions.append(
-            f"(u.username ILIKE ${idx} OR ss.name ILIKE ${idx} OR ss.phone ILIKE ${idx} "
-            f"OR v.name ILIKE ${idx} OR c.summary ILIKE ${idx} OR c.category ILIKE ${idx} "
-            f"OR c.feedback ILIKE ${idx} OR c.response_status ILIKE ${idx} "
-            f"OR a.name ILIKE ${idx} OR d.name ILIKE ${idx} "
-            f"OR CAST(COALESCE(c.ac_no, ss.ac_no) AS text) ILIKE ${idx})"
-        )
-        params.append(term)
-        idx += 1
-
-    where_clause = "WHERE " + " AND ".join(conditions)
-
-    query = f"""
-        SELECT c.caller_pid, u.username,
-               timezone('Asia/Kolkata', c.created_at)::date AS work_date,
-               c.cid,
-               to_char(timezone('Asia/Kolkata', c.created_at), 'HH24:MI') AS call_time,
-               to_char(timezone('Asia/Kolkata', c.created_at), 'YYYY-MM-DD HH24:MI:SS') AS created_at_formatted,
-               c.created_at,
-               c.summary, c.category, c.feedback, c.response_status, c.provider,
-               lower(COALESCE(c.flag, '')) IN ('true', '1', 'yes', 'problem', 'substantive') AS has_problem,
-               ss.name AS sampark_sutra_name, ss.phone AS sampark_sutra_phone,
-               v.name AS village_name,
-               COALESCE(a.geojson_name, a.name) AS assembly_name,
-               COALESCE(c.ac_no, ss.ac_no) AS ac_no,
-               d.name AS district_name,
-               d.district_code
-        FROM public."call" c
-        JOIN call_centre_user u ON u.pid = c.caller_pid
-        LEFT JOIN sampark_sutra ss ON ss.sid = c.sid
-        LEFT JOIN villages v ON v.village_id = COALESCE(c.village_id, ss.village_id)
-        LEFT JOIN ac a ON a.ac_no = COALESCE(c.ac_no, ss.ac_no)
-        LEFT JOIN districts d ON d.district_code = a.district_code
-        {where_clause}
-        ORDER BY work_date DESC, u.username, c.created_at DESC, c.cid DESC
-    """
-    return await pool.fetch(query, *params)
+        statement = statement.where(or_(
+            CallCentreUser.username.ilike(term),
+            SamparkSutra.name.ilike(term),
+            SamparkSutra.phone.ilike(term),
+            Villages.name.ilike(term),
+            Call.summary.ilike(term),
+            Call.category.ilike(term),
+            Call.feedback.ilike(term),
+            Call.response_status.ilike(term),
+            Ac.name.ilike(term),
+            Districts.name.ilike(term),
+            cast(ac_scope, String).ilike(term),
+        ))
+    statement = statement.order_by(
+        local_created_date.desc(),
+        CallCentreUser.username,
+        Call.created_at.desc(),
+        Call.cid.desc(),
+    )
+    return list((await session.execute(statement)).mappings().all())
 
 
 @router.get("/admin/activity")
@@ -1007,10 +960,8 @@ async def admin_activity(
     search: str | None = None,
     _: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    pool = get_pool(request)
-    callers = await pool.fetch(
-        "SELECT pid, username FROM call_centre_user ORDER BY username"
-    )
+    session = get_session(request)
+    callers = (await session.execute(select(CallCentreUser.pid, CallCentreUser.username).order_by(CallCentreUser.username))).mappings().all()
 
     parsed_ac_nos = None
     if ac_nos and ac_nos.strip():
@@ -1022,7 +973,7 @@ async def admin_activity(
     parsed_response_statuses = parse_response_status_filter(response_status)
 
     rows = await fetch_filtered_admin_calls(
-        pool=pool,
+        session=session,
         date_from=date_from,
         date_to=date_to,
         caller_pid=caller_pid,
@@ -1265,7 +1216,7 @@ async def export_admin_report(
     search: str | None = None,
     _: dict[str, Any] = Depends(require_admin),
 ) -> Response:
-    pool = get_pool(request)
+    session = get_session(request)
     parsed_ac_nos = None
     if ac_nos and ac_nos.strip():
         try:
@@ -1276,7 +1227,7 @@ async def export_admin_report(
     parsed_response_statuses = parse_response_status_filter(response_status)
 
     rows = await fetch_filtered_admin_calls(
-        pool=pool,
+        session=session,
         date_from=date_from,
         date_to=date_to,
         caller_pid=caller_pid,
@@ -1342,31 +1293,28 @@ async def create_user(
     request: Request,
     _: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    pool = get_pool(request)
+    session = get_session(request)
     username = payload.username.strip().lower()
-    exists = await pool.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM call_centre_user WHERE lower(username) = $1)",
-        username,
-    )
-    if exists:
-        raise HTTPException(status_code=409, detail=f"Username '{username}' already exists")
-
     salt = secrets.token_bytes(16)
     password_hash = hash_password(payload.password, salt)
     role = payload.role if payload.role in ("caller", "admin") else "caller"
     try:
-        row = await pool.fetchrow(
-            """INSERT INTO call_centre_user (username, hashed_password, salt, role)
-               VALUES ($1, $2, $3, $4)
-               RETURNING pid, username, role""",
-            username, password_hash, salt.hex(), role,
-        )
-    except asyncpg.UniqueViolationError as exc:
+        async with session.begin():
+            duplicate = await session.scalar(select(exists().where(func.lower(CallCentreUser.username) == username)))
+            if duplicate:
+                raise HTTPException(status_code=409, detail=f"Username '{username}' already exists")
+            row = CallCentreUser(username=username, hashed_password=password_hash, salt=salt.hex(), role=role)
+            session.add(row)
+            await session.flush()
+            result = {"pid": row.pid, "username": row.username, "role": row.role}
+    except IntegrityError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "23505":
+            raise
         raise HTTPException(status_code=409, detail=f"Username '{username}' already exists") from exc
 
     return {
-        "pid": row["pid"],
-        "username": row["username"],
-        "role": row["role"],
-        "message": f"User '{row['username']}' created successfully as {row['role']}",
+        "pid": result["pid"],
+        "username": result["username"],
+        "role": result["role"],
+        "message": f"User '{result['username']}' created successfully as {result['role']}",
     }

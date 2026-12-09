@@ -8,11 +8,20 @@ from strawberry.scalars import JSON
 from . import data
 
 
+async def _with_session(info: strawberry.Info, operation, *args):
+    """Give each concurrent resolver its own short-lived session."""
+    factory = info.context.get("session_factory")
+    if factory is None:
+        return await operation(None, *args)
+    async with factory() as session:
+        return await operation(session, *args)
+
+
 @strawberry.type
 class Query:
     @strawberry.field
     async def states(self, info: strawberry.Info, election_year: int | None = None) -> JSON:
-        return await data.states(info.context["pool"], election_year)
+        return await _with_session(info, data.states, election_year)
 
     @strawberry.field
     async def districts(
@@ -21,7 +30,7 @@ class Query:
         state: str | None = None,
         election_year: int | None = None,
     ) -> JSON:
-        return await data.districts(info.context["pool"], state, election_year)
+        return await _with_session(info, data.districts, state, election_year)
 
     @strawberry.field
     async def assemblies(
@@ -31,7 +40,7 @@ class Query:
         district_code: str | None = None,
         election_year: int | None = None,
     ) -> JSON:
-        return await data.assemblies(info.context["pool"], district, district_code, election_year)
+        return await _with_session(info, data.assemblies, district, district_code, election_year)
 
     @strawberry.field
     async def villages(
@@ -40,7 +49,7 @@ class Query:
         ac_no: str,
         election_year: int | None = None,
     ) -> JSON:
-        return await data.villages(info.context["pool"], ac_no, election_year)
+        return await _with_session(info, data.villages, ac_no, election_year)
 
     @strawberry.field
     async def call_reports(
@@ -54,8 +63,8 @@ class Query:
         limit: int = 100,
         only_issues: bool = False,
     ) -> JSON:
-        return await data.call_reports(
-            info.context["pool"], state, district_code, ac_no, village_ids, level, limit, only_issues
+        return await _with_session(
+            info, data.call_reports, state, district_code, ac_no, village_ids, level, limit, only_issues
         )
 
     @strawberry.field
@@ -65,7 +74,7 @@ class Query:
         ac_no: str,
         election_year: int | None = None,
     ) -> JSON | None:
-        return await data.assembly_dashboard(info.context["pool"], ac_no, election_year)
+        return await _with_session(info, data.assembly_dashboard, ac_no, election_year)
 
     @strawberry.field
     async def poll_results(
@@ -79,8 +88,8 @@ class Query:
         election_year: int | None = None,
         village_ids: list[int] | None = None,
     ) -> JSON:
-        return await data.poll_results(
-            info.context["pool"], state, district_code, ac_no, village_id, level, election_year,
+        return await _with_session(
+            info, data.poll_results, state, district_code, ac_no, village_id, level, election_year,
             village_ids,
         )
 
@@ -95,8 +104,8 @@ class Query:
         level: str = "state",
         village_ids: list[int] | None = None,
     ) -> JSON:
-        return await data.election_years(
-            info.context["pool"], state, district_code, ac_no, village_id, level, village_ids
+        return await _with_session(
+            info, data.election_years, state, district_code, ac_no, village_id, level, village_ids
         )
 
     @strawberry.field
@@ -105,7 +114,7 @@ class Query:
         info: strawberry.Info,
         district_code: str | None = None,
     ) -> JSON:
-        return await data.constituencies(info.context["pool"], district_code)
+        return await _with_session(info, data.constituencies, district_code)
 
 
     @strawberry.field
@@ -116,7 +125,7 @@ class Query:
         village_id: int | None = None,
         district_code: str | None = None,
     ) -> JSON:
-        return await data.calling_stats(info.context["pool"], ac_no, village_id, district_code)
+        return await _with_session(info, data.calling_stats, ac_no, village_id, district_code)
 
 
 
@@ -124,7 +133,12 @@ schema = strawberry.Schema(query=Query)
 
 
 async def get_context(request: Request):
-    return {"pool": getattr(request.app.state, "pool", None)}
+    runtime = getattr(request.app.state, "database_runtime", None)
+    # Pass the factory, not one AsyncSession: Strawberry may run resolvers
+    # concurrently, and AsyncSession is not safe to share between tasks.
+    return {
+        "session_factory": runtime.sessions if runtime is not None else None,
+    }
 
 
 graphql_router = GraphQLRouter(schema, context_getter=get_context)
