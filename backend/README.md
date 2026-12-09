@@ -9,10 +9,18 @@ uv sync
 uv run --env-file .env uvicorn app.main:app --reload --port 8000
 ```
 
-For Supabase's session pooler, the API uses a small per-worker `asyncpg` pool
-to stay below the pooler's client limit. Defaults are `DB_POOL_MIN_SIZE=1` and
-`DB_POOL_MAX_SIZE=3`; set these Render environment variables lower or higher
-only after accounting for worker and instance counts.
+`uv sync` installs the sibling `packages/electoral_db` package from this full
+repository checkout. The service starts an independent SQLAlchemy async engine and session factory.
+CRUD uses ORM/Core; PostgreSQL analytics and PostGIS SQL execute through the
+managed SQLAlchemy connection. The asyncpg driver remains underneath the
+SQLAlchemy dialect. The runtime is disposed at shutdown; schema changes are
+applied by the centralized Alembic workflow. If this service is deployed from a monorepo
+with `backend` as the root directory, use the repository root as the build
+context so the sibling package is available. See the root `render.yaml` and
+`packages/electoral_db/README.md`.
+
+The SQLAlchemy engine uses `DB_POOL_MIN_SIZE=1` and `DB_POOL_MAX_SIZE=3` by
+default. Account for worker and instance counts when configuring these values.
 
 State outlines remain file-backed from `INDIA/INDIA_STATES.geojson` (a CSV
 with embedded GeoJSON geometry is also supported), configurable through

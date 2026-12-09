@@ -1,0 +1,38 @@
+# Alembic migration history
+
+This directory contains the single shared history for Analytics Backend and
+Caller Service. Install tooling with Python 3.11 and the migration extra:
+
+    python -m pip install './packages/electoral_db[migrations]'
+
+`alembic.ini` contains no URL or credentials. `DATABASE_URL` is supplied by the
+calling environment. Revision `20261208_01` is the existing-schema adoption
+root; `20261208_02` bootstraps a fresh database from the data-free
+`bootstrap_public.sql` snapshot. On an existing schema, revision 2 verifies ORM
+metadata parity and performs no application DDL. Partial schemas fail closed.
+
+Developer loop:
+
+    alembic -c packages/electoral_db/alembic.ini heads
+    alembic -c packages/electoral_db/alembic.ini revision --autogenerate -m "describe change"
+    # Review the revision and generated SQL before testing it.
+    alembic -c packages/electoral_db/alembic.ini upgrade head
+    electoral-db-check-schema
+    alembic -c packages/electoral_db/alembic.ini check
+
+Test new revisions on an empty disposable PostgreSQL/PostGIS database and a
+schema-only adoption clone. Keep one head and use forward-compatible expand,
+migrate, contract revisions. Do not use `alembic stamp` to skip preflight.
+
+The centralized `.github/workflows/electoral-db-migrate.yml` pipeline validates
+pull requests against a disposable PostGIS service. Its manual `apply` path
+uses a protected GitHub environment and a direct migration connection. Neither
+service performs schema DDL or runs Alembic at startup. For canonical adoption,
+role permissions, backup requirements, Supabase and Neon considerations, see
+`docs/database/PHASE_08_GOVERNANCE.md`.
+
+The schema snapshot includes the public legacy migration ledger, table RLS
+flags, indexes, constraints, identities, and the `rls_auto_enable()` function.
+The canonical catalog had no table triggers or RLS policies. PostGIS must be
+available on the server, and hosted extension placement and privileges must be
+checked before bootstrap use.

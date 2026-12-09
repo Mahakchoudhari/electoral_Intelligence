@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "electoral-db"
+version = "0.1.0"
+description = "Shared PostgreSQL/PostGIS ORM and migration package for Electoral Intelligence"
+requires-python = ">=3.11"
+dependencies = [
+    "SQLAlchemy[asyncio]>=2.0,<2.2",
+    "GeoAlchemy2>=0.21,<0.22",
+    "asyncpg>=0.30",
+]
+
+[project.optional-dependencies]
+migrations = ["alembic>=1.20,<2", "sqlparse>=0.5,<1"]
+
+[project.scripts]
+electoral-db-check-schema = "electoral_db.schema_check:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/electoral_db"]

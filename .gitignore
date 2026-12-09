@@ -28,12 +28,44 @@ __pycache__/
 .venv/
 venv/
 ENV/
+**/build/
+*.egg-info/
 
 # Local environment files and logs
 .env
 .env.*
 !.env.example
+!**/.env.example
 *.log
+
+# Database archives and local backup artifacts. Keep uncompressed SQL source
+# snapshots and versioned migration SQL trackable.
+*.dump
+*.dump.*
+*.pgdump
+*.backup
+*.backup.*
+*_dump.sql
+*-dump.sql
+*_backup.sql
+*-backup.sql
+*.sql.gz
+*.sql.xz
+*.sql.zst
+*.age
+database-dumps/
+database_backups/
+backups/
+
+# Private credentials and encryption identities
+*.pem
+*.key
+*.p12
+*.pfx
+*.agekey
+**/.pgpass
+**/pg_service.conf
+.envrc
 
 # Frontend dependencies and build output
 node_modules/
@@ -62,3 +94,22 @@ INDIA/*
 # Local analysis workbooks
 *.xlsx
 *.xls
+
+# Local agent skills, legacy schema note and implementation bookkeeping.
+# Keep AGENTS.md as the authoritative repository workflow.
+/.agents/
+/skills-lock.json
+/agents.md
+/STATE.json
+/TASKS.json
+/TEST_RESULTS.json
+
+# Generated dashboard/reporting tools and local implementation state.
+docs
+scripts
+
+# Local builds for the shared database package
+/packages/electoral_db/build/
+/packages/electoral_db/src/*.egg-info/
+.github
+AGENTS.md

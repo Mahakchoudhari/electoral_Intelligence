@@ -8,7 +8,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .agent import answer_question, get_database_overview
+from electoral_db.query import SQLAlchemyExecutor
+
+from .agent import answer_question
 
 agent_router = APIRouter()
 
@@ -53,14 +55,15 @@ class ChatResponse(BaseModel):
 @agent_router.post("/chat", response_model=ChatResponse)
 async def chat_with_agent(req: ChatRequest, request: Request):
     """Chat with the Electoral Intelligence AI Agent."""
-    pool = getattr(request.app.state, "pool", None)
-    if pool is None:
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
         raise HTTPException(status_code=503, detail="Database connection is not available.")
 
+    db = SQLAlchemyExecutor(runtime.sessions)
     history_dicts = [{"role": h.role, "content": h.content} for h in req.history]
 
     result = await answer_question(
-        pool=pool,
+        db=db,
         user_message=req.message,
         history=history_dicts,
         context=req.context,
@@ -117,8 +120,8 @@ async def get_suggestions(
 @agent_router.get("/status")
 async def agent_status(request: Request):
     """Status of the AI Agent and LLM integration."""
-    pool = getattr(request.app.state, "pool", None)
-    db_connected = pool is not None
+    runtime = getattr(request.app.state, "database_runtime", None)
+    db_connected = runtime is not None
     gemini_configured = bool(os.getenv("GEMINI_API_KEY"))
     groq_configured = bool(os.getenv("GROQ_API_KEY"))
     openai_configured = bool(os.getenv("OPENAI_API_KEY"))

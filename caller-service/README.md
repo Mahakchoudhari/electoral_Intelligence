@@ -13,9 +13,16 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 set -a && source .env && set +a
-psql "$DATABASE_URL" -f sql/001_caller_admin.sql
 uvicorn app.main:app --reload --port 8001
 ```
+
+The requirements file installs the sibling `packages/electoral_db` package,
+so keep the full repository checkout available. The service starts its own SQLAlchemy async engine/session factory. ORM/Core
+queries use the request-scoped session, and PostgreSQL report SQL executes on
+that same SQLAlchemy-managed connection. asyncpg remains the engine driver. The local
+schema audit found the three standalone SQL scripts structurally applied to
+`electoral_intelligence`; do not rerun them against that database as part of
+this package installation.
 
 ## Production Deployment (e.g. Render)
 
@@ -26,6 +33,12 @@ uvicorn app.main:app --reload --port 8001
 - **Environment Variables**:
   - `DATABASE_URL`: PostgreSQL connection string
   - `CALLER_FRONTEND_ORIGINS`: Comma-separated frontend origins (e.g. `https://your-frontend.onrender.com`)
+
+The checked-in root `render.yaml` describes independent native Python services
+with repository-root builds and service-specific build filters. Caller Service
+installs the shared package as a built wheel using
+`cd caller-service && python -m pip install --no-cache-dir -r requirements.txt`.
+Production service settings remain unchanged until separately configured.
 
 Callers create accounts from the signup page. Accounts are stored in
 `call_centre_user`; passwords are hashed with PBKDF2-HMAC-SHA256 using a

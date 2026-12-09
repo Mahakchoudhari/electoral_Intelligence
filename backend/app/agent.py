@@ -16,6 +16,9 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
+from sqlalchemy import func, or_, select
+
+from electoral_db.models import Ac, Districts
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +30,12 @@ SELECTED_16_DISTRICT_CODES = (
 # DATABASE TOOLS
 # ============================================================================
 
-async def get_database_overview(pool: Any) -> dict[str, Any]:
+async def get_database_overview(db: Any) -> dict[str, Any]:
     """Return high-level summary metrics of all electoral and call data in the database."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
-    row = await pool.fetchrow("""
+    row = await db.fetchrow("""
         SELECT 
             (SELECT COUNT(*) FROM districts)::int AS total_districts,
             (SELECT COUNT(*) FROM ac)::int AS total_acs,
@@ -41,7 +44,7 @@ async def get_database_overview(pool: Any) -> dict[str, Any]:
             (SELECT COUNT(*) FROM sampark_sutra)::int AS total_sampark_sutra_contacts,
             (SELECT COUNT(*) FROM villages)::int AS total_villages
     """)
-    elections = await pool.fetch("SELECT election_id, election_year, election_type FROM elections ORDER BY election_year DESC")
+    elections = await db.fetch("SELECT election_id, election_year, election_type FROM elections ORDER BY election_year DESC")
 
     return {
         "metrics": dict(row) if row else {},
@@ -50,9 +53,9 @@ async def get_database_overview(pool: Any) -> dict[str, Any]:
     }
 
 
-async def list_districts(pool: Any, focus_only: bool = True) -> list[dict[str, Any]]:
+async def list_districts(db: Any, focus_only: bool = True) -> list[dict[str, Any]]:
     """List districts with their AC counts and booth counts."""
-    if pool is None:
+    if db is None:
         return []
 
     focus_filter = ""
@@ -60,7 +63,7 @@ async def list_districts(pool: Any, focus_only: bool = True) -> list[dict[str, A
         codes_str = ",".join(str(c) for c in SELECTED_16_DISTRICT_CODES)
         focus_filter = f"WHERE d.district_code IN ({codes_str})"
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT d.district_code,
                d.name AS district_name,
                d.state_name,
@@ -76,9 +79,9 @@ async def list_districts(pool: Any, focus_only: bool = True) -> list[dict[str, A
     return [dict(r) for r in rows]
 
 
-async def search_assemblies(pool: Any, query: str = "", district_query: str | None = None) -> list[dict[str, Any]]:
+async def search_assemblies(db: Any, query: str = "", district_query: str | None = None) -> list[dict[str, Any]]:
     """Search for assembly constituencies by name or AC number, optionally filtered by district."""
-    if pool is None:
+    if db is None:
         return []
 
     conditions = []
@@ -104,7 +107,7 @@ async def search_assemblies(pool: Any, query: str = "", district_query: str | No
 
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT a.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                d.district_code,
@@ -121,7 +124,7 @@ async def search_assemblies(pool: Any, query: str = "", district_query: str | No
     return [dict(r) for r in rows]
 
 
-async def _resolve_ac_no(pool: Any, ac_identifier: str | int) -> int | None:
+async def _resolve_ac_no(db: Any, ac_identifier: str | int) -> int | None:
     """Helper to resolve an AC number from either an integer or name substring."""
     if isinstance(ac_identifier, int) or (isinstance(ac_identifier, str) and ac_identifier.strip().isdigit()):
         return int(ac_identifier)
@@ -132,24 +135,20 @@ async def _resolve_ac_no(pool: Any, ac_identifier: str | int) -> int | None:
     if q.isdigit():
         return int(q)
 
-    row = await pool.fetchrow("""
-        SELECT ac_no FROM ac
-        WHERE LOWER(name) = $1 OR LOWER(COALESCE(geojson_name, '')) = $1
-        LIMIT 1
-    """, q)
-    if row:
-        return row["ac_no"]
+    exact = select(Ac.ac_no).where(
+        or_(func.lower(Ac.name) == q, func.lower(func.coalesce(Ac.geojson_name, "")) == q)
+    ).limit(1)
+    ac_no = await db.scalar(exact)
+    if ac_no is not None:
+        return ac_no
 
-    row = await pool.fetchrow("""
-        SELECT ac_no FROM ac
-        WHERE LOWER(name) LIKE $1 OR LOWER(COALESCE(geojson_name, '')) LIKE $1
-        ORDER BY LENGTH(name) ASC
-        LIMIT 1
-    """, f"%{q}%")
-    return row["ac_no"] if row else None
+    partial = select(Ac.ac_no).where(
+        or_(func.lower(Ac.name).like(f"%{q}%"), func.lower(func.coalesce(Ac.geojson_name, "")).like(f"%{q}%"))
+    ).order_by(func.length(Ac.name)).limit(1)
+    return await db.scalar(partial)
 
 
-async def _resolve_district_code(pool: Any, district_identifier: str | int) -> int | None:
+async def _resolve_district_code(db: Any, district_identifier: str | int) -> int | None:
     """Helper to resolve a district code from an integer or name substring."""
     if isinstance(district_identifier, int) or (isinstance(district_identifier, str) and district_identifier.strip().isdigit()):
         return int(district_identifier)
@@ -159,34 +158,28 @@ async def _resolve_district_code(pool: Any, district_identifier: str | int) -> i
     if q.isdigit():
         return int(q)
 
-    row = await pool.fetchrow("""
-        SELECT district_code FROM districts
-        WHERE LOWER(name) = $1
-        LIMIT 1
-    """, q)
-    if row:
-        return row["district_code"]
+    exact = select(Districts.district_code).where(func.lower(Districts.name) == q).limit(1)
+    district_code = await db.scalar(exact)
+    if district_code is not None:
+        return district_code
 
-    row = await pool.fetchrow("""
-        SELECT district_code FROM districts
-        WHERE LOWER(name) LIKE $1
-        ORDER BY LENGTH(name) ASC
-        LIMIT 1
-    """, f"%{q}%")
-    return row["district_code"] if row else None
+    partial = select(Districts.district_code).where(
+        func.lower(Districts.name).like(f"%{q}%")
+    ).order_by(func.length(Districts.name)).limit(1)
+    return await db.scalar(partial)
 
 
-async def get_assembly_details(pool: Any, ac_identifier: str | int, election_year: int = 2022) -> dict[str, Any]:
+async def get_assembly_details(db: Any, ac_identifier: str | int, election_year: int = 2022) -> dict[str, Any]:
     """Get full election results, voting shares, turnout, and call issues for an Assembly Constituency."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
-    ac_no = await _resolve_ac_no(pool, ac_identifier)
+    ac_no = await _resolve_ac_no(db, ac_identifier)
     if not ac_no:
         return {"error": f"Constituency '{ac_identifier}' could not be found."}
 
     # Basic AC Info
-    ac_info = await pool.fetchrow("""
+    ac_info = await db.fetchrow("""
         SELECT a.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                d.district_code,
@@ -201,7 +194,7 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
         return {"error": f"AC #{ac_no} not found."}
 
     # Results for specified election year
-    res = await pool.fetchrow("""
+    res = await db.fetchrow("""
         SELECT 
             eb.election_id,
             e.election_year,
@@ -227,7 +220,7 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
     """, ac_no, election_year)
 
     # Telephony Call issues for this AC
-    calls = await pool.fetchrow("""
+    calls = await db.fetchrow("""
         SELECT 
             COUNT(*)::int AS total_calls,
             COUNT(CASE WHEN flag IN ('true', '1', 'yes', 'problem') THEN 1 END)::int AS issues_reported,
@@ -237,7 +230,7 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
     """, ac_no)
 
     # Village count
-    v_count = await pool.fetchval("SELECT COUNT(*)::int FROM villages WHERE ac_no = $1", ac_no)
+    v_count = await db.fetchval("SELECT COUNT(*)::int FROM villages WHERE ac_no = $1", ac_no)
 
     if not res or res["votes_polled"] == 0:
         return {
@@ -305,21 +298,21 @@ async def get_assembly_details(pool: Any, ac_identifier: str | int, election_yea
     }
 
 
-async def get_district_summary(pool: Any, district_identifier: str | int, election_year: int = 2022) -> dict[str, Any]:
+async def get_district_summary(db: Any, district_identifier: str | int, election_year: int = 2022) -> dict[str, Any]:
     """Get aggregated election metrics and list of ACs for an entire district."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
-    district_code = await _resolve_district_code(pool, district_identifier)
+    district_code = await _resolve_district_code(db, district_identifier)
     if not district_code:
         return {"error": f"District '{district_identifier}' could not be found."}
 
-    d_info = await pool.fetchrow("SELECT district_code, name, state_name FROM districts WHERE district_code = $1", district_code)
+    d_info = await db.fetchrow("SELECT district_code, name, state_name FROM districts WHERE district_code = $1", district_code)
     if not d_info:
         return {"error": f"District code #{district_code} not found."}
 
     # Aggregate results for all ACs in this district
-    agg = await pool.fetchrow("""
+    agg = await db.fetchrow("""
         SELECT 
             COUNT(DISTINCT a.ac_no)::int AS total_acs,
             COUNT(eb.booth_id)::int AS total_booths,
@@ -339,7 +332,7 @@ async def get_district_summary(pool: Any, district_identifier: str | int, electi
     """, district_code, election_year)
 
     # Per-AC breakdown in this district
-    ac_rows = await pool.fetch("""
+    ac_rows = await db.fetch("""
         SELECT a.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                COUNT(eb.booth_id)::int AS booths,
@@ -373,7 +366,7 @@ async def get_district_summary(pool: Any, district_identifier: str | int, electi
         })
 
     # Call telephony stats for this district
-    calls = await pool.fetchrow("""
+    calls = await db.fetchrow("""
         SELECT 
             COUNT(*)::int AS total_calls,
             COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem') THEN 1 END)::int AS issues_reported
@@ -406,18 +399,18 @@ async def get_district_summary(pool: Any, district_identifier: str | int, electi
     }
 
 
-async def compare_elections(pool: Any, ac_identifier: str | int | None = None, district_identifier: str | int | None = None) -> dict[str, Any]:
+async def compare_elections(db: Any, ac_identifier: str | int | None = None, district_identifier: str | int | None = None) -> dict[str, Any]:
     """Compare election results between 2017 and 2022 for an AC or an entire district."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
     if ac_identifier:
-        ac_no = await _resolve_ac_no(pool, ac_identifier)
+        ac_no = await _resolve_ac_no(db, ac_identifier)
         if not ac_no:
             return {"error": f"Constituency '{ac_identifier}' not found."}
 
-        ac_info = await pool.fetchrow("SELECT ac_no, COALESCE(geojson_name, name) AS name FROM ac WHERE ac_no = $1", ac_no)
-        rows = await pool.fetch("""
+        ac_info = await db.fetchrow("SELECT ac_no, COALESCE(geojson_name, name) AS name FROM ac WHERE ac_no = $1", ac_no)
+        rows = await db.fetch("""
             SELECT 
                 e.election_year,
                 COUNT(eb.booth_id)::int AS booths,
@@ -463,14 +456,14 @@ async def compare_elections(pool: Any, ac_identifier: str | int | None = None, d
 
 
 async def get_top_constituencies(
-    pool: Any,
+    db: Any,
     metric: str = "turnout",
     order: str = "desc",
     limit: int = 5,
     election_year: int = 2022,
 ) -> list[dict[str, Any]]:
     """Get top or bottom constituencies ranked by a metric (turnout, bjp_share, rld_share, sp_share, margin)."""
-    if pool is None:
+    if db is None:
         return []
 
     limit = max(1, min(limit, 20))
@@ -488,7 +481,7 @@ async def get_top_constituencies(
 
     sort_expr = metric_expressions.get(metric.lower(), metric_expressions["turnout"])
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT a.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
                d.name AS district_name,
@@ -515,9 +508,9 @@ async def get_top_constituencies(
     return [dict(r) for r in rows]
 
 
-async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, district_identifier: str | int | None = None) -> dict[str, Any]:
+async def get_call_analytics(db: Any, ac_identifier: str | int | None = None, district_identifier: str | int | None = None) -> dict[str, Any]:
     """Get telephony & citizen feedback metrics, category breakdown, and issue rates."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
     filter_clause = "WHERE 1=1"
@@ -529,11 +522,11 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
     resolved_district_name: str | None = None
 
     if ac_identifier:
-        ac_no = await _resolve_ac_no(pool, ac_identifier)
+        ac_no = await _resolve_ac_no(db, ac_identifier)
         if ac_no:
             params.append(ac_no)
             filter_clause += f" AND c.ac_no = ${len(params)}"
-            ac_row = await pool.fetchrow(
+            ac_row = await db.fetchrow(
                 """SELECT a.ac_no, COALESCE(a.geojson_name, a.name) AS ac_name,
                           d.district_code, d.name AS district_name
                    FROM ac a
@@ -548,16 +541,16 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
             scope_name = f"AC #{ac_no} ({resolved_ac_name})"
 
     elif district_identifier:
-        d_code = await _resolve_district_code(pool, district_identifier)
+        d_code = await _resolve_district_code(db, district_identifier)
         if d_code:
             params.append(d_code)
             filter_clause += f" AND a.district_code = ${len(params)}"
-            d_name = await pool.fetchval("SELECT name FROM districts WHERE district_code = $1", d_code)
+            d_name = await db.fetchval("SELECT name FROM districts WHERE district_code = $1", d_code)
             resolved_district_code = d_code
             resolved_district_name = d_name
             scope_name = f"District {d_name}"
 
-    overall = await pool.fetchrow(f"""
+    overall = await db.fetchrow(f"""
         SELECT 
             COUNT(*)::int AS total_calls,
             COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem') THEN 1 END)::int AS issues_reported,
@@ -573,7 +566,7 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
     iss = overall["issues_reported"] if overall else 0
     issue_pct = round(100.0 * iss / tot, 2) if tot > 0 else 0.0
 
-    categories = await pool.fetch(f"""
+    categories = await db.fetch(f"""
         SELECT COALESCE(NULLIF(TRIM(c.category), ''), 'General / Uncategorized') AS category,
                COUNT(*)::int AS count
         FROM public."call" c
@@ -600,13 +593,13 @@ async def get_call_analytics(pool: Any, ac_identifier: str | int | None = None, 
 
 
 async def get_recent_calls(
-    pool: Any,
+    db: Any,
     ac_identifier: str | int | None = None,
     only_issues: bool = True,
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     """Get the most recent call logs or voter grievance reports."""
-    if pool is None:
+    if db is None:
         return []
 
     conditions = []
@@ -616,7 +609,7 @@ async def get_recent_calls(
         conditions.append("c.flag IN ('true', '1', 'yes', 'problem')")
 
     if ac_identifier:
-        ac_no = await _resolve_ac_no(pool, ac_identifier)
+        ac_no = await _resolve_ac_no(db, ac_identifier)
         if ac_no:
             params.append(ac_no)
             conditions.append(f"c.ac_no = ${len(params)}")
@@ -624,7 +617,7 @@ async def get_recent_calls(
     where_str = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     params.append(limit)
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT c.cid,
                c.created_at,
                c.category,
@@ -662,17 +655,17 @@ async def get_recent_calls(
 
 
 async def get_booth_and_village_data(
-    pool: Any,
+    db: Any,
     ac_identifier: str | int,
     village_name: str | None = None,
     limit: int = 15,
     election_year: int = 2022,
 ) -> list[dict[str, Any]]:
     """Get booth-level votes, turnout, and village mapping for an Assembly Constituency."""
-    if pool is None:
+    if db is None:
         return []
 
-    ac_no = await _resolve_ac_no(pool, ac_identifier)
+    ac_no = await _resolve_ac_no(db, ac_identifier)
     if not ac_no:
         return []
 
@@ -685,7 +678,7 @@ async def get_booth_and_village_data(
 
     params.append(min(limit, 50))
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT eb.booth_no,
                eb.ac_no,
                COALESCE(a.geojson_name, a.name) AS ac_name,
@@ -716,19 +709,19 @@ async def get_booth_and_village_data(
 
 
 async def _resolve_village(
-    pool: Any,
+    db: Any,
     village_identifier: str | int,
     ac_identifier: str | int | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Resolve a village record with parent AC and district metadata."""
-    if pool is None or village_identifier is None:
+    if db is None or village_identifier is None:
         return None, []
 
-    ac_no = await _resolve_ac_no(pool, ac_identifier) if ac_identifier else None
+    ac_no = await _resolve_ac_no(db, ac_identifier) if ac_identifier else None
 
     if isinstance(village_identifier, int) or (isinstance(village_identifier, str) and village_identifier.strip().isdigit()):
         vid = int(village_identifier)
-        row = await pool.fetchrow(
+        row = await db.fetchrow(
             """SELECT v.village_id, v.name AS village_name, v.ac_no,
                       COALESCE(a.geojson_name, a.name) AS ac_name,
                       a.district_code, d.name AS district_name, d.state_name
@@ -751,7 +744,7 @@ async def _resolve_village(
     norm = re.sub(r"[^a-z0-9\u0900-\u097f]", "", cleaned.lower())
 
     # Try exact and normalized matches in villages table
-    rows = await pool.fetch(
+    rows = await db.fetch(
         """SELECT v.village_id, v.name AS village_name, v.ac_no,
                   COALESCE(a.geojson_name, a.name) AS ac_name,
                   a.district_code, d.name AS district_name, d.state_name,
@@ -773,7 +766,7 @@ async def _resolve_village(
 
     # Fuzzy fallback in villages table
     if not rows:
-        rows = await pool.fetch(
+        rows = await db.fetch(
             """SELECT v.village_id, v.name AS village_name, v.ac_no,
                       COALESCE(a.geojson_name, a.name) AS ac_name,
                       a.district_code, d.name AS district_name, d.state_name,
@@ -792,7 +785,7 @@ async def _resolve_village(
 
     # Fallback to village_boundaries table if not found in villages
     if not rows:
-        rows = await pool.fetch(
+        rows = await db.fetch(
             """SELECT vb.village_id,
                       vb.name AS village_name,
                       vb.ac_no,
@@ -828,16 +821,16 @@ async def _resolve_village(
 
 
 async def get_village_details(
-    pool: Any,
+    db: Any,
     village_identifier: str | int,
     ac_identifier: str | int | None = None,
     election_year: int = 2022,
 ) -> dict[str, Any]:
     """Get election results, party vote shares, booths, and call stats for a single village."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
-    match, other_matches = await _resolve_village(pool, village_identifier, ac_identifier)
+    match, other_matches = await _resolve_village(db, village_identifier, ac_identifier)
     if not match:
         return {"error": f"Village '{village_identifier}' could not be found."}
 
@@ -847,7 +840,7 @@ async def get_village_details(
 
     # Collect sibling village_ids in the same AC sharing normalized name (matches GIS aggregation)
     norm_v = re.sub(r"[^a-z0-9\u0900-\u097f]", "", str(village_name).lower())
-    related_rows = await pool.fetch(
+    related_rows = await db.fetch(
         """SELECT village_id FROM villages
            WHERE ac_no = $1
              AND regexp_replace(LOWER(name), '[^a-z0-9\u0900-\u097f]', '', 'g') = $2""",
@@ -860,7 +853,7 @@ async def get_village_details(
     booth_rows = []
     actual_year = election_year
     if village_ids:
-        booth_rows = await pool.fetch(
+        booth_rows = await db.fetch(
             """WITH target_elec AS (
                    SELECT e.election_id, e.election_year
                    FROM elections e
@@ -895,7 +888,7 @@ async def get_village_details(
         )
         if not booth_rows and election_year is not None:
             # Fallback to latest available election year for this village
-            booth_rows = await pool.fetch(
+            booth_rows = await db.fetch(
                 """WITH target_elec AS (
                        SELECT e.election_id, e.election_year
                        FROM elections e
@@ -930,7 +923,7 @@ async def get_village_details(
 
     calls = None
     if village_ids:
-        calls = await pool.fetchrow(
+        calls = await db.fetchrow(
             """SELECT COUNT(*)::int AS total_calls,
                       COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported
                FROM public."call" c
@@ -1007,7 +1000,7 @@ async def get_village_details(
 
 
 async def get_top_villages_by_party(
-    pool: Any,
+    db: Any,
     party: str = "RLD",
     metric: str = "vote_share",
     ac_identifier: str | int | None = None,
@@ -1016,7 +1009,7 @@ async def get_top_villages_by_party(
     limit: int = 5,
 ) -> list[dict[str, Any]]:
     """Rank top villages where a specific party (RLD, BJP, SP, BSP, INC) is strongest, most consistent, or polled highest."""
-    if pool is None:
+    if db is None:
         return []
 
     party_map = {
@@ -1042,13 +1035,13 @@ async def get_top_villages_by_party(
         conditions.append(f"e.election_year = ${len(params)}")
 
     if ac_identifier:
-        ac_no = await _resolve_ac_no(pool, ac_identifier)
+        ac_no = await _resolve_ac_no(db, ac_identifier)
         if ac_no:
             params.append(ac_no)
             conditions.append(f"eb.ac_no = ${len(params)}")
 
     if district_identifier:
-        d_code = await _resolve_district_code(pool, district_identifier)
+        d_code = await _resolve_district_code(db, district_identifier)
         if d_code:
             params.append(d_code)
             conditions.append(f"d.district_code = ${len(params)}")
@@ -1056,7 +1049,7 @@ async def get_top_villages_by_party(
     where_clause = f"WHERE {' AND '.join(conditions)}"
     params.append(max(1, min(limit, 20)))
 
-    rows = await pool.fetch(f"""
+    rows = await db.fetch(f"""
         SELECT 
             v.village_id,
             v.name AS village_name,
@@ -1086,33 +1079,70 @@ async def get_top_villages_by_party(
     return [dict(r) for r in rows]
 
 
-async def execute_analytical_sql(pool: Any, sql_query: str) -> dict[str, Any]:
+async def execute_analytical_sql(db: Any, sql_query: str) -> dict[str, Any]:
     """Execute a safe, read-only SELECT SQL query against the database for custom aggregations."""
-    if pool is None:
+    if db is None:
         return {"error": "Database connection not available"}
 
-    clean = sql_query.strip()
-    # Security guard: Must begin with SELECT or WITH and forbid mutations
-    if not re.match(r"^(SELECT|WITH)\b", clean, re.IGNORECASE):
+    clean = re.sub(r"/\*.*?\*/|--[^\n]*", " ", sql_query, flags=re.S).strip()
+    # This tool is limited to one read-only statement over approved application tables.
+    if ";" in clean or not re.match(r"^(SELECT|WITH)\b", clean, re.IGNORECASE):
         return {"error": "Only read-only SELECT or WITH queries are permitted."}
 
-    forbidden = ["INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "GRANT", "REVOKE"]
-    for word in forbidden:
-        if re.search(rf"\b{word}\b", clean, re.IGNORECASE):
-            return {"error": f"Operation '{word}' is strictly prohibited."}
-
-    # Ensure limit
-    if "LIMIT" not in clean.upper():
+    if re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|CALL|COPY|DO|SET|RESET|INTO)\b", clean, re.I):
+        return {"error": "Mutating, administrative and SELECT INTO statements are prohibited."}
+    # Arbitrary SQL may query electoral aggregates and geography only. Call,
+    # contact, caller identity and audit data remain available only through
+    # the fixed, authorization-aware agent tools.
+    approved_tables = {
+        "ac", "booth_results", "candidates", "districts", "election_booths",
+        "election_candidates", "elections", "parties", "polling_stations",
+        "village_boundaries", "village_boundary_village_links", "villages",
+    }
+    ctes = set(re.findall(r"(?:WITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][\w]*)\s+AS\s*\(", clean, re.I))
+    referenced = re.findall(r"\b(?:FROM|JOIN)\s+(?:([A-Za-z_][\w]*)\.)?\"?([A-Za-z_][\w]*)\"?", clean, re.I)
+    for schema, table in referenced:
+        if schema and schema.lower() != "public":
+            return {"error": "Only approved public application tables may be queried."}
+        if table.lower() not in approved_tables and table.lower() not in {x.lower() for x in ctes}:
+            return {"error": f"Table '{table}' is outside the approved analytical data scope."}
+    allowed_functions = {
+        "count", "sum", "avg", "min", "max", "coalesce", "nullif", "round", "greatest",
+        "least", "lower", "upper", "trim", "btrim", "regexp_replace", "array_agg", "string_agg",
+        "json_agg", "jsonb_agg", "to_char", "timezone", "date_trunc", "extract", "st_asgeojson",
+        "st_force2d", "st_area", "st_intersects", "st_within", "st_contains", "st_distance",
+        "as", "in", "exists", "over", "filter", "cast", "using", "length", "abs", "substring",
+        "concat", "now", "date_part", "row_number", "rank", "dense_rank", "lag", "lead",
+        "first_value", "last_value", "percent_rank", "ntile", "st_collectionextract",
+        "st_collect", "st_multi", "st_union", "st_centroid", "st_x", "st_y", "st_srid",
+        "st_geometrytype",
+    }
+    if re.search(r"\b[A-Za-z_][\w]*\s*\.\s*[A-Za-z_][\w]*\s*\(", clean):
+        return {"error": "Schema-qualified function calls are not approved."}
+    functions = re.findall(r"\b([A-Za-z_][\w]*)\s*\(", clean)
+    unsafe = sorted({f for f in functions if f.lower() not in allowed_functions and f.lower() not in {x.lower() for x in ctes}})
+    if unsafe:
+        return {"error": f"Function '{unsafe[0]}' is not approved for analytical SQL."}
+    limit_match = re.search(r"\bLIMIT\s+(\d+)\b", clean, re.I)
+    if limit_match:
+        clean = clean[:limit_match.start(1)] + str(min(int(limit_match.group(1)), 250)) + clean[limit_match.end(1):]
+    elif re.search(r"\bLIMIT\b", clean, re.I):
+        return {"error": "LIMIT must be a positive integer literal."}
+    else:
         clean += " LIMIT 25"
 
     try:
-        rows = await pool.fetch(clean)
+        if hasattr(db, "fetch_read_only"):
+            rows = await db.fetch_read_only(clean)
+        else:
+            return {"error": "Read-only SQLAlchemy execution is not configured."}
         return {
             "row_count": len(rows),
             "rows": [dict(r) for r in rows],
         }
-    except Exception as e:
-        return {"error": f"SQL query failed: {str(e)}"}
+    except Exception as exc:
+        logger.info("Analytical SQL rejected during execution (%s)", type(exc).__name__)
+        return {"error": "SQL query failed execution validation."}
 
 
 # ============================================================================
@@ -1363,7 +1393,7 @@ def _sanitize_for_json(obj: Any) -> Any:
     return obj
 
 
-async def _execute_tool_call(pool: Any, tool_name: str, args: dict[str, Any]) -> Any:
+async def _execute_tool_call(db: Any, tool_name: str, args: dict[str, Any]) -> Any:
     """Execute a single tool by name with arguments."""
     tool = AVAILABLE_TOOLS.get(tool_name)
     if not tool:
@@ -1371,8 +1401,8 @@ async def _execute_tool_call(pool: Any, tool_name: str, args: dict[str, Any]) ->
 
     fn = tool["fn"]
     try:
-        # Pass pool as first argument
-        result = await fn(pool, **args)
+        # Pass db as first argument
+        result = await fn(db, **args)
         return _sanitize_for_json(result)
     except Exception as exc:
         logger.exception("Error executing tool %s with args %s", tool_name, args)
@@ -1380,7 +1410,7 @@ async def _execute_tool_call(pool: Any, tool_name: str, args: dict[str, Any]) ->
 
 
 async def _run_gemini_agent(
-    pool: Any,
+    db: Any,
     api_key: str,
     user_message: str,
     history: list[dict[str, str]],
@@ -1457,7 +1487,7 @@ async def _run_gemini_agent(
             for fc in function_calls:
                 fn_name = fc.get("name")
                 fn_args = fc.get("args", {})
-                res = await _execute_tool_call(pool, fn_name, fn_args)
+                res = await _execute_tool_call(db, fn_name, fn_args)
                 tools_called.append({"tool": fn_name, "args": fn_args, "_result": res})
                 response_parts.append({
                     "functionResponse": {
@@ -1472,7 +1502,7 @@ async def _run_gemini_agent(
 
 
 async def _run_openai_compatible_agent(
-    pool: Any,
+    db: Any,
     api_key: str,
     user_message: str,
     history: list[dict[str, str]],
@@ -1524,7 +1554,7 @@ async def _run_openai_compatible_agent(
             for tc in tool_calls:
                 fn_name = tc["function"]["name"]
                 fn_args = json.loads(tc["function"].get("arguments", "{}"))
-                res = await _execute_tool_call(pool, fn_name, fn_args)
+                res = await _execute_tool_call(db, fn_name, fn_args)
                 tools_called.append({"tool": fn_name, "args": fn_args, "_result": res})
                 messages.append({
                     "role": "tool",
@@ -1733,16 +1763,18 @@ def _extract_year_from_message(msg: str, context: dict[str, Any] | None) -> int:
     return 2022
 
 
-async def _find_ac_in_message(pool: Any, msg: str) -> str | int | None:
+async def _find_ac_in_message(db: Any, msg: str) -> str | int | None:
     """Detect an AC number or name inside a free-text query using DB records."""
     ac_match = re.search(r"\b(?:ac\s*#?|constituency\s*#?|ac_no\s*)(\d+)\b", msg)
     if ac_match:
         return int(ac_match.group(1))
 
-    if pool is None:
+    if db is None:
         return None
 
-    rows = await pool.fetch("SELECT ac_no, COALESCE(geojson_name, name) AS ac_name FROM ac ORDER BY LENGTH(COALESCE(geojson_name, name)) DESC")
+    rows = await db.mappings(select(
+        Ac.ac_no, func.coalesce(Ac.geojson_name, Ac.name).label("ac_name")
+    ).order_by(func.length(func.coalesce(Ac.geojson_name, Ac.name)).desc()))
     for r in rows:
         name = (r["ac_name"] or "").strip().lower()
         if name and len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", msg):
@@ -1750,11 +1782,11 @@ async def _find_ac_in_message(pool: Any, msg: str) -> str | int | None:
     return None
 
 
-async def _find_district_in_message(pool: Any, msg: str) -> str | int | None:
+async def _find_district_in_message(db: Any, msg: str) -> str | int | None:
     """Detect a district name inside a free-text query using DB records."""
-    if pool is None:
+    if db is None:
         return None
-    rows = await pool.fetch("SELECT district_code, name FROM districts ORDER BY LENGTH(name) DESC")
+    rows = await db.mappings(select(Districts.district_code, Districts.name).order_by(func.length(Districts.name).desc()))
     for r in rows:
         name = (r["name"] or "").strip().lower()
         if name and len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", msg):
@@ -1788,7 +1820,7 @@ def _extract_village_candidate(msg: str) -> str | None:
 
 
 async def _run_smart_intent_agent(
-    pool: Any,
+    db: Any,
     user_message: str,
     context: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -1799,7 +1831,7 @@ async def _run_smart_intent_agent(
 
     # 1. Database overview / summary questions
     if any(k in msg for k in ("database", "overview", "how many ac", "how many booth", "how much data", "what data do you have", "system stats")):
-        res = await get_database_overview(pool)
+        res = await get_database_overview(db)
         tools_called.append({"tool": "get_database_overview", "args": {}, "_result": res})
         return _generate_fallback_response("overview", "get_database_overview", {}, res), tools_called
 
@@ -1810,82 +1842,82 @@ async def _run_smart_intent_agent(
             if re.search(rf"\b{p}\b", msg):
                 party_found = "SP" if p == "samajwadi" else ("INC" if p == "congress" else p.upper())
                 break
-        res = await get_top_villages_by_party(pool, party=party_found, limit=5, election_year=target_year)
+        res = await get_top_villages_by_party(db, party=party_found, limit=5, election_year=target_year)
         tools_called.append({"tool": "get_top_villages_by_party", "args": {"party": party_found, "limit": 5}, "_result": res})
         return _generate_fallback_response("top_villages", "get_top_villages_by_party", {"party": party_found}, res), tools_called
 
     # 2. Top / Highest / Lowest Turnout / Leaderboard
     if (("turnout" in msg) and any(k in msg for k in ("highest", "top", "best", "lowest", "least", "bottom", "most", "leaderboard"))) or any(k in msg for k in ("top turnout", "highest turnout", "lowest turnout", "most votes", "top 5", "top ac", "best turnout")):
         order = "asc" if any(k in msg for k in ("lowest", "least", "bottom")) else "desc"
-        res = await get_top_constituencies(pool, metric="turnout", order=order, limit=5, election_year=target_year)
+        res = await get_top_constituencies(db, metric="turnout", order=order, limit=5, election_year=target_year)
         tools_called.append({"tool": "get_top_constituencies", "args": {"metric": "turnout", "order": order, "limit": 5}, "_result": res})
         return _generate_fallback_response("top", "get_top_constituencies", {"metric": "turnout"}, res), tools_called
 
     # 3. Call reports / Citizen feedback / Grievance questions
     if any(k in msg for k in ("call", "telephony", "complaint", "issue", "problem", "grievance", "sampark")):
-        ac_id = await _find_ac_in_message(pool, msg)
-        d_id = None if ac_id else await _find_district_in_message(pool, msg)
+        ac_id = await _find_ac_in_message(db, msg)
+        d_id = None if ac_id else await _find_district_in_message(db, msg)
         if "recent" in msg or "latest" in msg or "last" in msg:
             scoped_ac = ac_id or (context.get("current_ac") if context else None)
-            res = await get_recent_calls(pool, ac_identifier=scoped_ac, only_issues=True, limit=6)
+            res = await get_recent_calls(db, ac_identifier=scoped_ac, only_issues=True, limit=6)
             tools_called.append({"tool": "get_recent_calls", "args": {"ac_identifier": scoped_ac, "only_issues": True}, "_result": res})
             return _generate_fallback_response("recent_calls", "get_recent_calls", {}, res), tools_called
         else:
-            res = await get_call_analytics(pool, ac_identifier=ac_id, district_identifier=d_id)
+            res = await get_call_analytics(db, ac_identifier=ac_id, district_identifier=d_id)
             tools_called.append({"tool": "get_call_analytics", "args": {"ac_identifier": ac_id, "district_identifier": d_id}, "_result": res})
             return _generate_fallback_response("calls", "get_call_analytics", {}, res), tools_called
 
     # 4. Compare 2017 vs 2022
     if any(k in msg for k in ("compare", "comparison", "2017 vs 2022", "2022 vs 2017", "difference", "swing", "history")):
-        ac_id = await _find_ac_in_message(pool, msg)
+        ac_id = await _find_ac_in_message(db, msg)
         if not ac_id and context and context.get("current_ac"):
             ac_id = context.get("current_ac")
 
         if ac_id:
-            res = await compare_elections(pool, ac_identifier=ac_id)
+            res = await compare_elections(db, ac_identifier=ac_id)
             tools_called.append({"tool": "compare_elections", "args": {"ac_identifier": ac_id}, "_result": res})
             return _generate_fallback_response("compare", "compare_elections", {"ac_identifier": ac_id}, res), tools_called
 
     # 5. List districts
     if any(k in msg for k in ("list district", "districts", "which district", "what district", "covered district")):
-        res = await list_districts(pool, focus_only=True)
+        res = await list_districts(db, focus_only=True)
         tools_called.append({"tool": "list_districts", "args": {"focus_only": True}, "_result": res})
         return _generate_fallback_response("districts", "list_districts", {}, res), tools_called
 
     # 5b. Specific village query
     village_cand = _extract_village_candidate(msg)
     if village_cand or "village" in msg:
-        ac_hint = await _find_ac_in_message(pool, msg) or (context.get("current_ac") if context else None)
+        ac_hint = await _find_ac_in_message(db, msg) or (context.get("current_ac") if context else None)
         if village_cand:
-            res = await get_village_details(pool, village_identifier=village_cand, ac_identifier=ac_hint, election_year=target_year)
+            res = await get_village_details(db, village_identifier=village_cand, ac_identifier=ac_hint, election_year=target_year)
             tools_called.append({"tool": "get_village_details", "args": {"village_identifier": village_cand, "ac_identifier": ac_hint, "election_year": target_year}, "_result": res})
             return _generate_fallback_response("village_details", "get_village_details", {"village_identifier": village_cand}, res), tools_called
 
     # 6. Explicit district query
     if "district" in msg:
-        d_id = await _find_district_in_message(pool, msg)
+        d_id = await _find_district_in_message(db, msg)
         if d_id:
-            res = await get_district_summary(pool, district_identifier=d_id, election_year=target_year)
+            res = await get_district_summary(db, district_identifier=d_id, election_year=target_year)
             tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d_id, "election_year": target_year}, "_result": res})
             return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d_id}, res), tools_called
 
     # 7. AC number or name
-    ac_id = await _find_ac_in_message(pool, msg)
+    ac_id = await _find_ac_in_message(db, msg)
     if ac_id or (context and context.get("current_ac") and any(k in msg for k in ("winner", "turnout", "votes", "who won", "results", "margin", "bjp", "sp", "rld", "bsp"))):
         target_ac = ac_id or context.get("current_ac")
-        res = await get_assembly_details(pool, ac_identifier=target_ac, election_year=target_year)
+        res = await get_assembly_details(db, ac_identifier=target_ac, election_year=target_year)
         tools_called.append({"tool": "get_assembly_details", "args": {"ac_identifier": target_ac, "election_year": target_year}, "_result": res})
         return _generate_fallback_response("ac_details", "get_assembly_details", {"ac_identifier": target_ac}, res), tools_called
 
     # 8. District name without explicit 'district' keyword
-    d_id = await _find_district_in_message(pool, msg)
+    d_id = await _find_district_in_message(db, msg)
     if d_id:
-        res = await get_district_summary(pool, district_identifier=d_id, election_year=target_year)
+        res = await get_district_summary(db, district_identifier=d_id, election_year=target_year)
         tools_called.append({"tool": "get_district_summary", "args": {"district_identifier": d_id, "election_year": target_year}, "_result": res})
         return _generate_fallback_response("district_summary", "get_district_summary", {"district_identifier": d_id}, res), tools_called
 
     # 9. Default fallback: show overview
-    res = await get_database_overview(pool)
+    res = await get_database_overview(db)
     tools_called.append({"tool": "get_database_overview", "args": {}, "_result": res})
     response_text = (
         f"I can answer election results, turnout numbers, party margins, and voter grievances for any Uttar Pradesh constituency, district, or village.\n\n"
@@ -2145,7 +2177,7 @@ def _generate_suggestions(user_message: str, tools_called: list[dict[str, Any]])
 
 
 async def answer_question(
-    pool: Any,
+    db: Any,
     user_message: str,
     history: list[dict[str, str]] | None = None,
     context: dict[str, Any] | None = None,
@@ -2174,24 +2206,24 @@ async def answer_question(
 
     if gemini_key:
         try:
-            reply, tools_called = await _run_gemini_agent(pool, gemini_key, user_message, history, context)
+            reply, tools_called = await _run_gemini_agent(db, gemini_key, user_message, history, context)
             mode = "gemini_llm"
         except Exception as exc:
             logger.warning("Gemini Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
+            reply, tools_called = await _run_smart_intent_agent(db, user_message, context)
             mode = "fallback_database_agent"
             reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
     elif groq_key:
         try:
             reply, tools_called = await _run_openai_compatible_agent(
-                pool, groq_key, user_message, history, context,
+                db, groq_key, user_message, history, context,
                 base_url="https://api.groq.com/openai/v1/chat/completions",
                 model="llama-3.3-70b-versatile",
             )
             mode = "groq_llm"
         except Exception as exc:
             logger.warning("Groq Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
+            reply, tools_called = await _run_smart_intent_agent(db, user_message, context)
             mode = "fallback_database_agent"
             reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
     elif openai_key:
@@ -2199,18 +2231,18 @@ async def answer_question(
             base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions")
             model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
             reply, tools_called = await _run_openai_compatible_agent(
-                pool, openai_key, user_message, history, context,
+                db, openai_key, user_message, history, context,
                 base_url=base_url,
                 model=model,
             )
             mode = "openai_llm"
         except Exception as exc:
             logger.warning("OpenAI Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
+            reply, tools_called = await _run_smart_intent_agent(db, user_message, context)
             mode = "fallback_database_agent"
             reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
     else:
-        reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
+        reply, tools_called = await _run_smart_intent_agent(db, user_message, context)
         mode = "smart_database_agent"
         # Add a friendly badge indicating how to activate the neural LLM
         reply += (
