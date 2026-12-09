@@ -50,6 +50,16 @@ The service exposes `/api/caller/signup`, `/login`, `/districts`,
 `/assemblies`, `/villages`, `/sampark-sutras`, `/calls`, and the admin-only
 `/admin/activity` endpoint under the `/api/caller` prefix.
 
+Admins can also upload the caller software's daily CSV from **Verify Caller CSV**.
+The report must include `Date Time`, `CallerID`, `Call Type`, and `CallStatus`.
+The verifier checks database calls marked `NOT RECEIVE` or `CALL BACK`, matching
+the normalized last ten phone digits and nearest timestamp within 30 minutes.
+`NOT RECEIVE` is consistent with `Not Connected`; `CALL BACK` is consistent
+with `Answered`. The page lists only conflicting outcomes and calls with no
+matching dialer attempt, with a button to download the complete exception CSV.
+Verification is read-only; it does not modify call records. Admins can click a
+Sampark Sutra name to open the full contact profile and call history.
+
 ## Database
 
 Set `DATABASE_URL` to the same database used by the existing dashboard. The

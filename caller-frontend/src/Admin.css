@@ -1201,8 +1201,62 @@
   padding-top: 32px;
 }
 
+/* Keep the admin action bar readable and wrap it cleanly on smaller screens. */
+.admin-app .caller-header {
+  height: auto;
+  min-height: 72px;
+  gap: 16px;
+  padding: 12px clamp(16px, 3vw, 40px);
+}
+
+.admin-app .caller-header-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.admin-app .caller-header-right button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  margin: 0;
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+.portal-switch-link {
+  text-decoration: none;
+  line-height: 16px;
+}
+
+.admin-app .caller-header-right .admin-action-btn-primary {
+  background: #1b3e58;
+  border-color: #1b3e58;
+  color: #fff;
+}
+
+.admin-app .caller-header-right .admin-action-btn-primary:hover:not(:disabled) {
+  background: #102a43;
+  border-color: #102a43;
+  color: #fff;
+}
+
+.admin-app .caller-header-right button svg,
+.caller-header-right button svg {
+  flex: 0 0 auto;
+}
+
 /* Responsive */
 @media (max-width: 800px) {
+  .admin-app .caller-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .admin-app .caller-header-right {
+    justify-content: flex-start;
+  }
   .admin-filter-grid {
     grid-template-columns: 1fr 1fr;
     gap: 10px;
@@ -2567,3 +2621,52 @@
 }
 
 
+.dialer-verification-card{margin:14px 0 18px;padding:18px;background:#fff;border:1px solid #cfe3df;border-radius:12px;box-shadow:0 4px 18px #173d5a0a}
+.dialer-verification-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:14px}
+.dialer-verification-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.dialer-verification-heading h2{margin:5px 0 6px;color:#193b50;font-size:18px}
+.dialer-verification-heading p,.dialer-verification-note{margin:4px 0;color:#738596;font-size:11px;line-height:1.5}
+.dialer-verification-metrics{display:grid;grid-template-columns:repeat(5,minmax(110px,1fr));gap:8px;margin:15px 0}
+.dialer-verification-metrics>div{display:flex;flex-direction:column;gap:4px;padding:11px;background:#f5f8fa;border:1px solid #e7edf1;border-radius:8px}
+.dialer-verification-metrics strong{color:#21455d;font-size:20px}
+.dialer-verification-metrics span{color:#748595;font-size:9px}
+.dialer-verification-metrics .is-good strong{color:#18734e}
+.dialer-verification-metrics .is-alert strong{color:#b33434}
+.dialer-verification-filters{display:grid;grid-template-columns:minmax(210px,2fr) repeat(3,minmax(145px,1fr)) auto auto;align-items:end;gap:9px;margin:12px 0;padding:12px;background:#f7f9fb;border:1px solid #e5ebef;border-radius:9px}
+.dialer-verification-filters label{display:flex;flex-direction:column;gap:5px;color:#536b7e;font-size:9px;font-weight:700}
+.dialer-verification-filters input,.dialer-verification-filters select{height:34px;min-width:0;padding:0 9px;border:1px solid #d6e0e7;border-radius:6px;background:#fff;color:#29465b;font:inherit;font-size:10px}
+.dialer-verification-filters input:focus,.dialer-verification-filters select:focus{outline:2px solid #d2e5f0;border-color:#5b8aa6}
+.dialer-filter-reset{height:34px;padding:0 10px;border:1px solid #cfdbe3;border-radius:6px;background:#fff;color:#3e5a6e;font-size:10px;font-weight:650;cursor:pointer;white-space:nowrap}
+.dialer-filter-reset:hover{background:#edf3f6}
+.dialer-filter-count{color:#738596;font-size:9px;white-space:nowrap;padding-bottom:9px}
+.dialer-verification-table-wrap{max-height:440px;overflow:auto;border:1px solid #e5ebef;border-radius:8px}
+.dialer-verification-table{width:100%;border-collapse:collapse;font-size:10px;text-align:left}
+.dialer-verification-table th{position:sticky;top:0;padding:9px 8px;background:#f3f7f9;color:#597082;font-weight:700;white-space:nowrap}
+.dialer-verification-table td{padding:8px;border-top:1px solid #edf1f4;color:#334d61;vertical-align:top}
+.dialer-verification-table td small{color:#8796a2;font-size:9px}
+.dialer-verification-table tr.row-alert td:first-child{color:#a43131;font-weight:700}
+.dialer-conflict-reason{display:block;max-width:260px;margin-top:4px;font-weight:400;line-height:1.4}
+.dialer-conflict-label{color:#a43131}.dialer-missing-label{color:#855310}
+.dialer-contact-link,.admin-contact-profile-button{border:0;padding:0;background:transparent;color:#175b8a;font:inherit;font-weight:700;text-align:left;text-decoration:underline;text-decoration-color:#a9cde2;text-underline-offset:2px;cursor:pointer}
+.dialer-contact-link:hover,.admin-contact-profile-button:hover{color:#0d3f63;text-decoration-color:currentColor}
+.dialer-contact-link:disabled,.admin-contact-profile-button:disabled{color:inherit;text-decoration:none;cursor:default}
+.admin-contact-profile-button{display:inline-block}
+.sampark-sutra-profile-scrim{z-index:30}
+.sampark-sutra-profile-modal{width:min(100%,820px);max-height:calc(100dvh - 40px)}
+.sampark-profile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0 20px}
+.sampark-profile-grid>div{display:flex;flex-direction:column;gap:4px;padding:10px 12px;background:#f6f8fa;border:1px solid #e6ecf0;border-radius:8px;min-width:0}
+.sampark-profile-grid span,.sampark-profile-history-heading span{font-size:9px;color:#7a8b99}
+.sampark-profile-grid strong{font-size:11px;color:#2d4659;overflow-wrap:anywhere}
+.sampark-profile-history{border-top:1px solid #e5ebef;padding-top:12px}
+.sampark-profile-history-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.sampark-profile-history-heading h3{margin:0;color:#213e54;font-size:14px}
+.sampark-history-entry{padding:11px 12px;margin-bottom:8px;background:#fbfcfd;border:1px solid #e6ecf0;border-radius:8px}
+.sampark-history-entry header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.sampark-history-entry header strong{font-size:10px;color:#36536a}
+.sampark-history-entry p{margin:8px 0 4px;font-size:11px;color:#344f63;line-height:1.5}
+.sampark-history-meta,.sampark-history-feedback{font-size:10px;color:#718596;line-height:1.5}
+.sampark-history-feedback{margin-top:5px;padding:6px 8px;background:#f1f5f7;border-radius:6px}
+.dialer-verification-error{margin:12px 0}
+@media(max-width:800px){.dialer-verification-metrics{grid-template-columns:repeat(2,minmax(120px,1fr))}.dialer-verification-table-wrap{overflow-x:auto}.dialer-verification-table{min-width:760px}}
+@media(max-width:700px){.dialer-verification-heading{flex-direction:column}.dialer-verification-actions{justify-content:flex-start}.sampark-profile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1000px){.dialer-verification-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.dialer-filter-count{padding-bottom:0}}
