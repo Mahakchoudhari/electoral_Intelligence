@@ -1226,6 +1226,11 @@
   white-space: nowrap;
 }
 
+.portal-switch-link {
+  text-decoration: none;
+  line-height: 16px;
+}
+
 .admin-app .caller-header-right .admin-action-btn-primary {
   background: #1b3e58;
   border-color: #1b3e58;

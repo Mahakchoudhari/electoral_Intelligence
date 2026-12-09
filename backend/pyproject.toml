@@ -5,7 +5,7 @@ description = "Electoral Intelligence Backend API"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "asyncpg>=0.30.0",
+    "electoral-db>=0.1.0",
     "fastapi>=0.115.0",
     "httpx>=0.28.1",
     "python-dotenv>=1.0.1",
@@ -15,3 +15,6 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+electoral-db = { path = "../packages/electoral_db", editable = false }

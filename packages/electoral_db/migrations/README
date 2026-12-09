@@ -1,0 +1,58 @@
+# Central Alembic lifecycle
+
+One history: 20261208_01 -> 20261208_02 -> 20261209_03 (Better NF checkpoint).
+Install './packages/electoral_db[migrations]' in a dedicated migration environment.
+Supply DATABASE_URL through the process environment; never a package .env.
+
+Fresh EMPTY local database (loopback:55432, PostGIS available on the server):
+
+    electoral-db-lifecycle init
+    alembic -c packages/electoral_db/alembic.ini upgrade head
+    alembic -c packages/electoral_db/alembic.ini check
+
+init constructs the immutable _03 application DDL directly and records _03 only
+after exact catalog validation, atomically. It refuses existing app tables and
+is forbidden on electoral_intelligence_dev and both reference databases. It does
+not replay the incompatible legacy bootstrap. If later revisions exist, the
+following normal upgrade applies them.
+
+Existing externally provisioned Better NF local database:
+
+    electoral-db-lifecycle preflight
+    # Maintenance window, protected verified backup, reviewed authorization:
+    electoral-db-lifecycle adopt --apply
+
+DO NOT execute the adoption command on electoral_intelligence_dev until approved.
+preflight is read-only. adopt validates the frozen contract while holding SHARE
+locks on app tables and writes only the _03 ledger marker in the same transaction.
+It refuses drift and unexpected revision markers. No blind stamp is a workflow.
+
+Historical _01/_02 and bootstrap_public.sql are unchanged. env.py explicitly binds
+_02's imported Base/managed-table globals to snapshots/legacy_20261208.py, whose
+bytes are frozen from the historical model version. Thus modern model changes
+cannot change that historical validation gate. No global application registry is
+replaced. Historical replay to _02 remains supported and tested.
+
+_03 is a guarded forward checkpoint: exact existing Better NF schemas validate
+without application DDL; incompatible legacy schemas fail before conversion.
+There is NO automatic legacy data/schema conversion or destructive rebuild. Use
+the team's reviewed migration when those blocked data mappings are available.
+The frozen _03 SQL/JSON resources are migration artifacts, not a mutable second
+schema definition. Never regenerate or edit adopted snapshots. Current models
+remain the single current schema authority; future changes use new revisions.
+
+Future developer loop on a DISPOSABLE versioned local database:
+
+    alembic -c packages/electoral_db/alembic.ini revision --autogenerate -m "describe change"
+    # Review operations, defaults, checks, spatial indexes, provider exclusions.
+    alembic -c packages/electoral_db/alembic.ini upgrade head
+    electoral-db-check-schema
+    alembic -c packages/electoral_db/alembic.ini check
+
+Review/test before any apply to development. Historical offline SQL renders
+through _02. _03 needs online catalogs; offline blind checkpoint conversion is
+intentionally rejected. Future SQL can be rendered with an explicit range
+starting at _03 (for example upgrade 20261209_03:head --sql).
+
+See docs/database/ALEMBIC_LIFECYCLE.md for exact canonical adoption commands,
+actual clone tests, scope, backup locations and remaining limitations.

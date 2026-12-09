@@ -1,0 +1,3360 @@
+{
+  "revision": "20261209_03",
+  "scope": "Application public schema only; excludes provider rls_auto_enable, provider schemas, extension-owned definitions, owners/ACLs and physical storage metadata. Includes RLS flags/policies, app functions/triggers/views, sequences, types and geometry metadata.",
+  "artifacts": {
+    "legacy_20261208.py": "591d61f48e6adaa5cd7517fa268624fe7b8ca166e7eb01f37f907c75f364fbb3",
+    "better_nf_20261209.sql": "5593b7e82056770563eb737aef0d0a313bb4120bd0c414e8969e444a3b74576d"
+  },
+  "manifest": {
+    "tables": [
+      {
+        "name": "ac",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "booth_history",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "booth_results",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "booth_votes",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "call",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "call_centre_user",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "candidates",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "districts",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "election_booths",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "election_candidates",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "elections",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "import_batches",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "parties",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "polling_stations",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "sampark_sutra",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "staging_election_csv",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "states",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "urban_wards",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "village_boundaries",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "village_boundary_csv_matches",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "village_boundary_village_links",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      },
+      {
+        "name": "villages",
+        "kind": "r",
+        "rls": true,
+        "force_rls": false
+      }
+    ],
+    "columns": [
+      {
+        "table_name": "ac",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "district_code",
+        "type": "integer",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "gis_boundary",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "location",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "geojson_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "ac",
+        "name": "geojson_properties",
+        "type": "jsonb",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "history_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "old_booth_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "new_booth_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "change_type",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "match_confidence",
+        "type": "numeric",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "remarks",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_history",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "electors",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "votes_polled",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "valid_votes",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "votes_itemised",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "votes_other_nota",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "votes_nota",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_results",
+        "name": "share_nota",
+        "type": "numeric",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "election_candidate_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "election_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "votes",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "vote_share",
+        "type": "numeric",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "cid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "sid",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "ward_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "caller_pid",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "summary",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "category",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "location",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "flag",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "feedback",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "provider",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "provider_call_id",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call",
+        "name": "response_status",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "pid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "username",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "hashed_password",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "salt",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "role",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "candidates",
+        "name": "candidate_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "candidates",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "district_code",
+        "type": "integer",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "district_lgd",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "state_code",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "gis_boundary",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "districts",
+        "name": "source_properties",
+        "type": "jsonb",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "booth_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "ps_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "ward_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "booth_no",
+        "type": "integer",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "area_type",
+        "type": "text",
+        "not_null": true,
+        "default_expr": "'UNKNOWN'::text",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "station_name_override",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "source_file",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_booths",
+        "name": "source_line",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidate_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "candidate_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "party_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "source_candidate_label",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "votes_received",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "elections",
+        "name": "election_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "elections",
+        "name": "election_year",
+        "type": "integer",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "elections",
+        "name": "election_type",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "elections",
+        "name": "election_name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "batch_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "election_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "source_file",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "started_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "completed_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "status",
+        "type": "text",
+        "not_null": false,
+        "default_expr": "'PENDING'::text",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "total_rows",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "imported_rows",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "import_batches",
+        "name": "failed_rows",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "parties",
+        "name": "party_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "parties",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "parties",
+        "name": "abbreviation",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "ps_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "normalized_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": "upper(TRIM(BOTH FROM regexp_replace(name, '\\s+'::text, ' '::text, 'g'::text)))",
+        "identity": "",
+        "generated": "s"
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "address",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "station_code",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "location",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "identity_disambiguator",
+        "type": "text",
+        "not_null": true,
+        "default_expr": "''::text",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "ward_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "phone",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "hashed_password",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "salt",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "fathers_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "flag",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "age",
+        "type": "smallint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "EPIC_ID",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "social_media",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "caste",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "batch_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "source_file",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "ac_no",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "ac_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "booth_no",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "village_code",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "village",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "ward_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "area_type",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "station_name_raw",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "station_name_norm",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "village_confidence",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "electors",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "votes_polled",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "valid_votes",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "votes_itemised",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "votes_other_nota",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "candidate_votes",
+        "type": "jsonb",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "raw_data",
+        "type": "jsonb",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "matched_ps_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "match_status",
+        "type": "text",
+        "not_null": false,
+        "default_expr": "'PENDING'::text",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "match_confidence",
+        "type": "numeric",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "validation_error",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "source_line",
+        "type": "integer",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "states",
+        "name": "state_code",
+        "type": "integer",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "states",
+        "name": "state_name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ward_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ward_no",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ward_name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ward_code",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "ward_lgd",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "municipality",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "gis_boundary",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "location",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "objectid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "v_lgd",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "alternate_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "gis_object",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "source_properties",
+        "type": "jsonb",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "boundary_objectid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "source_csv_labels",
+        "type": "text[]",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "source_election_years",
+        "type": "integer[]",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "booth_count",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "result_booth_count",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "candidate_score",
+        "type": "double precision",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "candidate_margin",
+        "type": "double precision",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "review_status",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "boundary_objectid",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "source_csv_labels",
+        "type": "text[]",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "source_election_years",
+        "type": "integer[]",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "match_method",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "not_null": false,
+        "default_expr": "now()",
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "village_id",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "d",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "ac_no",
+        "type": "bigint",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "name",
+        "type": "text",
+        "not_null": true,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "village_code",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "village_lgd",
+        "type": "bigint",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "habitation_status",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "gis_object",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "location",
+        "type": "geometry",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "sentiment",
+        "type": "text",
+        "not_null": false,
+        "default_expr": null,
+        "identity": "",
+        "generated": ""
+      },
+      {
+        "table_name": "villages",
+        "name": "normalized_name",
+        "type": "text",
+        "not_null": false,
+        "default_expr": "upper(btrim(regexp_replace(name, '[[:space:]]+'::text, ' '::text, 'g'::text)))",
+        "identity": "",
+        "generated": "s"
+      },
+      {
+        "table_name": "villages",
+        "name": "identity_disambiguator",
+        "type": "text",
+        "not_null": true,
+        "default_expr": "''::text",
+        "identity": "",
+        "generated": ""
+      }
+    ],
+    "constraints": [
+      {
+        "table_name": "ac",
+        "name": "ac_district_code_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (district_code) REFERENCES districts(district_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "ac",
+        "name": "ac_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_change_type_check",
+        "type": "c",
+        "definition": "CHECK (change_type = ANY (ARRAY['SAME'::text, 'RENUMBERED'::text, 'RENAMED'::text, 'SHIFTED'::text, 'SPLIT'::text, 'MERGED'::text]))",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_check",
+        "type": "c",
+        "definition": "CHECK (old_booth_id <> new_booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_match_confidence_check",
+        "type": "c",
+        "definition": "CHECK (match_confidence >= 0::numeric AND match_confidence <= 1::numeric)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_new_booth_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (new_booth_id) REFERENCES election_booths(booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_old_booth_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (old_booth_id) REFERENCES election_booths(booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_old_booth_id_new_booth_id_key",
+        "type": "u",
+        "definition": "UNIQUE (old_booth_id, new_booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (history_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_booth_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (booth_id) REFERENCES election_booths(booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_check",
+        "type": "c",
+        "definition": "CHECK (votes_polled <= electors)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_check1",
+        "type": "c",
+        "definition": "CHECK (valid_votes <= votes_polled)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_electors_check",
+        "type": "c",
+        "definition": "CHECK (electors >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_share_nota_check",
+        "type": "c",
+        "definition": "CHECK (share_nota >= 0::numeric AND share_nota <= 1::numeric)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_valid_votes_check",
+        "type": "c",
+        "definition": "CHECK (valid_votes >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_votes_itemised_check",
+        "type": "c",
+        "definition": "CHECK (votes_itemised >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_votes_nota_check",
+        "type": "c",
+        "definition": "CHECK (votes_nota >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_votes_other_nota_check",
+        "type": "c",
+        "definition": "CHECK (votes_other_nota >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_votes_polled_check",
+        "type": "c",
+        "definition": "CHECK (votes_polled >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_booth_id_election_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (booth_id, election_id, ac_no) REFERENCES election_booths(booth_id, election_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_election_candidate_id_election_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (election_candidate_id, election_id, ac_no) REFERENCES election_candidates(election_candidate_id, election_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (booth_id, election_candidate_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_vote_share_check",
+        "type": "c",
+        "definition": "CHECK (vote_share >= 0::numeric AND vote_share <= 1::numeric)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_votes_check",
+        "type": "c",
+        "definition": "CHECK (votes >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_caller_pid_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (caller_pid) REFERENCES call_centre_user(pid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_locality_ac_required_check",
+        "type": "c",
+        "definition": "CHECK (village_id IS NULL AND ward_id IS NULL OR ac_no IS NOT NULL)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_one_locality_check",
+        "type": "c",
+        "definition": "CHECK (village_id IS NULL OR ward_id IS NULL)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (cid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_sid_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (sid) REFERENCES sampark_sutra(sid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_village_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id, ac_no) REFERENCES villages(village_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call",
+        "name": "call_ward_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ward_id, ac_no) REFERENCES urban_wards(ward_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "call_centre_user_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (pid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "call_centre_user_username_key",
+        "type": "u",
+        "definition": "UNIQUE (username)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "candidates",
+        "name": "candidates_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (candidate_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "districts",
+        "name": "districts_district_lgd_key",
+        "type": "u",
+        "definition": "UNIQUE (district_lgd)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "districts",
+        "name": "districts_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (district_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "districts",
+        "name": "districts_state_code_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (state_code) REFERENCES states(state_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_area_type_check",
+        "type": "c",
+        "definition": "CHECK (area_type = ANY (ARRAY['RURAL'::text, 'URBAN'::text, 'UNKNOWN'::text]))",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_booth_id_election_id_ac_no_key",
+        "type": "u",
+        "definition": "UNIQUE (booth_id, election_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_booth_no_check",
+        "type": "c",
+        "definition": "CHECK (booth_no > 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_check",
+        "type": "c",
+        "definition": "CHECK (area_type = 'RURAL'::text AND ward_id IS NULL OR area_type = 'URBAN'::text AND village_id IS NULL OR area_type = 'UNKNOWN'::text AND (village_id IS NULL OR ward_id IS NULL))",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_election_id_ac_no_booth_no_key",
+        "type": "u",
+        "definition": "UNIQUE (election_id, ac_no, booth_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_election_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (election_id) REFERENCES elections(election_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (booth_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_ps_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ps_id, ac_no) REFERENCES polling_stations(ps_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_village_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id, ac_no) REFERENCES villages(village_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_ward_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ward_id, ac_no) REFERENCES urban_wards(ward_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_candidate_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (candidate_id) REFERENCES candidates(candidate_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_candidate_id_election_id_ac_no_key",
+        "type": "u",
+        "definition": "UNIQUE (election_candidate_id, election_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_id_ac_no_candidate_id_key",
+        "type": "u",
+        "definition": "UNIQUE (election_id, ac_no, candidate_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_id_ac_no_source_candidate_labe_key",
+        "type": "u",
+        "definition": "UNIQUE (election_id, ac_no, source_candidate_label)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (election_id) REFERENCES elections(election_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_party_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (party_id) REFERENCES parties(party_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (election_candidate_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_votes_received_check",
+        "type": "c",
+        "definition": "CHECK (votes_received >= 0)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "elections",
+        "name": "elections_election_year_election_type_election_name_key",
+        "type": "u",
+        "definition": "UNIQUE (election_year, election_type, election_name)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "elections",
+        "name": "elections_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (election_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "import_batches",
+        "name": "import_batches_election_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (election_id) REFERENCES elections(election_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "import_batches",
+        "name": "import_batches_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (batch_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "parties",
+        "name": "parties_abbreviation_key",
+        "type": "u",
+        "definition": "UNIQUE (abbreviation)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "parties",
+        "name": "parties_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (party_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (ps_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_ps_id_ac_no_key",
+        "type": "u",
+        "definition": "UNIQUE (ps_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_station_code_key",
+        "type": "u",
+        "definition": "UNIQUE (station_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sampark_sutra_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sampark_sutra_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (sid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sampark_sutra_village_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id, ac_no) REFERENCES villages(village_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sampark_sutra_ward_id_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ward_id, ac_no) REFERENCES urban_wards(ward_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_batch_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (batch_id) REFERENCES import_batches(batch_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_batch_id_source_line_key",
+        "type": "u",
+        "definition": "UNIQUE (batch_id, source_line)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_matched_ps_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (matched_ps_id) REFERENCES polling_stations(ps_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (staging_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "states",
+        "name": "states_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (state_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (ward_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_ward_code_key",
+        "type": "u",
+        "definition": "UNIQUE (ward_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_ward_id_ac_no_key",
+        "type": "u",
+        "definition": "UNIQUE (ward_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "village_boundaries_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "village_boundaries_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (objectid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "village_boundaries_village_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id) REFERENCES villages(village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "village_boundary_csv_matches_boundary_objectid_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (boundary_objectid) REFERENCES village_boundaries(objectid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "village_boundary_csv_matches_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (boundary_objectid, village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "village_boundary_csv_matches_village_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id) REFERENCES villages(village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "village_boundary_village_links_boundary_objectid_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (boundary_objectid) REFERENCES village_boundaries(objectid)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "village_boundary_village_links_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (boundary_objectid, village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "village_boundary_village_links_village_id_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (village_id) REFERENCES villages(village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_ac_no_fkey",
+        "type": "f",
+        "definition": "FOREIGN KEY (ac_no) REFERENCES ac(ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_pkey",
+        "type": "p",
+        "definition": "PRIMARY KEY (village_id)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_village_code_key",
+        "type": "u",
+        "definition": "UNIQUE (village_code)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_village_id_ac_no_key",
+        "type": "u",
+        "definition": "UNIQUE (village_id, ac_no)",
+        "validated": true,
+        "deferrable": false,
+        "deferred": false
+      }
+    ],
+    "indexes": [
+      {
+        "table_name": "ac",
+        "name": "ac_pkey",
+        "definition": "CREATE UNIQUE INDEX ac_pkey ON public.ac USING btree (ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "ac",
+        "name": "idx_ac_district",
+        "definition": "CREATE INDEX idx_ac_district ON public.ac USING btree (district_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "ac",
+        "name": "idx_ac_geometry",
+        "definition": "CREATE INDEX idx_ac_geometry ON public.ac USING gist (gis_boundary)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_old_booth_id_new_booth_id_key",
+        "definition": "CREATE UNIQUE INDEX booth_history_old_booth_id_new_booth_id_key ON public.booth_history USING btree (old_booth_id, new_booth_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "booth_history",
+        "name": "booth_history_pkey",
+        "definition": "CREATE UNIQUE INDEX booth_history_pkey ON public.booth_history USING btree (history_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "booth_results",
+        "name": "booth_results_pkey",
+        "definition": "CREATE UNIQUE INDEX booth_results_pkey ON public.booth_results USING btree (booth_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "booth_votes_pkey",
+        "definition": "CREATE UNIQUE INDEX booth_votes_pkey ON public.booth_votes USING btree (booth_id, election_candidate_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "booth_votes",
+        "name": "idx_votes_candidate",
+        "definition": "CREATE INDEX idx_votes_candidate ON public.booth_votes USING btree (election_candidate_id, election_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "call",
+        "name": "call_pkey",
+        "definition": "CREATE UNIQUE INDEX call_pkey ON public.call USING btree (cid)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "call",
+        "name": "idx_call_ac",
+        "definition": "CREATE INDEX idx_call_ac ON public.call USING btree (ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "call_centre_user_pkey",
+        "definition": "CREATE UNIQUE INDEX call_centre_user_pkey ON public.call_centre_user USING btree (pid)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "call_centre_user",
+        "name": "call_centre_user_username_key",
+        "definition": "CREATE UNIQUE INDEX call_centre_user_username_key ON public.call_centre_user USING btree (username)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "candidates",
+        "name": "candidates_pkey",
+        "definition": "CREATE UNIQUE INDEX candidates_pkey ON public.candidates USING btree (candidate_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "districts",
+        "name": "districts_district_lgd_key",
+        "definition": "CREATE UNIQUE INDEX districts_district_lgd_key ON public.districts USING btree (district_lgd)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "districts",
+        "name": "districts_pkey",
+        "definition": "CREATE UNIQUE INDEX districts_pkey ON public.districts USING btree (district_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "districts",
+        "name": "idx_district_geometry",
+        "definition": "CREATE INDEX idx_district_geometry ON public.districts USING gist (gis_boundary)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_booth_id_election_id_ac_no_key",
+        "definition": "CREATE UNIQUE INDEX election_booths_booth_id_election_id_ac_no_key ON public.election_booths USING btree (booth_id, election_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_election_id_ac_no_booth_no_key",
+        "definition": "CREATE UNIQUE INDEX election_booths_election_id_ac_no_booth_no_key ON public.election_booths USING btree (election_id, ac_no, booth_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "election_booths_pkey",
+        "definition": "CREATE UNIQUE INDEX election_booths_pkey ON public.election_booths USING btree (booth_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "idx_booth_station",
+        "definition": "CREATE INDEX idx_booth_station ON public.election_booths USING btree (ps_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "idx_booth_village",
+        "definition": "CREATE INDEX idx_booth_village ON public.election_booths USING btree (village_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_booths",
+        "name": "idx_booth_ward",
+        "definition": "CREATE INDEX idx_booth_ward ON public.election_booths USING btree (ward_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_candidate_id_election_id_ac_no_key",
+        "definition": "CREATE UNIQUE INDEX election_candidates_election_candidate_id_election_id_ac_no_key ON public.election_candidates USING btree (election_candidate_id, election_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_id_ac_no_candidate_id_key",
+        "definition": "CREATE UNIQUE INDEX election_candidates_election_id_ac_no_candidate_id_key ON public.election_candidates USING btree (election_id, ac_no, candidate_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_election_id_ac_no_source_candidate_labe_key",
+        "definition": "CREATE UNIQUE INDEX election_candidates_election_id_ac_no_source_candidate_labe_key ON public.election_candidates USING btree (election_id, ac_no, source_candidate_label)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "election_candidates",
+        "name": "election_candidates_pkey",
+        "definition": "CREATE UNIQUE INDEX election_candidates_pkey ON public.election_candidates USING btree (election_candidate_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "elections",
+        "name": "elections_election_year_election_type_election_name_key",
+        "definition": "CREATE UNIQUE INDEX elections_election_year_election_type_election_name_key ON public.elections USING btree (election_year, election_type, election_name)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "elections",
+        "name": "elections_pkey",
+        "definition": "CREATE UNIQUE INDEX elections_pkey ON public.elections USING btree (election_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "import_batches",
+        "name": "import_batches_pkey",
+        "definition": "CREATE UNIQUE INDEX import_batches_pkey ON public.import_batches USING btree (batch_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "parties",
+        "name": "parties_abbreviation_key",
+        "definition": "CREATE UNIQUE INDEX parties_abbreviation_key ON public.parties USING btree (abbreviation)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "parties",
+        "name": "parties_pkey",
+        "definition": "CREATE UNIQUE INDEX parties_pkey ON public.parties USING btree (party_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "idx_station_location",
+        "definition": "CREATE INDEX idx_station_location ON public.polling_stations USING gist (location)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "idx_station_name",
+        "definition": "CREATE INDEX idx_station_name ON public.polling_stations USING btree (ac_no, normalized_name)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_pkey",
+        "definition": "CREATE UNIQUE INDEX polling_stations_pkey ON public.polling_stations USING btree (ps_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_ps_id_ac_no_key",
+        "definition": "CREATE UNIQUE INDEX polling_stations_ps_id_ac_no_key ON public.polling_stations USING btree (ps_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "polling_stations_station_code_key",
+        "definition": "CREATE UNIQUE INDEX polling_stations_station_code_key ON public.polling_stations USING btree (station_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "uq_station_identity",
+        "definition": "CREATE UNIQUE INDEX uq_station_identity ON public.polling_stations USING btree (ac_no, regexp_replace(upper(name), '[^[:alnum:]]'::text, ''::text, 'g'::text), lower(btrim(identity_disambiguator)))",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "sampark_sutra",
+        "name": "sampark_sutra_pkey",
+        "definition": "CREATE UNIQUE INDEX sampark_sutra_pkey ON public.sampark_sutra USING btree (sid)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_batch_id_source_line_key",
+        "definition": "CREATE UNIQUE INDEX staging_election_csv_batch_id_source_line_key ON public.staging_election_csv USING btree (batch_id, source_line)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "staging_election_csv",
+        "name": "staging_election_csv_pkey",
+        "definition": "CREATE UNIQUE INDEX staging_election_csv_pkey ON public.staging_election_csv USING btree (staging_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "states",
+        "name": "states_pkey",
+        "definition": "CREATE UNIQUE INDEX states_pkey ON public.states USING btree (state_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "idx_ward_ac",
+        "definition": "CREATE INDEX idx_ward_ac ON public.urban_wards USING btree (ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "idx_ward_geometry",
+        "definition": "CREATE INDEX idx_ward_geometry ON public.urban_wards USING gist (gis_boundary)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_pkey",
+        "definition": "CREATE UNIQUE INDEX urban_wards_pkey ON public.urban_wards USING btree (ward_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_ward_code_key",
+        "definition": "CREATE UNIQUE INDEX urban_wards_ward_code_key ON public.urban_wards USING btree (ward_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "urban_wards_ward_id_ac_no_key",
+        "definition": "CREATE UNIQUE INDEX urban_wards_ward_id_ac_no_key ON public.urban_wards USING btree (ward_id, ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "idx_boundary_geometry",
+        "definition": "CREATE INDEX idx_boundary_geometry ON public.village_boundaries USING gist (gis_object)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "village_boundaries_pkey",
+        "definition": "CREATE UNIQUE INDEX village_boundaries_pkey ON public.village_boundaries USING btree (objectid)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "village_boundary_csv_matches",
+        "name": "village_boundary_csv_matches_pkey",
+        "definition": "CREATE UNIQUE INDEX village_boundary_csv_matches_pkey ON public.village_boundary_csv_matches USING btree (boundary_objectid, village_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "village_boundary_village_links",
+        "name": "village_boundary_village_links_pkey",
+        "definition": "CREATE UNIQUE INDEX village_boundary_village_links_pkey ON public.village_boundary_village_links USING btree (boundary_objectid, village_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "idx_village_ac",
+        "definition": "CREATE INDEX idx_village_ac ON public.villages USING btree (ac_no)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "idx_village_geometry",
+        "definition": "CREATE INDEX idx_village_geometry ON public.villages USING gist (gis_object)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "uq_village_identity",
+        "definition": "CREATE UNIQUE INDEX uq_village_identity ON public.villages USING btree (ac_no, regexp_replace(upper(name), '[^[:alnum:]]'::text, ''::text, 'g'::text), lower(btrim(identity_disambiguator)))",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "uq_village_lgd_per_ac",
+        "definition": "CREATE UNIQUE INDEX uq_village_lgd_per_ac ON public.villages USING btree (ac_no, village_lgd) WHERE (village_lgd IS NOT NULL)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_pkey",
+        "definition": "CREATE UNIQUE INDEX villages_pkey ON public.villages USING btree (village_id)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_village_code_key",
+        "definition": "CREATE UNIQUE INDEX villages_village_code_key ON public.villages USING btree (village_code)",
+        "valid": true,
+        "ready": true
+      },
+      {
+        "table_name": "villages",
+        "name": "villages_village_id_ac_no_key",
+        "definition": "CREATE UNIQUE INDEX villages_village_id_ac_no_key ON public.villages USING btree (village_id, ac_no)",
+        "valid": true,
+        "ready": true
+      }
+    ],
+    "sequences": [
+      {
+        "name": "booth_history_history_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "booth_history",
+        "owned_column": "history_id",
+        "dependency": "i"
+      },
+      {
+        "name": "call_centre_user_pid_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "call_centre_user",
+        "owned_column": "pid",
+        "dependency": "i"
+      },
+      {
+        "name": "call_cid_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "call",
+        "owned_column": "cid",
+        "dependency": "i"
+      },
+      {
+        "name": "candidates_candidate_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "candidates",
+        "owned_column": "candidate_id",
+        "dependency": "i"
+      },
+      {
+        "name": "election_booths_booth_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "election_booths",
+        "owned_column": "booth_id",
+        "dependency": "i"
+      },
+      {
+        "name": "election_candidates_election_candidate_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "election_candidates",
+        "owned_column": "election_candidate_id",
+        "dependency": "i"
+      },
+      {
+        "name": "elections_election_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "elections",
+        "owned_column": "election_id",
+        "dependency": "i"
+      },
+      {
+        "name": "import_batches_batch_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "import_batches",
+        "owned_column": "batch_id",
+        "dependency": "i"
+      },
+      {
+        "name": "parties_party_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "parties",
+        "owned_column": "party_id",
+        "dependency": "i"
+      },
+      {
+        "name": "polling_stations_ps_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "polling_stations",
+        "owned_column": "ps_id",
+        "dependency": "i"
+      },
+      {
+        "name": "sampark_sutra_sid_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "sampark_sutra",
+        "owned_column": "sid",
+        "dependency": "i"
+      },
+      {
+        "name": "staging_election_csv_staging_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "staging_election_csv",
+        "owned_column": "staging_id",
+        "dependency": "i"
+      },
+      {
+        "name": "urban_wards_ward_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "urban_wards",
+        "owned_column": "ward_id",
+        "dependency": "i"
+      },
+      {
+        "name": "village_boundaries_objectid_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "village_boundaries",
+        "owned_column": "objectid",
+        "dependency": "i"
+      },
+      {
+        "name": "villages_village_id_seq",
+        "type": "bigint",
+        "start": 1,
+        "increment": 1,
+        "min": 1,
+        "max": 9223372036854775807,
+        "cache": 1,
+        "cycle": false,
+        "owned_table": "villages",
+        "owned_column": "village_id",
+        "dependency": "i"
+      }
+    ],
+    "views": [
+      {
+        "name": "election_booth_details",
+        "definition": " SELECT e.election_id,\n    e.election_year,\n    e.election_type,\n    eb.booth_id,\n    eb.ac_no,\n    a.name AS ac_name,\n    eb.booth_no,\n    ps.ps_id,\n    COALESCE(eb.station_name_override, ps.name) AS booth_name,\n    eb.area_type,\n    v.village_id,\n    v.village_code,\n    v.name AS village_name,\n    w.ward_id,\n    w.ward_no,\n    w.ward_name,\n    ps.location,\n    br.electors,\n    br.votes_polled,\n    br.valid_votes,\n    br.votes_itemised,\n    br.votes_other_nota,\n    br.votes_nota,\n    br.share_nota,\n    br.votes_nota::numeric / NULLIF(br.votes_polled, 0)::numeric AS calculated_share_nota\n   FROM election_booths eb\n     JOIN elections e USING (election_id)\n     JOIN ac a ON a.ac_no = eb.ac_no\n     JOIN polling_stations ps ON ps.ps_id = eb.ps_id\n     LEFT JOIN villages v ON v.village_id = eb.village_id\n     LEFT JOIN urban_wards w ON w.ward_id = eb.ward_id\n     LEFT JOIN booth_results br ON br.booth_id = eb.booth_id;"
+      },
+      {
+        "name": "election_booth_party_votes",
+        "definition": " SELECT e.election_year,\n    e.election_type,\n    eb.ac_no,\n    eb.booth_id,\n    eb.booth_no,\n    p.name AS party_name,\n    p.abbreviation AS party,\n    c.name AS candidate_name,\n    ec.source_candidate_label,\n    bv.votes,\n    bv.vote_share,\n    bv.votes::numeric / NULLIF(br.valid_votes, 0)::numeric AS calculated_vote_share\n   FROM booth_votes bv\n     JOIN election_booths eb USING (booth_id)\n     JOIN elections e ON e.election_id = eb.election_id\n     JOIN election_candidates ec USING (election_candidate_id)\n     JOIN candidates c ON c.candidate_id = ec.candidate_id\n     LEFT JOIN parties p ON p.party_id = ec.party_id\n     LEFT JOIN booth_results br ON br.booth_id = eb.booth_id;"
+      },
+      {
+        "name": "election_candidate_totals",
+        "definition": " SELECT ec.election_candidate_id,\n    ec.election_id,\n    ec.ac_no,\n    ec.candidate_id,\n    ec.party_id,\n    ec.votes_received AS source_votes_received,\n    sum(bv.votes) AS calculated_booth_votes,\n    count(bv.booth_id) AS reporting_booths\n   FROM election_candidates ec\n     LEFT JOIN booth_votes bv ON bv.election_candidate_id = ec.election_candidate_id\n  GROUP BY ec.election_candidate_id, ec.election_id, ec.ac_no, ec.candidate_id, ec.party_id, ec.votes_received;"
+      }
+    ],
+    "policies": [],
+    "triggers": [],
+    "functions": [],
+    "types": [],
+    "geometry": [
+      {
+        "table_name": "ac",
+        "name": "gis_boundary",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "ac",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "call",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "districts",
+        "name": "gis_boundary",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "election_booth_details",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "polling_stations",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "gis_boundary",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "urban_wards",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "village_boundaries",
+        "name": "gis_object",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "villages",
+        "name": "gis_object",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      },
+      {
+        "table_name": "villages",
+        "name": "location",
+        "coord_dimension": 2,
+        "srid": 0,
+        "type": "GEOMETRY"
+      }
+    ],
+    "postgis": [
+      {
+        "schema": "extensions",
+        "version": "3.7.0"
+      }
+    ]
+  }
+}

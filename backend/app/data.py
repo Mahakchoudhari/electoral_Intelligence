@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from electoral_db.query import fetch_all, fetch_one
+from electoral_db.compatibility import BetterNFDataError
+
 csv.field_size_limit(10_000_000)
 
 
@@ -53,12 +56,12 @@ def _load_geojson(path: Path) -> dict[str, Any]:
     return data
 
 
-async def states(pool: Any = None, election_year: int | None = None) -> dict[str, Any]:
+async def states(session: Any = None, election_year: int | None = None) -> dict[str, Any]:
     states_data = _load_geojson(STATES_FILE)
-    if pool is None:
+    if session is None:
         return states_data
     try:
-        rows = await pool.fetch("""
+        rows = await fetch_all(session, """
             WITH latest_elec AS (
                 SELECT e.election_id, e.election_year
                 FROM elections e
@@ -128,12 +131,14 @@ async def states(pool: Any = None, election_year: int | None = None) -> dict[str
                 props["electors"] = 0
             features.append({**feature, "properties": props})
         return {**states_data, "features": features}
+    except BetterNFDataError:
+        raise
     except Exception as exc:
         print("Error enriching states with votes:", exc)
         return states_data
 
 
-async def districts(pool: Any, state_name: str | None = None, election_year: int | None = None) -> dict[str, Any]:
+async def districts(session: Any, state_name: str | None = None, election_year: int | None = None) -> dict[str, Any]:
     selected_districts = _load_geojson(SPECIAL_DISTRICTS_FILE)
     features = selected_districts.get("features", [])
     if state_name:
@@ -143,9 +148,9 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
             if str(feature.get("properties", {}).get("stname", "")).strip().casefold() == selected_state
         ]
 
-    if pool is not None:
+    if session is not None:
         try:
-            rows = await pool.fetch("""
+            rows = await fetch_all(session, """
                 WITH latest_elec AS (
                     SELECT e.election_id, e.election_year
                     FROM elections e
@@ -216,6 +221,8 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
                     props["electors"] = 0
                 enriched_features.append({**feature, "properties": props})
             features = enriched_features
+        except BetterNFDataError:
+            raise
         except Exception as exc:
             print("Error enriching districts with votes:", exc)
 
@@ -226,15 +233,15 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
 
 
 async def assemblies(
-    pool: Any,
+    session: Any,
     district_name: str | None = None,
     district_code: str | None = None,
     election_year: int | None = None,
 ) -> dict[str, Any]:
     """Return assembly boundaries from PostGIS, optionally filtered by district, with latest election party votes."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for assembly data")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """WITH latest_elec AS (
                SELECT e.election_id, e.election_year
                FROM elections e
@@ -320,10 +327,10 @@ async def assemblies(
     }
 
 
-async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any]:
-    if pool is None:
+async def villages(session: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any]:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for village data")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """WITH latest_elec AS (
                SELECT e.election_id
                FROM elections e
@@ -400,7 +407,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
     )
 
     # Fetch issues reported in this AC
-    issue_rows = await pool.fetch(
+    issue_rows = await fetch_all(session,
         """SELECT c.cid, c.summary, c.feedback, c.category, c.created_at,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
                   COALESCE(v.name, 'Village ' || COALESCE(c.village_id, ss.village_id)) AS village_name,
@@ -579,7 +586,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
 
 
 async def call_reports(
-    pool: Any,
+    session: Any,
     state: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -589,10 +596,10 @@ async def call_reports(
     only_issues: bool = False,
 ) -> list[dict[str, Any]]:
     """Return substantive call reports for any selected geography, newest first."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for call reports")
     bounded_limit = min(max(int(limit), 1), 250)
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """SELECT c.cid, c.provider, c.provider_call_id, c.created_at,
                   c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
@@ -638,10 +645,10 @@ async def call_reports(
     ]
 
 
-async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any] | None:
-    if pool is None:
+async def assembly_dashboard(session: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any] | None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for dashboard metrics")
-    row = await pool.fetchrow(
+    row = await fetch_one(session,
         """WITH selected_ac AS (
                SELECT ac_no, name, geojson_name, district_code FROM ac WHERE ac_no::text = $1 LIMIT 1
            ), latest_election AS (
@@ -687,7 +694,7 @@ async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = 
 
 
 async def poll_results(
-    pool: Any,
+    session: Any,
     state_name: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -697,9 +704,9 @@ async def poll_results(
     village_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """Aggregate the latest available election results for a hierarchy scope."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for poll results")
-    row = await pool.fetchrow(
+    row = await fetch_one(session,
         """WITH scoped_booths AS (
                SELECT eb.election_id, eb.booth_id
                FROM election_booths eb
@@ -750,7 +757,7 @@ async def poll_results(
     )
 
     effective_village_ids = village_ids or ([village_id] if village_id is not None else None)
-    scoped_issues_rows = await pool.fetch(
+    scoped_issues_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
@@ -830,9 +837,9 @@ async def poll_results(
 
     booths_list: list[dict[str, Any]] = []
     if level == "village" and effective_village_ids and row["election_id"]:
-        booth_rows = await pool.fetch(
+        booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
@@ -855,16 +862,16 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.village_id = ANY($2::bigint[])
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],
             effective_village_ids,
         )
     elif level == "ac" and ac_no and row["election_id"]:
-        booth_rows = await pool.fetch(
+        booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
@@ -887,7 +894,7 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.ac_no::text = $2
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],
@@ -967,7 +974,7 @@ async def poll_results(
 
 
 async def election_years(
-    pool: Any,
+    session: Any,
     state_name: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -976,9 +983,9 @@ async def election_years(
     village_ids: list[int] | None = None,
 ) -> list[int]:
     """Return election years with booths in the requested hierarchy scope."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for election years")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """SELECT DISTINCT e.election_year
            FROM elections e
            JOIN election_booths eb USING (election_id)
@@ -1002,11 +1009,11 @@ SELECTED_16_DISTRICT_CODES = (
     132, 133, 134, 135, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 704, 705
 )
 
-async def constituencies(pool: Any, district_code: str | None = None) -> list[dict[str, Any]]:
+async def constituencies(session: Any, district_code: str | None = None) -> list[dict[str, Any]]:
     """Return list of constituencies for the 16 selected UP districts, optionally filtered by district."""
-    if pool is None:
+    if session is None:
         return []
-    
+
     codes_tuple = tuple(int(c) for c in SELECTED_16_DISTRICT_CODES)
     if district_code:
         try:
@@ -1017,7 +1024,7 @@ async def constituencies(pool: Any, district_code: str | None = None) -> list[di
             pass
 
     codes_sql = ",".join(str(c) for c in codes_tuple)
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         f"""SELECT a.ac_no,
                   COALESCE(a.geojson_name, a.name) AS name,
                   a.district_code,
@@ -1044,18 +1051,18 @@ async def constituencies(pool: Any, district_code: str | None = None) -> list[di
 
 
 async def calling_stats(
-    pool: Any,
+    session: Any,
     ac_no: str | None = None,
     village_id: int | None = None,
     district_code: str | None = None,
 ) -> dict[str, Any]:
     """Return comprehensive calling telephony metrics, category breakdown, daily trends, and recent calls."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for calling stats")
 
     # Overall KPIs
-    overall = await pool.fetchrow(
-        """SELECT 
+    overall = await fetch_one(session,
+        """SELECT
                COUNT(*)::int AS total_calls,
                COUNT(CASE WHEN flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported,
                COUNT(CASE WHEN flag NOT IN ('true', '1', 'yes', 'problem', 'substantive') OR flag IS NULL THEN 1 END)::int AS clear_calls,
@@ -1068,8 +1075,8 @@ async def calling_stats(
     # Filtered KPIs if ac_no, village_id, or district_code specified
     filtered = None
     if ac_no is not None or village_id is not None or district_code is not None:
-        filtered_row = await pool.fetchrow(
-            """SELECT 
+        filtered_row = await fetch_one(session,
+            """SELECT
                    COUNT(*)::int AS total_calls,
                    COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported,
                    COUNT(CASE WHEN c.flag NOT IN ('true', '1', 'yes', 'problem', 'substantive') OR c.flag IS NULL THEN 1 END)::int AS clear_calls,
@@ -1097,7 +1104,7 @@ async def calling_stats(
             }
 
     # Category distribution
-    categories = await pool.fetch(
+    categories = await fetch_all(session,
         """SELECT COALESCE(NULLIF(trim(category), ''), 'General / Uncategorized') AS category,
                   COUNT(*)::int AS count
            FROM public.\"call\"
@@ -1115,7 +1122,7 @@ async def calling_stats(
     ]
 
     # Daily trends (last 30 days of activity)
-    daily = await pool.fetch(
+    daily = await fetch_all(session,
         """SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS call_date,
                   COUNT(*)::int AS total,
                   COUNT(CASE WHEN flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues,
@@ -1135,7 +1142,7 @@ async def calling_stats(
     ]
 
     # AC-wise breakdown
-    ac_rows = await pool.fetch(
+    ac_rows = await fetch_all(session,
         """SELECT c.ac_no,
                   COALESCE(a.name, 'AC ' || c.ac_no) AS ac_name,
                   COUNT(*)::int AS total,
@@ -1158,7 +1165,7 @@ async def calling_stats(
     ]
 
     # Dedicated Issues Feed (with caller remarks / feedback)
-    issue_rows = await pool.fetch(
+    issue_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
@@ -1208,7 +1215,7 @@ async def calling_stats(
     ]
 
     # Recent calls feed (increased limit to 100)
-    recent_rows = await pool.fetch(
+    recent_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,

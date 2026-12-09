@@ -5,57 +5,40 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, AsyncIterator
 
-import asyncpg
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from electoral_db import DatabaseSettings, create_runtime
+from electoral_db.models import Ac, Call, CallCentreUser, SamparkSutra, Villages
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import exists, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .graphql import graphql_router
 from .agent_router import agent_router
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        pool_min_size = max(1, int(os.getenv("DB_POOL_MIN_SIZE", "1")))
-        pool_max_size = max(pool_min_size, int(os.getenv("DB_POOL_MAX_SIZE", "3")))
-        application.state.pool = await asyncpg.create_pool(
-            database_url,
-            min_size=pool_min_size,
-            max_size=pool_max_size,
-            statement_cache_size=0,
-        )
+    database_settings = DatabaseSettings.from_environment()
+    if database_settings is not None:
+        runtime = create_runtime(database_settings)
         try:
-            async with application.state.pool.acquire() as conn:
-                await conn.execute("""
-                    ALTER TABLE public.booth_results
-                        ADD COLUMN IF NOT EXISTS votes_bsp BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_bsp NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_inc BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_inc NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_aap BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_aap NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_aimim BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_aimim NUMERIC,
-                        ADD COLUMN IF NOT EXISTS share_samajwadi NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_asp BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_asp NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_ind BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_ind NUMERIC,
-                        ADD COLUMN IF NOT EXISTS votes_nota BIGINT DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS share_nota NUMERIC;
-                """)
-        except Exception:
-            pass
+            async with runtime.engine.connect():
+                pass
+        except BaseException:
+            await runtime.dispose()
+            raise
+        application.state.database_runtime = runtime
     else:
-        application.state.pool = None
+        application.state.database_runtime = None
     try:
         yield
     finally:
-        if application.state.pool is not None:
-            await application.state.pool.close()
+        if application.state.database_runtime is not None:
+            await application.state.database_runtime.dispose()
 
 
 app = FastAPI(
@@ -85,6 +68,15 @@ app.include_router(graphql_router, prefix="/graphql")
 app.include_router(agent_router, prefix="/api/agent", tags=["AI Agent"])
 
 
+async def get_database_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """Provide one request-scoped shared session; callers own write transactions."""
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
+    async with runtime.session() as session:
+        yield session
+
+
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=200)
@@ -103,21 +95,24 @@ def hash_password(password: str, salt: bytes) -> str:
 
 @app.post("/api/auth/login", tags=["Auth"])
 @app.post("/api/caller/login", tags=["Auth"])
-async def auth_login(payload: LoginIn, request: Request) -> dict[str, Any]:
-    pool = getattr(request.app.state, "pool", None)
-    if pool is None:
-        raise HTTPException(status_code=503, detail="Database is unavailable")
-
-    row = await pool.fetchrow(
-        """SELECT pid, username, hashed_password, salt, role FROM call_centre_user
-           WHERE lower(username) = lower($1)""", payload.username.strip(),
-    )
+async def auth_login(
+    payload: LoginIn,
+    request: Request,
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    row = (
+        await session.execute(
+            select(CallCentreUser).where(
+                func.lower(CallCentreUser.username) == payload.username.strip().lower()
+            )
+        )
+    ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=401, detail="Incorrect username or password")
 
     try:
-        salt = bytes.fromhex(row["salt"])
-        expected_hash = row["hashed_password"]
+        salt = bytes.fromhex(row.salt)
+        expected_hash = row.hashed_password
         provided_hash = hash_password(payload.password, salt)
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
@@ -127,17 +122,17 @@ async def auth_login(payload: LoginIn, request: Request) -> dict[str, Any]:
 
     token = secrets.token_urlsafe(32)
     session_data = {
-        "pid": row["pid"],
-        "username": row["username"],
-        "role": row["role"],
+        "pid": row.pid,
+        "username": row.username,
+        "role": row.role,
         "expires_at": time.time() + _SESSION_TTL,
     }
     _sessions[token] = session_data
     return {
         "access_token": token,
         "token_type": "bearer",
-        "role": row["role"],
-        "username": row["username"],
+        "role": row.role,
+        "username": row.username,
         "expires_in": _SESSION_TTL,
     }
 
@@ -187,6 +182,7 @@ async def receive_call_report(
     request: Request,
     authorization: str | None = Header(default=None),
     dry_run: bool = Query(default=False),
+    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
     """Validate or accept a normalized event; dry runs never write to the database."""
     secret = os.getenv("CALL_WEBHOOK_SECRET", "")
@@ -196,80 +192,102 @@ async def receive_call_report(
     if not authorization or not hmac.compare_digest(authorization, expected):
         raise HTTPException(status_code=401, detail="Invalid webhook credentials")
 
-    pool = getattr(request.app.state, "pool", None)
-    if pool is None:
-        raise HTTPException(status_code=503, detail="Database is unavailable")
-
     try:
-        occurred_at = report.occurred_at
-        if occurred_at.tzinfo is None:
-            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
-        ac_no = report.ac_no
-        village_id = report.village_id
-        if report.sid is not None:
-            sampark = await pool.fetchrow(
-                "SELECT ac_no, village_id FROM sampark_sutra WHERE sid = $1", report.sid,
+        async with session.begin():
+            occurred_at = report.occurred_at
+            if occurred_at.tzinfo is None:
+                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+            ac_no = report.ac_no
+            village_id = report.village_id
+            if report.sid is not None:
+                sampark = (
+                    await session.execute(
+                        select(SamparkSutra.ac_no, SamparkSutra.village_id).where(
+                            SamparkSutra.sid == report.sid
+                        )
+                    )
+                ).one_or_none()
+                if sampark is None:
+                    raise HTTPException(status_code=422, detail="Unknown sampark_sutra sid")
+                if ac_no is not None and sampark.ac_no is not None and sampark.ac_no != ac_no:
+                    raise HTTPException(status_code=422, detail="sid does not belong to the supplied assembly")
+                if village_id is not None and sampark.village_id not in (None, village_id):
+                    raise HTTPException(status_code=422, detail="sid does not belong to the supplied village")
+                ac_no = sampark.ac_no or ac_no
+                village_id = village_id or sampark.village_id
+            if village_id is not None:
+                village_ac_no = await session.scalar(
+                    select(Villages.ac_no).where(Villages.village_id == village_id)
+                )
+                if village_ac_no is None:
+                    raise HTTPException(status_code=422, detail="Unknown village_id")
+                if ac_no is not None and village_ac_no != ac_no:
+                    raise HTTPException(status_code=422, detail="Village does not belong to the supplied assembly")
+                ac_no = village_ac_no
+            if ac_no is None:
+                raise HTTPException(status_code=422, detail="The supplied caller or area has no assembly assignment")
+            assembly_exists = await session.scalar(
+                select(exists().where(Ac.ac_no == ac_no))
             )
-            if sampark is None:
-                raise HTTPException(status_code=422, detail="Unknown sampark_sutra sid")
-            if ac_no is not None and sampark["ac_no"] is not None and sampark["ac_no"] != ac_no:
-                raise HTTPException(status_code=422, detail="sid does not belong to the supplied assembly")
-            if village_id is not None and sampark["village_id"] not in (None, village_id):
-                raise HTTPException(status_code=422, detail="sid does not belong to the supplied village")
-            ac_no = sampark["ac_no"] or ac_no
-            village_id = village_id or sampark["village_id"]
-        if village_id is not None:
-            village_ac_no = await pool.fetchval(
-                "SELECT ac_no FROM villages WHERE village_id = $1", village_id,
+            if not assembly_exists:
+                raise HTTPException(status_code=422, detail="Unknown ac_no")
+            if dry_run:
+                return {
+                    "status": "validated",
+                    "dry_run": True,
+                    "would_write": {
+                        "provider": report.provider.strip(),
+                        "call_id": report.call_id.strip(),
+                        "has_problem": report.has_problem,
+                        "ac_no": ac_no,
+                        "village_id": village_id,
+                    },
+                }
+            # Better NF currently has no provider/call-ID uniqueness contract.
+            # A read-then-insert replacement would race and lose idempotency.
+            if not any(
+                index.unique and [column.name for column in index.columns]
+                == ["provider", "provider_call_id"]
+                for index in Call.__table__.indexes
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail="Better NF lacks the unique provider/provider_call_id index required "
+                           "for idempotent webhook persistence. No event was saved; "
+                           "the team must provide an approved idempotency mapping.",
+                )
+            insert_stmt = pg_insert(Call).values(
+                provider=report.provider.strip(),
+                provider_call_id=report.call_id.strip(),
+                created_at=occurred_at,
+                summary=report.summary.strip() if report.summary else None,
+                category=report.category or "",
+                sid=report.sid,
+                ac_no=ac_no,
+                village_id=village_id,
+                flag="true" if report.has_problem else "false",
+                feedback=report.feedback or "",
             )
-            if village_ac_no is None:
-                raise HTTPException(status_code=422, detail="Unknown village_id")
-            if ac_no is not None and village_ac_no != ac_no:
-                raise HTTPException(status_code=422, detail="Village does not belong to the supplied assembly")
-            ac_no = village_ac_no
-        if ac_no is None:
-            raise HTTPException(status_code=422, detail="The supplied caller or area has no assembly assignment")
-        assembly_exists = await pool.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM ac WHERE ac_no = $1)", ac_no,
-        )
-        if not assembly_exists:
-            raise HTTPException(status_code=422, detail="Unknown ac_no")
-        if dry_run:
-            return {
-                "status": "validated",
-                "dry_run": True,
-                "would_write": {
-                    "provider": report.provider.strip(),
-                    "call_id": report.call_id.strip(),
-                    "has_problem": report.has_problem,
-                    "ac_no": ac_no,
-                    "village_id": village_id,
+            upsert_stmt = insert_stmt.on_conflict_do_update(
+                index_elements=[Call.provider, Call.provider_call_id],
+                index_where=Call.provider_call_id.is_not(None),
+                set_={
+                    "created_at": insert_stmt.excluded.created_at,
+                    "summary": insert_stmt.excluded.summary,
+                    "category": insert_stmt.excluded.category,
+                    "sid": insert_stmt.excluded.sid,
+                    "ac_no": insert_stmt.excluded.ac_no,
+                    "village_id": insert_stmt.excluded.village_id,
+                    "flag": insert_stmt.excluded.flag,
+                    "feedback": insert_stmt.excluded.feedback,
                 },
-            }
-        row = await pool.fetchrow(
-            """INSERT INTO public."call" (
-                   provider, provider_call_id, created_at, summary, category,
-                   sid, ac_no, village_id, flag, feedback
-               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-               ON CONFLICT (provider, provider_call_id)
-                   WHERE provider_call_id IS NOT NULL DO UPDATE SET
-                   created_at = EXCLUDED.created_at,
-                   summary = EXCLUDED.summary,
-                   category = EXCLUDED.category,
-                   sid = EXCLUDED.sid,
-                   ac_no = EXCLUDED.ac_no,
-                   village_id = EXCLUDED.village_id,
-                   flag = EXCLUDED.flag,
-                   feedback = EXCLUDED.feedback
-               RETURNING cid""",
-            report.provider.strip(), report.call_id.strip(), occurred_at,
-            report.summary.strip() if report.summary else None,
-            report.category, report.sid, ac_no, village_id,
-            "true" if report.has_problem else "false", report.feedback,
-        )
-    except asyncpg.ForeignKeyViolationError as exc:
-        raise HTTPException(status_code=422, detail="Unknown assembly or village area") from exc
-    return {"status": "accepted", "report_id": row["cid"]}
+            ).returning(Call.cid)
+            report_id = (await session.execute(upsert_stmt)).scalar_one()
+    except IntegrityError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "23503":
+            raise HTTPException(status_code=422, detail="Unknown assembly or village area") from exc
+        raise
+    return {"status": "accepted", "report_id": report_id}
 
 
 @app.get("/", tags=["Root"])
