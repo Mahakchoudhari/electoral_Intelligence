@@ -17,6 +17,9 @@ class DatabaseConnectionContractTests(unittest.TestCase):
         self.assertEqual((settings.pool_min_size, settings.pool_max_size), (1, 3))
         self.assertEqual(settings.statement_cache_size, 0)
         self.assertEqual(settings.timeout_seconds, 10.0)
+        self.assertEqual(settings.connect_timeout_seconds, 10.0)
+        self.assertEqual(settings.pool_timeout_seconds, 10.0)
+        self.assertEqual(settings.pool_recycle_seconds, 280)
 
         bounded = DatabaseSettings.from_environment(
             {
@@ -24,12 +27,16 @@ class DatabaseConnectionContractTests(unittest.TestCase):
                 "DB_POOL_MIN_SIZE": "4",
                 "DB_POOL_MAX_SIZE": "2",
                 "DB_CONNECT_TIMEOUT": "4.5",
+                "DB_POOL_TIMEOUT": "2.5",
+                "DB_POOL_RECYCLE": "120",
                 "DB_STATEMENT_CACHE_SIZE": "7",
             }
         )
         assert bounded is not None
         self.assertEqual((bounded.pool_min_size, bounded.pool_max_size), (4, 4))
         self.assertEqual(bounded.timeout_seconds, 4.5)
+        self.assertEqual(bounded.pool_timeout_seconds, 2.5)
+        self.assertEqual(bounded.pool_recycle_seconds, 120)
         self.assertEqual(bounded.statement_cache_size, 7)
         self.assertIsNone(DatabaseSettings.from_environment({}))
 
@@ -61,6 +68,11 @@ class DatabaseConnectionContractTests(unittest.TestCase):
         self.assertEqual(runtime.engine.dialect.driver, "asyncpg")
         self.assertEqual(runtime.engine.pool.size(), 2)
         self.assertEqual(runtime.engine.pool._max_overflow, 3)
+        status = runtime.pool_status()
+        self.assertEqual(status["pool_size"], 2)
+        self.assertEqual(status["max_overflow"], 3)
+        self.assertEqual(status["connection_ceiling"], 5)
+        self.assertEqual(status["checked_out"], 0)
         asyncio.run(runtime.dispose())
 
 

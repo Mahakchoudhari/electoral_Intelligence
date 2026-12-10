@@ -16,9 +16,19 @@ Backend and Caller Service.
   Secrets are never stored in `packages/electoral_db/alembic.ini`.
 
 `DatabaseSettings.from_environment()` preserves bounded per-service pools,
-asyncpg, and prepared statement cache settings. `session.py` owns the runtime;
-`connection.py` preserves the previous public imports. Neither service runs
-schema DDL or migrations at startup.
+asyncpg, and prepared statement cache settings. Tunables:
+
+| Variable | Default | Role |
+|---|---|---|
+| `DB_POOL_MIN_SIZE` | `1` | SQLAlchemy `pool_size` |
+| `DB_POOL_MAX_SIZE` | `3` | `pool_size + max_overflow` ceiling (never unlimited) |
+| `DB_POOL_TIMEOUT` | falls back to connect timeout | Queue wait before `TimeoutError` |
+| `DB_CONNECT_TIMEOUT` | `10` | asyncpg connect timeout |
+| `DB_POOL_RECYCLE` | `280` | Recycle connections before idle disconnects |
+| `DB_STATEMENT_CACHE_SIZE` | `0` | Required for Neon/PgBouncer pooled URLs |
+
+`session.py` owns the runtime; `connection.py` preserves the previous public
+imports. Neither service runs schema DDL or migrations at startup.
 
 ## Active models
 

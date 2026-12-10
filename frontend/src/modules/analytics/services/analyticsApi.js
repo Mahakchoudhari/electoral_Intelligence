@@ -14,26 +14,48 @@ function withAnalyticsAuthHeaders(headers = {}) {
   };
 }
 
-export async function graphqlRequest(query, variables = {}) {
-  const payload = await requestJson(
-    getAnalyticsGraphqlUrl(),
-    {
-      method: "POST",
-      headers: withAnalyticsAuthHeaders(),
-      body: JSON.stringify({ query, variables }),
-    },
-    {
-      authScope: "user",
-      networkErrorMessage: `Unable to reach Analytics GraphQL API at ${getAnalyticsGraphqlUrl()}. Verify the Analytics Backend is running and CORS allows this origin.`,
-    }
-  );
+/** Deduplicate identical in-flight GraphQL requests (common on GIS mount). */
+const inflightGraphql = new Map();
 
-  if (payload.errors?.length) {
-    throw new Error(
-      payload.errors.map((error) => error.message).join("; ") || "GraphQL request failed"
-    );
+function graphqlRequestKey(query, variables) {
+  return JSON.stringify({ query: String(query).replace(/\s+/g, " ").trim(), variables });
+}
+
+export async function graphqlRequest(query, variables = {}) {
+  const key = graphqlRequestKey(query, variables);
+  const existing = inflightGraphql.get(key);
+  if (existing) {
+    return existing;
   }
-  return payload.data;
+
+  const pending = (async () => {
+    const payload = await requestJson(
+      getAnalyticsGraphqlUrl(),
+      {
+        method: "POST",
+        headers: withAnalyticsAuthHeaders(),
+        body: JSON.stringify({ query, variables }),
+      },
+      {
+        authScope: "user",
+        networkErrorMessage: `Unable to reach Analytics GraphQL API at ${getAnalyticsGraphqlUrl()}. Verify the Analytics Backend is running and CORS allows this origin.`,
+      }
+    );
+
+    if (payload.errors?.length) {
+      throw new Error(
+        payload.errors.map((error) => error.message).join("; ") || "GraphQL request failed"
+      );
+    }
+    return payload.data;
+  })();
+
+  inflightGraphql.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    inflightGraphql.delete(key);
+  }
 }
 
 export async function loginRegularUser(username, password) {

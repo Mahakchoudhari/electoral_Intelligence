@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
@@ -7,28 +7,39 @@ import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listGeographyData, saveConstituency } from "../../services/rootAdminApi.js";
+import { listConstituencies, listDistricts, saveConstituency } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
 
+async function fetchConstituenciesPage() {
+  const [acs, districts] = await Promise.all([
+    listConstituencies({ page: 1, page_size: 100 }),
+    listDistricts({ page: 1, page_size: 100 }),
+  ]);
+  return { acs, districts };
+}
+
 export default function ConstituenciesPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listGeographyData);
+  const { data, loading, error, reload } = useRootAdminResource(
+    fetchConstituenciesPage,
+    "constituencies",
+    { subscribeMock: false }
+  );
   const { pushToast } = useRootAdminToast();
 
-  const acs = data?.acs ?? EMPTY_ROWS;
-  const districts = data?.districts ?? EMPTY_ROWS;
-  const villages = data?.villages ?? EMPTY_ROWS;
-  const wards = data?.urbanWards ?? EMPTY_ROWS;
+  const acs = data?.acs?.items ?? EMPTY_ROWS;
+  const districts = data?.districts?.items ?? EMPTY_ROWS;
 
-  const enriched = useMemo(() => {
-    const distMap = new Map(districts.map((d) => [d.district_code, d.name]));
-    return acs.map((a) => ({
-      ...a,
-      district_name: distMap.get(a.district_code) || `District #${a.district_code}`,
-      village_count: villages.filter((v) => v.ac_no === a.ac_no).length,
-      ward_count: wards.filter((w) => w.ac_no === a.ac_no).length,
-    }));
-  }, [acs, districts, villages, wards]);
+  const enriched = useMemo(
+    () =>
+      acs.map((a) => ({
+        ...a,
+        district_name: a.district_name || `District #${a.district_code}`,
+        village_count: a.village_count ?? 0,
+        ward_count: a.ward_count_available === false ? null : a.ward_count,
+      })),
+    [acs]
+  );
 
   const filterPredicate = useMemo(
     () => (row, filters) => {
@@ -61,6 +72,12 @@ export default function ConstituenciesPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (!form.district_code && districts[0]?.district_code) {
+      setForm((p) => ({ ...p, district_code: String(districts[0].district_code) }));
+    }
+  }, [districts, form.district_code]);
+
   const openCreate = () => {
     setIsEdit(false);
     setForm({
@@ -68,8 +85,8 @@ export default function ConstituenciesPage() {
       name: "",
       district_code: String(districts[0]?.district_code || ""),
       geojson_name: "",
-      lat: "29.00",
-      lng: "77.50",
+      lat: "",
+      lng: "",
     });
     setFormError("");
     setDrawerOpen(true);
@@ -81,7 +98,7 @@ export default function ConstituenciesPage() {
     setForm({
       ac_no: String(row.ac_no),
       name: row.name,
-      district_code: String(row.district_code),
+      district_code: String(row.district_code || ""),
       geojson_name: row.geojson_name || "",
       lng: coords[0] ?? "",
       lat: coords[1] ?? "",
@@ -97,6 +114,7 @@ export default function ConstituenciesPage() {
       await saveConstituency(form, isEdit);
       pushToast(`${isEdit ? "Updated" : "Created"} constituency AC #${form.ac_no}.`);
       setDrawerOpen(false);
+      reload();
     } catch (err) {
       setFormError(err?.message || "Failed to save constituency.");
     } finally {
@@ -134,7 +152,7 @@ export default function ConstituenciesPage() {
       label: "Mapped Localities",
       render: (r) => (
         <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
-          {r.village_count} villages · {r.ward_count} wards
+          {r.village_count} villages · {r.ward_count == null ? "—" : r.ward_count} wards
         </span>
       ),
     },
@@ -142,8 +160,8 @@ export default function ConstituenciesPage() {
       key: "gis_boundary",
       label: "Boundary",
       render: (r) => (
-        <StatusBadge tone={r.gis_boundary ? "success" : "warning"}>
-          {r.gis_boundary ? r.gis_boundary.type : "None"}
+        <StatusBadge tone={r.has_geometry || r.gis_boundary ? "success" : "warning"}>
+          {r.gis_boundary?.type || (r.has_geometry ? "Present" : "None")}
         </StatusBadge>
       ),
     },
@@ -215,7 +233,7 @@ export default function ConstituenciesPage() {
       <FormDrawer
         open={drawerOpen}
         title={isEdit ? `Edit AC #${form.ac_no}` : "Create Assembly Constituency"}
-        subtitle="Aligned to SQLAlchemy Ac table."
+        subtitle="Aligned to SQLAlchemy Ac table. Geometry replace is not supported in Phase 1."
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}
@@ -266,7 +284,7 @@ export default function ConstituenciesPage() {
             className="ra-input"
             value={form.geojson_name}
             onChange={(e) => setForm((p) => ({ ...p, geojson_name: e.target.value }))}
-            placeholder="e.g. CHHAPRAULI_DEMO"
+            placeholder="e.g. CHHAPRAULI"
           />
         </div>
         <div className="ra-grid-2">

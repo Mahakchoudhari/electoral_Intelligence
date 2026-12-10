@@ -104,13 +104,22 @@ def _client_ip(request: Request) -> str:
 
 
 async def require_analytics_user(
+    request: Request,
     authorization: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
+    """Authenticate with a short-lived session that closes before the route runs.
+
+    GraphQL and agent handlers must not hold an auth checkout for the full
+    request lifetime; resolvers / tools open their own bounded sessions.
+    """
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
     try:
         token = extract_bearer_token(authorization)
-        user = await verify_regular_user_token(session, token)
-        assert_password_change_not_required(user)
+        async with runtime.session() as session:
+            user = await verify_regular_user_token(session, token)
+            assert_password_change_not_required(user)
     except AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
     except (
@@ -127,12 +136,16 @@ async def require_analytics_user(
 
 
 async def require_root_admin_user(
+    request: Request,
     authorization: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
     try:
         token = extract_bearer_token(authorization)
-        return await verify_root_admin_token(session, token)
+        async with runtime.session() as session:
+            return await verify_root_admin_token(session, token)
     except AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
     except (TokenValidationError, AccountBlockedError) as exc:
@@ -456,5 +469,9 @@ async def root():
 
 
 @app.get("/health", tags=["Health"])
-async def health_check():
-    return {"status": "ok"}
+async def health_check(request: Request):
+    payload: dict[str, Any] = {"status": "ok"}
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is not None:
+        payload["database_pool"] = runtime.pool_status()
+    return payload

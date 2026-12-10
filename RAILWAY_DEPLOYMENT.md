@@ -42,29 +42,36 @@ Neither backend runs Alembic or schema DDL during startup. Schema migrations are
 
 | Variable | Required | Value / Notes |
 |---|---|---|
-| `DATABASE_URL` | Yes | `NEW_PRE_PROD` PostgreSQL URL with `sslmode=require` (use pooled or direct URL within connection limits) |
+| `DATABASE_URL` | Yes | `NEW_PRE_PROD` PostgreSQL URL with `sslmode=require`. Prefer Neon **pooled** (`-pooler`) host for app traffic; keep direct URL for migrations only |
 | `AUTH_JWT_SECRET` | Yes | Random secret >= 32 chars (**must match** Caller Service `AUTH_JWT_SECRET`) |
 | `ROOT_ADMIN_JWT_SECRET` | Yes | Distinct random secret >= 32 chars (**must differ** from `AUTH_JWT_SECRET`) |
 | `CALL_WEBHOOK_SECRET` | Yes | Random bearer secret for `POST /webhooks/calls` |
 | `FRONTEND_ORIGINS` | Yes | Comma-separated Railway Frontend URL (e.g., `https://<frontend-service>.up.railway.app`) |
-| `DB_POOL_MIN_SIZE` | Recommended | `1` |
-| `DB_POOL_MAX_SIZE` | Recommended | `3` |
+| `DB_POOL_MIN_SIZE` | Recommended | `2` |
+| `DB_POOL_MAX_SIZE` | Recommended | `8` (bounded ceiling; do **not** set unlimited overflow) |
 | `DB_STATEMENT_CACHE_SIZE` | Recommended | `0` (required for PgBouncer / Neon pooler compatibility) |
-| `DB_CONNECT_TIMEOUT` | Recommended | `60` (accommodates Neon cold starts) |
+| `DB_CONNECT_TIMEOUT` | Recommended | `30` (Neon cold starts; asyncpg connect timeout only) |
+| `DB_POOL_TIMEOUT` | Recommended | `10` (fail fast on pool exhaustion instead of masking it) |
+| `DB_POOL_RECYCLE` | Recommended | `280` (refresh connections before typical Neon idle cutoffs) |
 | `GIS_STATES_FILE` | Default set | `/app/INDIA/INDIA_STATES.geojson` (set in `backend/Dockerfile`) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Optional external LLM key for AI agent conversational mode |
+
+**Connection budget (Analytics + Caller on one Neon database):**  
+`2 services × DB_POOL_MAX_SIZE(8) = 16` peak client connections per replica. Stay well under the Neon plan limit; raise max only after measuring `/health.database_pool` under load.
 
 ### B. Caller Service (`caller-service`)
 
 | Variable | Required | Value / Notes |
 |---|---|---|
-| `DATABASE_URL` | Yes | Same `NEW_PRE_PROD` database as Analytics Backend (`sslmode=require`) |
+| `DATABASE_URL` | Yes | Same `NEW_PRE_PROD` database as Analytics Backend (`sslmode=require`; prefer pooled host) |
 | `AUTH_JWT_SECRET` | Yes | **Must match** Analytics Backend `AUTH_JWT_SECRET` |
 | `CALLER_FRONTEND_ORIGINS` | Yes | Comma-separated Railway Frontend URL (e.g., `https://<frontend-service>.up.railway.app`) |
-| `DB_POOL_MIN_SIZE` | Recommended | `1` |
-| `DB_POOL_MAX_SIZE` | Recommended | `3` |
+| `DB_POOL_MIN_SIZE` | Recommended | `2` |
+| `DB_POOL_MAX_SIZE` | Recommended | `8` |
 | `DB_STATEMENT_CACHE_SIZE` | Recommended | `0` |
-| `DB_CONNECT_TIMEOUT` | Recommended | `60` |
+| `DB_CONNECT_TIMEOUT` | Recommended | `30` |
+| `DB_POOL_TIMEOUT` | Recommended | `10` |
+| `DB_POOL_RECYCLE` | Recommended | `280` |
 
 ### C. Frontend (`frontend` — Build-Time Variables)
 

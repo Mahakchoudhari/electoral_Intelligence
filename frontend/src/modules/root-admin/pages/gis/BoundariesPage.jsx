@@ -1,48 +1,48 @@
-import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useMemo } from "react";
+import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
-import FormDrawer from "../../components/FormDrawer.jsx";
-import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { exportJsonFile } from "../../hooks/exportUtils.js";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import {
-  approximateAreaSqKm,
-  countGeometryVertices,
-  validateGeoJsonGeometry,
-} from "../../services/geometryValidation.js";
-import { listGeographyData, saveBoundary } from "../../services/rootAdminApi.js";
+import { listBoundaries, listConstituencies } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
 
+async function fetchBoundariesPage() {
+  const [boundaries, acs] = await Promise.all([
+    listBoundaries({ page: 1, page_size: 100 }),
+    listConstituencies({ page: 1, page_size: 100 }),
+  ]);
+  return { boundaries, acs };
+}
+
 export default function BoundariesPage() {
-  const navigate = useNavigate();
-  const { data, loading, error, reload } = useRootAdminResource(listGeographyData);
+  const { data, loading, error, reload } = useRootAdminResource(fetchBoundariesPage, "boundaries", {
+    subscribeMock: false,
+  });
   const { pushToast } = useRootAdminToast();
 
-  const boundaries = data?.villageBoundaries ?? EMPTY_ROWS;
-  const villages = data?.villages ?? EMPTY_ROWS;
-  const acs = data?.acs ?? EMPTY_ROWS;
+  const boundaries = data?.boundaries?.items ?? EMPTY_ROWS;
+  const acs = data?.acs?.items ?? EMPTY_ROWS;
 
-  const enriched = useMemo(() => {
-    const villageMap = new Map(villages.map((v) => [v.village_id, v.name]));
-    const acMap = new Map(acs.map((a) => [a.ac_no, a.name]));
-    return boundaries.map((b) => {
-      const validation = validateGeoJsonGeometry(b.gis_object);
-      return {
+  const enriched = useMemo(
+    () =>
+      boundaries.map((b) => ({
         ...b,
-        village_name: b.village_id ? villageMap.get(b.village_id) || `Village #${b.village_id}` : null,
-        ac_name: b.ac_no ? acMap.get(b.ac_no) || `AC ${b.ac_no}` : "Unassigned",
-        geom_type: b.gis_object?.type || "None",
-        vertex_count: countGeometryVertices(b.gis_object),
-        area_sq_km: approximateAreaSqKm(b.gis_object),
-        is_valid: validation.valid,
-      };
-    });
-  }, [boundaries, villages, acs]);
+        village_name: b.village_name || (b.village_id ? `Village #${b.village_id}` : null),
+        ac_name: b.ac_name || (b.ac_no ? `AC ${b.ac_no}` : "Unassigned"),
+        geom_type: b.geom_type || "Unknown",
+        vertex_count: b.vertex_count ?? "—",
+        area_sq_km:
+          b.area_sq_km != null && Number.isFinite(Number(b.area_sq_km))
+            ? Number(b.area_sq_km).toFixed(3)
+            : "—",
+        is_valid: b.is_valid,
+      })),
+    [boundaries]
+  );
 
   const filterPredicate = useMemo(
     () => (row, filters) => {
@@ -63,67 +63,6 @@ export default function BoundariesPage() {
     getRowId: (r) => r.objectid,
     filterPredicate,
   });
-
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [form, setForm] = useState({ name: "", alternate_name: "", ac_no: "", village_id: "", v_lgd: "" });
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const handleCreateBoundary = async () => {
-    setFormError("");
-    if (!form.name.trim()) {
-      setFormError("Boundary name is required.");
-      return;
-    }
-    setSaving(true);
-    try {
-      const created = await saveBoundary(
-        {
-          ...form,
-          gis_object: {
-            type: "Polygon",
-            coordinates: [
-              [
-                [77.20, 29.00],
-                [77.23, 29.00],
-                [77.23, 29.03],
-                [77.20, 29.03],
-                [77.20, 29.00],
-              ],
-            ],
-          },
-        },
-        false
-      );
-      setDrawerOpen(false);
-      pushToast(`Created boundary #${created.objectid}. Opening GIS Editor...`);
-      navigate(`/root-admin/geography/boundaries/${created.objectid}/edit`);
-    } catch (err) {
-      setFormError(err?.message || "Failed to create boundary.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleExportGeoJson = () => {
-    const fc = {
-      type: "FeatureCollection",
-      features: table.filteredRows.map((b) => ({
-        type: "Feature",
-        id: b.objectid,
-        properties: {
-          objectid: b.objectid,
-          name: b.name,
-          ac_no: b.ac_no,
-          village_id: b.village_id,
-          v_lgd: b.v_lgd,
-        },
-        geometry: b.gis_object,
-      })),
-    };
-    exportJsonFile(fc, "demo_village_boundaries.geojson");
-    pushToast(`Exported ${fc.features.length} boundary features as GeoJSON.`);
-  };
 
   const columns = [
     { key: "objectid", label: "objectid", sortable: true, render: (r) => <span className="ra-code">#{r.objectid}</span> },
@@ -167,8 +106,8 @@ export default function BoundariesPage() {
       key: "is_valid",
       label: "SRID 4326 Check",
       render: (r) => (
-        <StatusBadge tone={r.is_valid ? "success" : "danger"}>
-          {r.is_valid ? "Valid" : "Invalid"}
+        <StatusBadge tone={r.is_valid ? "success" : r.is_valid === false ? "danger" : "warning"}>
+          {r.is_valid ? "Valid" : r.is_valid === false ? "Invalid" : "Unknown"}
         </StatusBadge>
       ),
     },
@@ -177,7 +116,7 @@ export default function BoundariesPage() {
       label: "Actions",
       render: (r) => (
         <Link to={`/root-admin/geography/boundaries/${r.objectid}/edit`} className="ra-btn ra-btn-sm ra-btn-primary">
-          Open GIS Editor
+          Open GIS Viewer
         </Link>
       ),
     },
@@ -189,29 +128,30 @@ export default function BoundariesPage() {
         <div>
           <h1>GIS Boundaries</h1>
           <p>
-            Inspect and edit spatial geometries stored in <span className="ra-code">village_boundaries</span> (SRID 4326 Polygon / MultiPolygon).
+            Read-only Phase 1 inspection of <span className="ra-code">village_boundaries</span> metadata
+            (SRID 4326). List responses never include full GeoJSON payloads.
           </p>
         </div>
         <div className="ra-page-actions">
-          <button type="button" disabled={loading || Boolean(error)} className="ra-btn" onClick={handleExportGeoJson}>
+          <button
+            type="button"
+            className="ra-btn"
+            disabled
+            title="Full GeoJSON export is disabled in Phase 1 list views (no geometry blobs)."
+            onClick={() =>
+              pushToast("GeoJSON export disabled in Phase 1 — open a boundary for preview geometry.", {
+                type: "warning",
+              })
+            }
+          >
             Export GeoJSON
           </button>
           <button
             type="button"
             className="ra-btn ra-btn-primary"
-            onClick={() => {
-              setForm({
-                name: "",
-                alternate_name: "",
-                ac_no: String(acs[0]?.ac_no || ""),
-                village_id: "",
-                v_lgd: "",
-              });
-              setFormError("");
-              setDrawerOpen(true);
-            }}
+            disabled
+            title="GIS boundary create is disabled in Phase 1 (read-only)."
           >
-            <IconPlus size={15} />
             New Boundary Parcel
           </button>
         </div>
@@ -264,70 +204,6 @@ export default function BoundariesPage() {
         onPageChange={table.setPage}
         onPageSizeChange={table.setPageSize}
       />
-
-      <FormDrawer
-        open={drawerOpen}
-        title="Create Synthetic Boundary Parcel"
-        subtitle="Creates a baseline polygon and opens the interactive Leaflet GIS Editor."
-        onClose={() => setDrawerOpen(false)}
-        onSubmit={handleCreateBoundary}
-        submitLabel="Create & Open Editor"
-        submitting={saving}
-        error={formError}
-      >
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-b-name">name</label>
-          <input
-            id="ra-b-name"
-            className="ra-input"
-            value={form.name}
-            onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-            placeholder="e.g. New Parcel Demo"
-            required
-          />
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-b-alt">alternate_name</label>
-          <input
-            id="ra-b-alt"
-            className="ra-input"
-            value={form.alternate_name}
-            onChange={(e) => setForm((p) => ({ ...p, alternate_name: e.target.value }))}
-          />
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-b-ac">ac_no (FK → ac)</label>
-          <select
-            id="ra-b-ac"
-            className="ra-select"
-            value={form.ac_no}
-            onChange={(e) => setForm((p) => ({ ...p, ac_no: e.target.value }))}
-          >
-            <option value="">— Unassigned —</option>
-            {acs.map((a) => (
-              <option key={a.ac_no} value={a.ac_no}>
-                AC {a.ac_no} · {a.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-b-village">village_id (FK → villages)</label>
-          <select
-            id="ra-b-village"
-            className="ra-select"
-            value={form.village_id}
-            onChange={(e) => setForm((p) => ({ ...p, village_id: e.target.value }))}
-          >
-            <option value="">— Unlinked (NULL) —</option>
-            {villages.map((v) => (
-              <option key={v.village_id} value={v.village_id}>
-                #{v.village_id} · {v.name} (AC {v.ac_no})
-              </option>
-            ))}
-          </select>
-        </div>
-      </FormDrawer>
     </div>
   );
 }

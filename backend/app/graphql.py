@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import time
+
 import strawberry
 from fastapi import Request
 from strawberry.fastapi import GraphQLRouter
@@ -7,14 +10,30 @@ from strawberry.scalars import JSON
 
 from . import data
 
+logger = logging.getLogger(__name__)
+
 
 async def _with_session(info: strawberry.Info, operation, *args):
-    """Give each concurrent resolver its own short-lived session."""
-    factory = info.context.get("session_factory")
-    if factory is None:
+    """Give each concurrent resolver its own short-lived session.
+
+    Uses ``runtime.session()`` so cancellations and failures always roll back
+    and return the connection to the bounded pool.
+    """
+    runtime = info.context.get("database_runtime")
+    if runtime is None:
         return await operation(None, *args)
-    async with factory() as session:
-        return await operation(session, *args)
+    started = time.perf_counter()
+    async with runtime.session() as session:
+        try:
+            return await operation(session, *args)
+        finally:
+            duration_ms = (time.perf_counter() - started) * 1000.0
+            if duration_ms >= 1000.0:
+                logger.warning(
+                    "graphql_resolver_slow operation=%s duration_ms=%.1f",
+                    getattr(operation, "__name__", "unknown"),
+                    duration_ms,
+                )
 
 
 @strawberry.type
@@ -128,15 +147,16 @@ class Query:
         return await _with_session(info, data.calling_stats, ac_no, village_id, district_code)
 
 
-
 schema = strawberry.Schema(query=Query)
 
 
 async def get_context(request: Request):
     runtime = getattr(request.app.state, "database_runtime", None)
-    # Pass the factory, not one AsyncSession: Strawberry may run resolvers
+    # Pass the runtime, not one AsyncSession: Strawberry may run resolvers
     # concurrently, and AsyncSession is not safe to share between tasks.
     return {
+        "database_runtime": runtime,
+        # Backward-compatible alias for any callers still reading session_factory.
         "session_factory": runtime.sessions if runtime is not None else None,
     }
 

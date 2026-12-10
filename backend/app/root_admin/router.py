@@ -1,8 +1,8 @@
-"""Root Admin user & access management HTTP routes."""
+"""Root Admin HTTP routes — users/RBAC + Phase 1 geography/GIS/dashboard."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,16 +10,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .dependencies import get_database_session, require_root_admin
 from .schemas import (
     BlockUserIn,
+    ConstituencyCreateIn,
+    ConstituencyUpdateIn,
+    DistrictUpdateIn,
     ResetPasswordIn,
     UnblockUserIn,
     UserCreateIn,
     UserRolesPutIn,
     UserUpdateIn,
+    VillageCreateIn,
+    VillageUpdateIn,
 )
+from .services import dashboard as dashboard_service
+from .services import geography as geography_service
+from .services import gis as gis_service
 from .services import roles as roles_service
 from .services import users as users_service
 
-router = APIRouter(prefix="/api/root-admin", tags=["Root Admin Users"])
+router = APIRouter(prefix="/api/root-admin", tags=["Root Admin"])
+
+
+# ---------------------------------------------------------------------------
+# Roles & Users (existing — unchanged contract)
+# ---------------------------------------------------------------------------
 
 
 @router.get("/roles")
@@ -268,3 +281,299 @@ async def revoke_user_sessions(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+
+
+@router.get("/dashboard/summary")
+async def dashboard_summary(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    return await dashboard_service.dashboard_summary(session)
+
+
+# ---------------------------------------------------------------------------
+# Districts
+# ---------------------------------------------------------------------------
+
+
+@router.get("/districts")
+async def list_districts(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    q: str | None = Query(default=None, max_length=100),
+    state_code: str | None = Query(default=None, max_length=32),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    return await geography_service.list_districts(
+        session, q=q, state_code=state_code, page=page, page_size=page_size
+    )
+
+
+@router.get("/districts/{district_code}")
+async def get_district(
+    district_code: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    detail = await geography_service.get_district(session, district_code)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"District district_code={district_code} was not found.")
+    return detail
+
+
+@router.patch("/districts/{district_code}")
+async def patch_district(
+    district_code: int,
+    payload: DistrictUpdateIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.update_district(
+            session,
+            acting_root_admin=root_admin,
+            district_code=district_code,
+            name=payload.name,
+            district_lgd=payload.district_lgd,
+            state_code=payload.state_code,
+            state_name=payload.state_name,
+            clear_district_lgd=payload.clear_district_lgd,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/districts", status_code=501)
+async def create_district_not_supported(
+    _: dict[str, Any] = Depends(require_root_admin),
+) -> dict[str, Any]:
+    raise HTTPException(
+        status_code=501,
+        detail="District create is disabled in Phase 1: gis_boundary is NOT NULL and empty polygons are forbidden.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Constituencies
+# ---------------------------------------------------------------------------
+
+
+@router.get("/constituencies")
+async def list_constituencies(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    q: str | None = Query(default=None, max_length=100),
+    district_code: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    return await geography_service.list_constituencies(
+        session, q=q, district_code=district_code, page=page, page_size=page_size
+    )
+
+
+@router.get("/constituencies/{ac_no}")
+async def get_constituency(
+    ac_no: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    detail = await geography_service.get_constituency(session, ac_no)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Constituency ac_no={ac_no} was not found.")
+    return detail
+
+
+@router.post("/constituencies", status_code=201)
+async def create_constituency(
+    payload: ConstituencyCreateIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.create_constituency(
+            session,
+            acting_root_admin=root_admin,
+            ac_no=payload.ac_no,
+            name=payload.name,
+            district_code=payload.district_code,
+            geojson_name=payload.geojson_name,
+            lat=payload.lat,
+            lng=payload.lng,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.patch("/constituencies/{ac_no}")
+async def patch_constituency(
+    ac_no: int,
+    payload: ConstituencyUpdateIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.update_constituency(
+            session,
+            acting_root_admin=root_admin,
+            ac_no=ac_no,
+            name=payload.name,
+            district_code=payload.district_code,
+            set_district=payload.set_district or payload.district_code is not None,
+            geojson_name=payload.geojson_name,
+            lat=payload.lat,
+            lng=payload.lng,
+            clear_location=payload.clear_location,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Localities (villages / wards)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/localities")
+async def list_localities(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    type: str = Query(default="village", pattern="^(village|ward)$"),
+    q: str | None = Query(default=None, max_length=100),
+    ac_no: int | None = Query(default=None),
+    district_code: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    try:
+        result = await geography_service.list_localities(
+            session,
+            type=type,
+            q=q,
+            ac_no=ac_no,
+            district_code=district_code,
+            page=page,
+            page_size=page_size,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if type == "ward" and not result.get("available", False):
+        # Explicit unavailable contract for FE wards tab
+        return result
+    return result
+
+
+@router.get("/localities/{village_id}")
+async def get_locality(
+    village_id: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    detail = await geography_service.get_locality(session, village_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Village village_id={village_id} was not found.")
+    return detail
+
+
+@router.post("/localities", status_code=201)
+async def create_locality(
+    payload: VillageCreateIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.create_village(
+            session,
+            acting_root_admin=root_admin,
+            name=payload.name,
+            ac_no=payload.ac_no,
+            village_code=payload.village_code,
+            sentiment=payload.sentiment,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.patch("/localities/{village_id}")
+async def patch_locality(
+    village_id: int,
+    payload: VillageUpdateIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.update_village(
+            session,
+            acting_root_admin=root_admin,
+            village_id=village_id,
+            name=payload.name,
+            village_code=payload.village_code,
+            sentiment=payload.sentiment,
+            clear_village_code=payload.clear_village_code,
+            clear_sentiment=payload.clear_sentiment,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# GIS Boundaries (read-only Phase 1)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/boundaries")
+async def list_boundaries(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    q: str | None = Query(default=None, max_length=100),
+    ac_no: int | None = Query(default=None),
+    district_code: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    return await gis_service.list_boundaries(
+        session, q=q, ac_no=ac_no, district_code=district_code, page=page, page_size=page_size
+    )
+
+
+@router.get("/boundaries/{objectid}")
+async def get_boundary(
+    objectid: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    include_geojson: Literal["none", "preview", "full"] = Query(default="preview"),
+) -> dict[str, Any]:
+    detail = await gis_service.get_boundary(session, objectid, include_geojson=include_geojson)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Boundary objectid={objectid} was not found.")
+    return detail
+
+
+@router.post("/boundaries", status_code=501)
+async def create_boundary_not_supported(
+    _: dict[str, Any] = Depends(require_root_admin),
+) -> None:
+    raise HTTPException(status_code=501, detail="GIS boundary create is disabled in Phase 1 (read-only).")
+
+
+@router.patch("/boundaries/{objectid}", status_code=501)
+async def patch_boundary_not_supported(
+    objectid: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+) -> None:
+    raise HTTPException(
+        status_code=501,
+        detail=f"GIS boundary update for objectid={objectid} is disabled in Phase 1 (read-only).",
+    )

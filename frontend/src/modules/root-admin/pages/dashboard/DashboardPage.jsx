@@ -1,10 +1,7 @@
-import { useState } from "react";
 import { Link } from "react-router-dom";
-import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useRootAdminToast } from "../../hooks/useToast.js";
-import { fetchDashboardSummary, resetAllDemoData } from "../../services/rootAdminApi.js";
+import { fetchDashboardSummary } from "../../services/rootAdminApi.js";
 
 function formatShortTime(iso) {
   if (!iso) return "—";
@@ -16,23 +13,11 @@ function formatShortTime(iso) {
 }
 
 export default function DashboardPage() {
-  const { data, loading, error, reload } = useRootAdminResource(fetchDashboardSummary);
-  const { pushToast } = useRootAdminToast();
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [resetting, setResetting] = useState(false);
-
-  const handleResetDemo = async () => {
-    setResetting(true);
-    try {
-      await resetAllDemoData();
-      setConfirmReset(false);
-      pushToast("Synthetic demonstration dataset restored to initial baseline.", { type: "success" });
-    } catch (err) {
-      pushToast(err?.message || "Reset failed", { type: "error" });
-    } finally {
-      setResetting(false);
-    }
-  };
+  const { data, loading, error, reload } = useRootAdminResource(
+    fetchDashboardSummary,
+    "dashboard",
+    { subscribeMock: false }
+  );
 
   if (loading && !data) {
     return (
@@ -60,6 +45,8 @@ export default function DashboardPage() {
   }
 
   const m = data?.metrics || {};
+  const wardsAvailable = m.urbanWardsAvailable !== false && data?.availability?.urbanWards !== false;
+  const qualityAvailable = m.qualityAvailable === true || data?.availability?.dataQuality === true;
 
   return (
     <div style={{ display: "grid", gap: "18px" }}>
@@ -67,11 +54,16 @@ export default function DashboardPage() {
         <div>
           <h1>Administration Overview</h1>
           <p>
-            Synthetic operational summary across centralized users, geography, polling infrastructure, and election datasets.
+            Live operational summary across centralized users, geography, polling infrastructure, and election datasets.
           </p>
         </div>
         <div className="ra-page-actions">
-          <button type="button" className="ra-btn" onClick={() => setConfirmReset(true)}>
+          <button
+            type="button"
+            className="ra-btn"
+            disabled
+            title="Demo reset is disabled — Root Admin now uses live Neon data."
+          >
             Reset Demo Data
           </button>
           <Link to="/root-admin/users" className="ra-btn ra-btn-primary">
@@ -80,11 +72,11 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <section className="ra-stats-grid" aria-label="Demonstration metrics">
+      <section className="ra-stats-grid" aria-label="Live metrics">
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>User Accounts</span>
-            <StatusBadge tone="warning">DEMO</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">{m.totalUsers}</div>
           <div className="ra-stat-meta">
@@ -95,7 +87,7 @@ export default function DashboardPage() {
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>Districts & ACs</span>
-            <StatusBadge tone="warning">DEMO</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">
             {m.districts} / {m.constituencies}
@@ -108,18 +100,19 @@ export default function DashboardPage() {
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>Villages & Wards</span>
-            <StatusBadge tone="warning">DEMO</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
-          <div className="ra-stat-value">{(m.villages || 0) + (m.urbanWards || 0)}</div>
+          <div className="ra-stat-value">{m.villages || 0}</div>
           <div className="ra-stat-meta">
-            {m.villages} villages · {m.urbanWards} urban wards · {m.boundaries} GIS parcels
+            {m.villages} villages ·{" "}
+            {wardsAvailable ? `${m.urbanWards} urban wards` : "urban wards unavailable"} · {m.boundaries} GIS parcels
           </div>
         </div>
 
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>Stations & Booths</span>
-            <StatusBadge tone="warning">DEMO</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">
             {m.pollingStations} / {m.electionBooths}
@@ -132,7 +125,7 @@ export default function DashboardPage() {
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>Election Datasets</span>
-            <StatusBadge tone="warning">DEMO</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">{m.elections}</div>
           <div className="ra-stat-meta">
@@ -143,13 +136,19 @@ export default function DashboardPage() {
         <div className="ra-stat-card">
           <div className="ra-stat-label">
             <span>Data Quality Issues</span>
-            <StatusBadge tone={m.openQualityIssues > 0 ? "danger" : "success"}>
-              {m.openQualityIssues > 0 ? "ACTION" : "CLEAR"}
+            <StatusBadge tone={qualityAvailable ? (m.openQualityIssues > 0 ? "danger" : "success") : "warning"}>
+              {qualityAvailable ? (m.openQualityIssues > 0 ? "ACTION" : "CLEAR") : "N/A"}
             </StatusBadge>
           </div>
-          <div className="ra-stat-value">{m.openQualityIssues}</div>
+          <div className="ra-stat-value">{qualityAvailable ? m.openQualityIssues : "—"}</div>
           <div className="ra-stat-meta">
-            <strong>{m.errorQualityIssues}</strong> critical errors · {m.importBatches} import batches
+            {qualityAvailable ? (
+              <>
+                <strong>{m.errorQualityIssues}</strong> critical errors · {m.importBatches} import batches
+              </>
+            ) : (
+              <>DQ module out of Phase 1 · {m.importBatches} import batches</>
+            )}
           </div>
         </div>
       </section>
@@ -158,23 +157,23 @@ export default function DashboardPage() {
         <section className="ra-card">
           <div className="ra-card-header">
             <h2>Quick Administrative Actions</h2>
-            <StatusBadge tone="info">Prototype</StatusBadge>
+            <StatusBadge tone="info">Phase 1</StatusBadge>
           </div>
           <div className="ra-card-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
             <Link to="/root-admin/users" className="ra-btn" style={{ justifyContent: "flex-start" }}>
               + Provision User Account
             </Link>
-            <Link to="/root-admin/geography/boundaries/7001/edit" className="ra-btn" style={{ justifyContent: "flex-start" }}>
-              Open GIS Boundary Editor
+            <Link to="/root-admin/geography/boundaries" className="ra-btn" style={{ justifyContent: "flex-start" }}>
+              Browse GIS Boundaries
             </Link>
-            <Link to="/root-admin/polling/booths" className="ra-btn" style={{ justifyContent: "flex-start" }}>
-              Map Election Booths
+            <Link to="/root-admin/geography/districts" className="ra-btn" style={{ justifyContent: "flex-start" }}>
+              Manage Districts
             </Link>
-            <Link to="/root-admin/imports" className="ra-btn" style={{ justifyContent: "flex-start" }}>
-              Launch CSV / GeoJSON Import
+            <Link to="/root-admin/geography/constituencies" className="ra-btn" style={{ justifyContent: "flex-start" }}>
+              Manage Constituencies
             </Link>
             <Link to="/root-admin/data-quality" className="ra-btn" style={{ justifyContent: "flex-start" }}>
-              Review Quality Findings ({m.openQualityIssues})
+              Data Quality (out of scope)
             </Link>
             <Link to="/root-admin/audit-logs" className="ra-btn" style={{ justifyContent: "flex-start" }}>
               Inspect Audit Trail
@@ -185,56 +184,24 @@ export default function DashboardPage() {
         <section className="ra-card">
           <div className="ra-card-header">
             <h2>Priority Data Quality Queue</h2>
-            <Link to="/root-admin/data-quality" className="ra-btn ra-btn-sm">
-              View All
-            </Link>
+            <StatusBadge tone="warning">Unavailable</StatusBadge>
           </div>
           <div className="ra-card-body" style={{ padding: "0" }}>
-            {(data?.topIssues || []).length === 0 ? (
-              <div className="ra-state-box" style={{ padding: "24px" }}>
-                <p>No unresolved demonstration data quality findings.</p>
-              </div>
-            ) : (
-              <table className="ra-table">
-                <tbody>
-                  {data.topIssues.map((issue) => (
-                    <tr key={issue.id}>
-                      <td style={{ width: "86px" }}>
-                        <StatusBadge
-                          tone={
-                            issue.severity === "ERROR"
-                              ? "danger"
-                              : issue.severity === "WARNING"
-                                ? "warning"
-                                : "info"
-                          }
-                        >
-                          {issue.severity}
-                        </StatusBadge>
-                      </td>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>{issue.entity_label}</div>
-                        <div style={{ fontSize: "11.5px", color: "var(--ra-text-secondary)" }}>
-                          {issue.description}
-                        </div>
-                      </td>
-                      <td style={{ width: "80px", textAlign: "right" }}>
-                        <Link to={issue.target_route} className="ra-btn ra-btn-sm">
-                          Inspect
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            <div className="ra-state-box" style={{ padding: "24px" }}>
+              <p>
+                Data quality findings are not available in Phase 1.
+                {data?.availability?.reason?.dataQuality
+                  ? ` ${data.availability.reason.dataQuality}.`
+                  : " DQ module is out of scope."}
+              </p>
+            </div>
           </div>
         </section>
       </div>
 
       <section className="ra-card">
         <div className="ra-card-header">
-          <h2>Recent Administrative Activity (Simulated Audit Feed)</h2>
+          <h2>Recent Administrative Activity</h2>
           <Link to="/root-admin/audit-logs" className="ra-btn ra-btn-sm">
             Full Audit Log
           </Link>
@@ -251,53 +218,52 @@ export default function DashboardPage() {
               </tr>
             </thead>
             <tbody>
-              {(data?.recentActivity || []).map((entry) => (
-                <tr key={entry.audit_id}>
-                  <td style={{ whiteSpace: "nowrap", color: "var(--ra-text-secondary)" }}>
-                    {formatShortTime(entry.timestamp)}
-                  </td>
-                  <td>
-                    <span className="ra-code">{entry.acting_admin}</span>
-                  </td>
-                  <td>
-                    <strong>{entry.action}</strong>
-                  </td>
-                  <td>
-                    {entry.entity_label}{" "}
-                    <span style={{ color: "var(--ra-text-muted)", fontSize: "11px" }}>
-                      ({entry.entity_type})
-                    </span>
-                  </td>
-                  <td>
-                    <StatusBadge
-                      tone={
-                        entry.status === "SUCCESS"
-                          ? "success"
-                          : entry.status === "WARNING"
-                            ? "warning"
-                            : "danger"
-                      }
-                    >
-                      {entry.status}
-                    </StatusBadge>
+              {(data?.recentActivity || []).length === 0 ? (
+                <tr>
+                  <td colSpan={5} style={{ padding: "24px", color: "var(--ra-text-muted)" }}>
+                    No recent audit activity.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                (data?.recentActivity || []).map((entry) => (
+                  <tr key={entry.audit_id}>
+                    <td style={{ whiteSpace: "nowrap", color: "var(--ra-text-secondary)" }}>
+                      {formatShortTime(entry.timestamp || entry.created_at)}
+                    </td>
+                    <td>
+                      <span className="ra-code">{entry.acting_admin || entry.acting_username}</span>
+                    </td>
+                    <td>
+                      <strong>{entry.action}</strong>
+                    </td>
+                    <td>
+                      {entry.entity_label || "—"}{" "}
+                      {entry.entity_type ? (
+                        <span style={{ color: "var(--ra-text-muted)", fontSize: "11px" }}>
+                          ({entry.entity_type})
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          entry.status === "SUCCESS" || entry.outcome === "SUCCESS"
+                            ? "success"
+                            : entry.status === "WARNING" || entry.outcome === "WARNING"
+                              ? "warning"
+                              : "danger"
+                        }
+                      >
+                        {entry.status || entry.outcome || "—"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </section>
-
-      <ConfirmDialog
-        open={confirmReset}
-        title="Reset all demonstration data?"
-        message="This restores all synthetic users, geography, GIS boundaries, polling stations, booths, elections, imports, and audit entries back to the initial prototype baseline."
-        confirmLabel="Reset Demo State"
-        tone="danger"
-        busy={resetting}
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={handleResetDemo}
-      />
     </div>
   );
 }

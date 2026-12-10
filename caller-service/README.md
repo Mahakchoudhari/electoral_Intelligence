@@ -35,7 +35,7 @@ See [RAILWAY_DEPLOYMENT.md](../RAILWAY_DEPLOYMENT.md) and `caller-service/railwa
   - `DATABASE_URL`: PostgreSQL connection string (`NEW_PRE_PROD` for development branch)
   - `AUTH_JWT_SECRET`: Shared JWT secret matching Analytics Backend
   - `CALLER_FRONTEND_ORIGINS`: Comma-separated frontend origins (e.g. `https://your-frontend.up.railway.app`)
-  - `DB_POOL_MIN_SIZE=1`, `DB_POOL_MAX_SIZE=3`, `DB_STATEMENT_CACHE_SIZE=0`, `DB_CONNECT_TIMEOUT=60`
+  - `DB_POOL_MIN_SIZE=2`, `DB_POOL_MAX_SIZE=8`, `DB_STATEMENT_CACHE_SIZE=0`, `DB_CONNECT_TIMEOUT=30`, `DB_POOL_TIMEOUT=10`, `DB_POOL_RECYCLE=280`
 
 Callers sign in with centralized JWTs validated against `call_centre_user` and
 `user_role_assignments` (`auth_roles`). Accounts are provisioned and managed via

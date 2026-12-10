@@ -19,8 +19,11 @@ use the repository root as the build context so the sibling `packages/electoral_
 and `INDIA/INDIA_STATES.geojson` are available. See [RAILWAY_DEPLOYMENT.md](../RAILWAY_DEPLOYMENT.md),
 `backend/railway.toml`, and `packages/electoral_db/README.md`.
 
-The SQLAlchemy engine uses `DB_POOL_MIN_SIZE=1` and `DB_POOL_MAX_SIZE=3` by
-default. Account for worker and instance counts when configuring these values.
+The SQLAlchemy engine defaults to `DB_POOL_MIN_SIZE=1` and `DB_POOL_MAX_SIZE=3`.
+For Railway development against Neon, set `DB_POOL_MIN_SIZE=2`,
+`DB_POOL_MAX_SIZE=8`, `DB_POOL_TIMEOUT=10`, `DB_CONNECT_TIMEOUT=30`, and
+`DB_POOL_RECYCLE=280`. Prefer a Neon pooled (`-pooler`) `DATABASE_URL` with
+`DB_STATEMENT_CACHE_SIZE=0`. `/health` includes `database_pool` utilization.
 
 State outlines remain file-backed from `INDIA/INDIA_STATES.geojson` (a CSV
 with embedded GeoJSON geometry is also supported), configurable through

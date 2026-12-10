@@ -124,7 +124,11 @@ function createMidpointIcon() {
 
 export default function BoundaryEditorPage() {
   const { id } = useParams();
-  const { data, loading, error } = useRootAdminResource(() => getBoundaryById(id), id);
+  const { data, loading, error } = useRootAdminResource(
+    () => getBoundaryById(id, { include_geojson: "full" }),
+    id,
+    { subscribeMock: false }
+  );
 
   if (loading && !data) {
     return (
@@ -366,28 +370,18 @@ function BoundaryEditor({ id, data }) {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const updated = await saveBoundary(
-        {
-          objectid: data.boundary.objectid,
-          name: meta.name,
-          alternate_name: meta.alternate_name,
-          ac_no: meta.ac_no ? Number(meta.ac_no) : null,
-          village_id: meta.village_id ? Number(meta.village_id) : null,
-          v_lgd: meta.v_lgd ? Number(meta.v_lgd) : null,
-          gis_object: draftGeom,
-        },
-        true
-      );
-      setSaved(updated);
-      setMeta(boundaryMetadata(updated));
-      setDraft(initialDraft(updated.gis_object));
-      pushToast(`Saved boundary #${updated.objectid} to mock repository.`);
+      await saveBoundary();
     } catch (err) {
-      pushToast(err?.message || "Save failed.", { type: "error" });
+      pushToast(
+        err?.message || "GIS boundary update is disabled in Phase 1 (read-only).",
+        { type: "warning" }
+      );
     } finally {
       setSaving(false);
     }
   };
+
+  const readOnly = data?.read_only !== false;
 
   const allBoundaries = data?.allBoundaries || [];
   const villages = data?.villages || [];
@@ -398,11 +392,11 @@ function BoundaryEditor({ id, data }) {
       <div className="ra-page-header">
         <div>
           <h1>
-            GIS Boundary Editor · #{data.boundary.objectid}{" "}
-            {isDirty ? <StatusBadge tone="warning">Unsaved Edits</StatusBadge> : <StatusBadge tone="success">Synced</StatusBadge>}
+            GIS Boundary Viewer · #{data.boundary.objectid}{" "}
+            <StatusBadge tone="warning">Read-only</StatusBadge>
           </h1>
           <p>
-            Interactive SRID 4326 Polygon / MultiPolygon vertex editing, drawing, GeoJSON import, and validation.
+            Phase 1 load-only map preview for SRID 4326 Polygon / MultiPolygon geometries. Save, create, and upload-apply are disabled.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -425,21 +419,28 @@ function BoundaryEditor({ id, data }) {
           <button
             type="button"
             className="ra-btn"
-            disabled={!hasUnsavedEdits || saving}
-            onClick={() => setConfirmDiscard(true)}
+            disabled
+            title="Discard is unused in Phase 1 read-only viewer."
           >
             Discard / Reset
           </button>
           <button
             type="button"
             className="ra-btn ra-btn-primary"
-            disabled={!isDirty || (data.strictGeometryValidation && !validation.valid) || drawMode || saving}
+            disabled
+            title="GIS boundary update is disabled in Phase 1 (read-only)."
             onClick={handleSave}
           >
-            {saving ? "Saving..." : "Save Boundary (Mock)"}
+            Save Boundary
           </button>
         </div>
       </div>
+
+      {readOnly ? (
+        <div className="ra-alert ra-alert-warning" role="status">
+          Phase 1 GIS is read-only. Vertex editing, drawing, upload-apply, and save are disabled. Map shows the live GeoJSON preview.
+        </div>
+      ) : null}
 
       <div className="ra-gis-layout">
         <section className="ra-card" style={{ display: "flex", flexDirection: "column" }}>
@@ -448,29 +449,29 @@ function BoundaryEditor({ id, data }) {
               <button
                 type="button"
                 className="ra-btn ra-btn-sm"
-                disabled={draft.undo.length === 0 || drawMode || saving}
-                onClick={() => stepHistory("undo")}
+                disabled
+                title="Editing disabled in Phase 1 read-only viewer."
               >
                 Undo ({draft.undo.length})
               </button>
               <button
                 type="button"
                 className="ra-btn ra-btn-sm"
-                disabled={draft.redo.length === 0 || drawMode || saving}
-                onClick={() => stepHistory("redo")}
+                disabled
+                title="Editing disabled in Phase 1 read-only viewer."
               >
                 Redo ({draft.redo.length})
               </button>
               <button
                 type="button"
-                disabled={saving}
-                className={`ra-btn ra-btn-sm ${drawMode ? "ra-btn-danger" : ""}`}
+                disabled
+                className="ra-btn ra-btn-sm"
+                title="Drawing disabled in Phase 1 read-only viewer."
                 onClick={() => {
-                  setDrawMode((d) => !d);
-                  setDrawnPoints([]);
+                  pushToast("GIS drawing is disabled in Phase 1 (read-only).", { type: "warning" });
                 }}
               >
-                {drawMode ? "Cancel Drawing" : "Draw New Polygon"}
+                Draw New Polygon
               </button>
               {drawMode && (
                 <>
@@ -671,7 +672,7 @@ function BoundaryEditor({ id, data }) {
 
           <section className="ra-card">
             <div className="ra-card-header">
-              <h2>Boundary Metadata & Upload</h2>
+              <h2>Boundary Metadata (read-only)</h2>
             </div>
             <div className="ra-card-body" style={{ display: "grid", gap: "10px" }}>
               <div className="ra-form-field">
@@ -680,8 +681,8 @@ function BoundaryEditor({ id, data }) {
                   id="ra-gis-name"
                   className="ra-input"
                   value={meta.name}
-                  disabled={saving}
-                  onChange={(e) => setMeta((p) => ({ ...p, name: e.target.value }))}
+                  disabled
+                  readOnly
                 />
               </div>
               <div className="ra-grid-2">
@@ -691,8 +692,7 @@ function BoundaryEditor({ id, data }) {
                     id="ra-gis-ac"
                     className="ra-select"
                     value={meta.ac_no}
-                    disabled={saving}
-                    onChange={(e) => setMeta((p) => ({ ...p, ac_no: e.target.value }))}
+                    disabled
                   >
                     <option value="">Unassigned</option>
                     {acs.map((a) => (
@@ -708,8 +708,7 @@ function BoundaryEditor({ id, data }) {
                     id="ra-gis-vil"
                     className="ra-select"
                     value={meta.village_id}
-                    disabled={saving}
-                    onChange={(e) => setMeta((p) => ({ ...p, village_id: e.target.value }))}
+                    disabled
                   >
                     <option value="">Unlinked (NULL)</option>
                     {villages.map((v) => (
@@ -743,17 +742,30 @@ function BoundaryEditor({ id, data }) {
               )}
 
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", paddingTop: "4px" }}>
-                <label className="ra-btn ra-btn-sm" style={{ cursor: "pointer" }}>
+                <button
+                  type="button"
+                  className="ra-btn ra-btn-sm"
+                  disabled
+                  title="Upload-apply is disabled in Phase 1 (read-only)."
+                  onClick={() =>
+                    pushToast("GIS upload-apply is disabled in Phase 1 (read-only).", {
+                      type: "warning",
+                    })
+                  }
+                >
                   Upload GeoJSON
-                  <input
-                    type="file"
-                    accept=".geojson,.json"
-                    onChange={handleUploadGeoJsonFile}
-                    disabled={drawMode || saving}
-                    style={{ display: "none" }}
-                  />
-                </label>
-                <button type="button" className="ra-btn ra-btn-sm" onClick={handleLoadSampleGeoJson} disabled={drawMode || saving}>
+                </button>
+                <button
+                  type="button"
+                  className="ra-btn ra-btn-sm"
+                  disabled
+                  title="Sample load is unused in Phase 1 read-only viewer."
+                  onClick={() =>
+                    pushToast("GIS sample load is disabled in Phase 1 (read-only).", {
+                      type: "warning",
+                    })
+                  }
+                >
                   Load Sample MultiPolygon
                 </button>
               </div>
@@ -786,8 +798,13 @@ function BoundaryEditor({ id, data }) {
                         <button
                           type="button"
                           className="ra-btn ra-btn-sm"
-                          onClick={() => deleteVertex(idx)}
-                          disabled={editableVertices.length <= 3 || drawMode || saving}
+                          onClick={() =>
+                            pushToast("Vertex edit is disabled in Phase 1 (read-only).", {
+                              type: "warning",
+                            })
+                          }
+                          disabled
+                          title="Vertex edit is disabled in Phase 1 (read-only)."
                         >
                           Remove
                         </button>

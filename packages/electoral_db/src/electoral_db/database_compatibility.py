@@ -120,8 +120,24 @@ def project_application_sql(
     return prefix + " " + statement, votes
 
 
+# Schema/vote source shape is fixed for a running process; cache to avoid
+# information_schema and existence probes on every analytics statement.
+_PARTY_VOTE_MODE_CACHE: str | None = None
+_SCHEMA_MODE_CACHE: str | None = None
+
+
+def clear_compatibility_caches() -> None:
+    """Reset process-local detection caches (tests / rare schema switches)."""
+    global _PARTY_VOTE_MODE_CACHE, _SCHEMA_MODE_CACHE
+    _PARTY_VOTE_MODE_CACHE = None
+    _SCHEMA_MODE_CACHE = None
+
+
 async def detect_party_vote_mode(connection) -> str:
     """Return ``nf``, ``legacy``, or ``none`` based on loaded vote material."""
+    global _PARTY_VOTE_MODE_CACHE
+    if _PARTY_VOTE_MODE_CACHE is not None:
+        return _PARTY_VOTE_MODE_CACHE
     # Catalog existence must be checked before referencing optional relations.
     catalog = await connection.exec_driver_sql("""
         SELECT to_regclass('public.booth_votes') IS NOT NULL AS has_nf,
@@ -130,6 +146,7 @@ async def detect_party_vote_mode(connection) -> str:
                   AND column_name='votes_bjp') AS has_legacy_col
     """)
     row = catalog.mappings().one()
+    mode = 'none'
     if row['has_legacy_col']:
         present = await connection.exec_driver_sql("""SELECT EXISTS (
             SELECT 1 FROM public.booth_results
@@ -137,19 +154,25 @@ async def detect_party_vote_mode(connection) -> str:
                OR votes_samajwadi IS NOT NULL OR votes_bsp IS NOT NULL
             LIMIT 1)""")
         if present.scalar():
-            return 'legacy'
-    if row['has_nf']:
+            mode = 'legacy'
+    if mode == 'none' and row['has_nf']:
         present = await connection.exec_driver_sql('SELECT EXISTS (SELECT 1 FROM public.booth_votes LIMIT 1)')
         if present.scalar():
-            return 'nf'
-    return 'none'
+            mode = 'nf'
+    _PARTY_VOTE_MODE_CACHE = mode
+    return mode
 
 
 async def detect_schema_mode(connection) -> str:
+    global _SCHEMA_MODE_CACHE
+    if _SCHEMA_MODE_CACHE is not None:
+        return _SCHEMA_MODE_CACHE
     result = await connection.exec_driver_sql("""SELECT EXISTS (
         SELECT 1 FROM information_schema.columns WHERE table_schema='public'
         AND table_name='districts' AND column_name='state_name')""")
-    return 'legacy' if result.scalar() else 'nf'
+    mode = 'legacy' if result.scalar() else 'nf'
+    _SCHEMA_MODE_CACHE = mode
+    return mode
 
 
 async def require_verified_party_votes(connection) -> None:

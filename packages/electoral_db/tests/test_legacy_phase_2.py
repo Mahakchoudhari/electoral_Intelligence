@@ -4,7 +4,11 @@ import subprocess,sys
 from unittest.mock import AsyncMock
 from electoral_db import models
 from electoral_db.legacy_models import Base as LegacyBase
-from electoral_db.database_compatibility import detect_party_vote_mode,project_application_sql
+from electoral_db.database_compatibility import (
+  clear_compatibility_caches,
+  detect_party_vote_mode,
+  project_application_sql,
+)
 
 class CurrentLegacyModelsTests(unittest.TestCase):
  def test_current_catalog_import_before_public_models(self):
@@ -23,6 +27,10 @@ class CurrentLegacyModelsTests(unittest.TestCase):
   self.assertEqual(actual,sql);self.assertTrue(needs)
 
 class SafeOptionalTableDetectionTests(unittest.IsolatedAsyncioTestCase):
+ def setUp(self):
+  clear_compatibility_caches()
+ def tearDown(self):
+  clear_compatibility_caches()
  async def test_absent_normalized_table_is_not_queried(self):
   class Catalog:
    def mappings(self):return self
@@ -38,5 +46,13 @@ class SafeOptionalTableDetectionTests(unittest.IsolatedAsyncioTestCase):
    def mappings(self):return self
    def one(self):return {'has_nf':False,'has_legacy_col':False}
   connection=AsyncMock();connection.exec_driver_sql.return_value=Catalog()
+  self.assertEqual(await detect_party_vote_mode(connection),'none')
+  self.assertEqual(connection.exec_driver_sql.await_count,1)
+ async def test_party_vote_mode_is_cached_for_process(self):
+  class Catalog:
+   def mappings(self):return self
+   def one(self):return {'has_nf':False,'has_legacy_col':False}
+  connection=AsyncMock();connection.exec_driver_sql.return_value=Catalog()
+  self.assertEqual(await detect_party_vote_mode(connection),'none')
   self.assertEqual(await detect_party_vote_mode(connection),'none')
   self.assertEqual(connection.exec_driver_sql.await_count,1)

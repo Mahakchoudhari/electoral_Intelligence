@@ -1,9 +1,9 @@
 /**
  * Root Admin Service Adapter.
  *
- * User & Access Management talks to the live Analytics Backend Root Admin APIs.
- * All other Root Admin modules continue using local mock repositories until
- * separately integrated.
+ * Phase 1 live modules: dashboard, users/RBAC, districts, constituencies,
+ * localities (villages), GIS boundaries (read-only).
+ * Remaining modules (polling, elections, imports, DQ, settings demos) still use mocks.
  */
 
 import { buildAnalyticsApiUrl } from "../../../app/config/env.js";
@@ -219,39 +219,7 @@ export function computeDataQualityIssues(state = getMockState()) {
 }
 
 export async function fetchDashboardSummary() {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    const activeUsers = s.users.filter((u) => u.is_active && !u.is_blocked).length;
-    const blockedUsers = s.users.filter((u) => u.is_blocked).length;
-    const issues = computeDataQualityIssues(s);
-    const openIssues = issues.filter((i) => !i.resolved);
-
-    return clone({
-      metrics: {
-        totalUsers: s.users.length,
-        activeUsers,
-        blockedUsers,
-        mustChangePassword: s.users.filter((u) => u.must_change_password).length,
-        districts: s.districts.length,
-        constituencies: s.acs.length,
-        villages: s.villages.length,
-        urbanWards: s.urbanWards.length,
-        boundaries: s.villageBoundaries.length,
-        pollingStations: s.pollingStations.length,
-        electionBooths: s.electionBooths.length,
-        elections: s.elections.length,
-        parties: s.parties.length,
-        candidates: s.candidates.length,
-        boothResults: s.boothResults.length,
-        openQualityIssues: openIssues.length,
-        errorQualityIssues: openIssues.filter((i) => i.severity === "ERROR").length,
-        importBatches: s.importBatches.length,
-      },
-      recentActivity: s.auditLogs.slice(0, 8),
-      recentBatches: s.importBatches.slice(0, 4),
-      topIssues: openIssues.slice(0, 5),
-    });
-  });
+  return rootAdminRequest("/api/root-admin/dashboard/summary");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -368,319 +336,195 @@ export async function bulkBlockUsers(pids, block = true) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Geography & GIS                                                            */
+/* Geography & GIS — LIVE Phase 1 APIs                                        */
 /* -------------------------------------------------------------------------- */
 
+function geographySearchParams(params = {}) {
+  const search = new URLSearchParams();
+  if (params.q) search.set("q", params.q);
+  if (params.state_code && params.state_code !== "ALL") search.set("state_code", params.state_code);
+  if (params.district_code != null && params.district_code !== "" && params.district_code !== "ALL") {
+    search.set("district_code", String(params.district_code));
+  }
+  if (params.ac_no != null && params.ac_no !== "" && params.ac_no !== "ALL") {
+    search.set("ac_no", String(params.ac_no));
+  }
+  if (params.type) search.set("type", params.type);
+  search.set("page", String(params.page || 1));
+  search.set("page_size", String(params.page_size || 100));
+  return search.toString();
+}
+
+/** @deprecated Prefer listDistricts / listConstituencies / listLocalities / listBoundaries */
 export async function listGeographyData() {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    return clone({
-      states: s.states,
-      districts: s.districts,
-      acs: s.acs,
-      villages: s.villages,
-      urbanWards: s.urbanWards,
-      villageBoundaries: s.villageBoundaries,
-      boundaryCsvMatches: s.boundaryCsvMatches,
-    });
+  const [districts, constituencies, localities, boundaries] = await Promise.all([
+    listDistricts({ page_size: 100 }),
+    listConstituencies({ page_size: 100 }),
+    listLocalities({ type: "village", page_size: 100 }),
+    listBoundaries({ page_size: 100 }),
+  ]);
+  return {
+    states: districts.states || [],
+    districts: districts.items || [],
+    acs: constituencies.items || [],
+    villages: localities.items || [],
+    urbanWards: [],
+    urbanWardsAvailable: false,
+    villageBoundaries: boundaries.items || [],
+    boundaryCsvMatches: [],
+  };
+}
+
+export async function listDistricts(params = {}) {
+  const query = geographySearchParams(params);
+  return rootAdminRequest(`/api/root-admin/districts?${query}`);
+}
+
+export async function getDistrict(districtCode) {
+  return rootAdminRequest(`/api/root-admin/districts/${encodeURIComponent(districtCode)}`);
+}
+
+export async function updateDistrict(districtCode, payload) {
+  const body = {
+    name: payload.name,
+    state_code: payload.state_code != null && payload.state_code !== "" ? String(payload.state_code) : undefined,
+    state_name: payload.state_name || undefined,
+  };
+  if (payload.district_lgd === "" || payload.district_lgd == null) {
+    body.clear_district_lgd = true;
+  } else {
+    body.district_lgd = Number(payload.district_lgd);
+  }
+  return rootAdminRequest(`/api/root-admin/districts/${encodeURIComponent(districtCode)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
   });
 }
 
 export async function saveDistrict(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const code = Number(payload.district_code);
-    const lgd = payload.district_lgd ? Number(payload.district_lgd) : null;
-    const name = String(payload.name || "").trim();
-    if (!Number.isInteger(code) || code <= 0) throw new Error("district_code must be a positive integer.");
-    if (!name) throw new Error("District name is required.");
+  if (!isEdit) {
+    throw new Error(
+      "District create is disabled: gis_boundary is NOT NULL and empty polygons are forbidden."
+    );
+  }
+  return updateDistrict(payload.district_code, payload);
+}
 
-    const s = getMockState();
-    if (!isEdit && s.districts.some((d) => d.district_code === code)) {
-      throw new Error(`District code ${code} already exists.`);
-    }
-    if (
-      lgd !== null &&
-      s.districts.some((d) => d.district_lgd === lgd && d.district_code !== code)
-    ) {
-      throw new Error(`district_lgd ${lgd} must be unique.`);
-    }
+export async function listConstituencies(params = {}) {
+  const query = geographySearchParams(params);
+  return rootAdminRequest(`/api/root-admin/constituencies?${query}`);
+}
 
-    const existing = s.districts.find((d) => d.district_code === code);
-    const record = {
-      district_code: code,
-      district_lgd: lgd,
-      name,
-      state_code: Number(payload.state_code || 9),
-      gis_boundary: existing?.gis_boundary || null,
-      source_properties: existing?.source_properties || { demo: true },
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit) {
-        const idx = draft.districts.findIndex((d) => d.district_code === code);
-        if (idx >= 0) draft.districts[idx] = record;
-      } else {
-        draft.districts.push(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "DISTRICT_UPDATE" : "DISTRICT_CREATE",
-      entity_type: "district",
-      entity_id: code,
-      entity_label: `${name} (${code})`,
-      previous_value: existing || null,
-      updated_value: { district_code: code, district_lgd: lgd, name, state_code: record.state_code },
-      notes: isEdit ? "Updated district record." : "Created synthetic district.",
-    });
-
-    return clone(record);
-  });
+export async function getConstituency(acNo) {
+  return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(acNo)}`);
 }
 
 export async function saveConstituency(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const acNo = Number(payload.ac_no);
-    const districtCode = Number(payload.district_code);
-    const name = String(payload.name || "").trim();
-    if (!Number.isInteger(acNo) || acNo <= 0) throw new Error("ac_no must be a positive integer.");
-    if (!name) throw new Error("Constituency name is required.");
-    if (!districtCode) throw new Error("district_code is required.");
+  const name = String(payload.name || "").trim();
+  const districtCode = Number(payload.district_code);
+  if (!name) throw new Error("Constituency name is required.");
+  if (!districtCode) throw new Error("district_code is required.");
 
-    const s = getMockState();
-    if (!isEdit && s.acs.some((a) => a.ac_no === acNo)) {
-      throw new Error(`AC #${acNo} already exists.`);
-    }
+  const lat = payload.lat !== undefined && payload.lat !== "" ? Number(payload.lat) : null;
+  const lng = payload.lng !== undefined && payload.lng !== "" ? Number(payload.lng) : null;
+  const body = {
+    name,
+    district_code: districtCode,
+    geojson_name: String(payload.geojson_name || "").trim() || undefined,
+    lat: Number.isFinite(lat) ? lat : undefined,
+    lng: Number.isFinite(lng) ? lng : undefined,
+  };
 
-    const existing = s.acs.find((a) => a.ac_no === acNo);
-    const lng = payload.lng !== undefined && payload.lng !== "" ? Number(payload.lng) : null;
-    const lat = payload.lat !== undefined && payload.lat !== "" ? Number(payload.lat) : null;
-    const location =
-      Number.isFinite(lng) && Number.isFinite(lat)
-        ? { type: "Point", coordinates: [lng, lat] }
-        : existing?.location || null;
-
-    const record = {
-      ac_no: acNo,
-      name,
-      district_code: districtCode,
-      geojson_name: String(payload.geojson_name || name.toUpperCase().replace(/\s+/g, "_")),
-      location,
-      gis_boundary: existing?.gis_boundary || null,
-      geojson_properties: existing?.geojson_properties || { demo: true },
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit) {
-        const idx = draft.acs.findIndex((a) => a.ac_no === acNo);
-        if (idx >= 0) draft.acs[idx] = record;
-      } else {
-        draft.acs.push(record);
-      }
+  if (isEdit) {
+    return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(payload.ac_no)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
     });
+  }
 
-    recordAuditEntry({
-      action: isEdit ? "AC_UPDATE" : "AC_CREATE",
-      entity_type: "ac",
-      entity_id: acNo,
-      entity_label: `AC ${acNo} · ${name}`,
-      previous_value: existing ? { name: existing.name, district_code: existing.district_code } : null,
-      updated_value: { ac_no: acNo, name, district_code: districtCode },
-      notes: isEdit ? "Updated assembly constituency." : "Created assembly constituency.",
-    });
-
-    return clone(record);
+  const acNo = Number(payload.ac_no);
+  if (!Number.isInteger(acNo) || acNo <= 0) throw new Error("ac_no must be a positive integer.");
+  return rootAdminRequest("/api/root-admin/constituencies", {
+    method: "POST",
+    body: JSON.stringify({ ...body, ac_no: acNo }),
   });
+}
+
+export async function listLocalities(params = {}) {
+  const query = geographySearchParams({ ...params, type: params.type || "village" });
+  return rootAdminRequest(`/api/root-admin/localities?${query}`);
+}
+
+export async function getLocality(villageId) {
+  return rootAdminRequest(`/api/root-admin/localities/${encodeURIComponent(villageId)}`);
 }
 
 export async function saveVillage(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const acNo = Number(payload.ac_no);
-    const name = String(payload.name || "").trim();
-    if (!acNo) throw new Error("ac_no is required.");
-    if (!name) throw new Error("Village name is required.");
+  const name = String(payload.name || "").trim();
+  if (!name) throw new Error("Village name is required.");
 
-    const s = getMockState();
-    const villageId = isEdit ? Number(payload.village_id) : nextNumericId(s.villages, "village_id");
-    const villageCode = String(payload.village_code || "").trim() || null;
-
-    if (
-      villageCode &&
-      s.villages.some((v) => v.village_code === villageCode && v.village_id !== villageId)
-    ) {
-      throw new Error(`village_code "${villageCode}" must be unique.`);
-    }
-
-    const existing = s.villages.find((v) => v.village_id === villageId);
-    const record = {
-      village_id: villageId,
-      ac_no: acNo,
+  if (isEdit) {
+    const villageId = Number(payload.village_id);
+    if (!villageId) throw new Error("village_id is required for edit.");
+    const body = {
       name,
-      village_code: villageCode,
-      village_lgd: payload.village_lgd ? Number(payload.village_lgd) : null,
-      habitation_status: payload.habitation_status || "INHABITED",
-      sentiment: payload.sentiment || "NEUTRAL",
-      normalized_name: name.toUpperCase().replace(/\s+/g, " ").trim(),
-      identity_disambiguator: String(payload.identity_disambiguator || "").trim(),
-      location: existing?.location || null,
-      gis_object: existing?.gis_object || null,
+      sentiment: payload.sentiment || undefined,
     };
-
-    mutateMockState((draft) => {
-      if (isEdit) {
-        const idx = draft.villages.findIndex((v) => v.village_id === villageId);
-        if (idx >= 0) draft.villages[idx] = record;
-      } else {
-        draft.villages.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "VILLAGE_UPDATE" : "VILLAGE_CREATE",
-      entity_type: "village",
-      entity_id: villageId,
-      entity_label: `${name} (AC ${acNo})`,
-      previous_value: existing ? { name: existing.name, village_code: existing.village_code } : null,
-      updated_value: { village_id: villageId, name, ac_no: acNo, village_code: villageCode },
-      notes: isEdit ? "Updated village record." : "Created village locality.",
-    });
-
-    return clone(record);
-  });
-}
-
-export async function saveUrbanWard(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const acNo = Number(payload.ac_no);
-    const wardName = String(payload.ward_name || "").trim();
-    if (!acNo) throw new Error("ac_no is required.");
-    if (!wardName) throw new Error("ward_name is required.");
-
-    const s = getMockState();
-    const wardId = isEdit ? Number(payload.ward_id) : nextNumericId(s.urbanWards, "ward_id");
-    const wardCode = String(payload.ward_code || "").trim() || null;
-
-    if (
-      wardCode &&
-      s.urbanWards.some((w) => w.ward_code === wardCode && w.ward_id !== wardId)
-    ) {
-      throw new Error(`ward_code "${wardCode}" must be unique.`);
+    if (payload.village_code === "" || payload.village_code == null) {
+      body.clear_village_code = true;
+    } else {
+      body.village_code = String(payload.village_code).trim();
     }
+    return rootAdminRequest(`/api/root-admin/localities/${encodeURIComponent(villageId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
 
-    const existing = s.urbanWards.find((w) => w.ward_id === wardId);
-    const record = {
-      ward_id: wardId,
+  const acNo = Number(payload.ac_no);
+  if (!acNo) throw new Error("ac_no is required.");
+  return rootAdminRequest("/api/root-admin/localities", {
+    method: "POST",
+    body: JSON.stringify({
+      name,
       ac_no: acNo,
-      ward_no: String(payload.ward_no || "").trim() || null,
-      ward_name: wardName,
-      ward_code: wardCode,
-      ward_lgd: payload.ward_lgd ? Number(payload.ward_lgd) : null,
-      municipality: String(payload.municipality || "").trim() || null,
-      location: existing?.location || null,
-      gis_boundary: existing?.gis_boundary || null,
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit) {
-        const idx = draft.urbanWards.findIndex((w) => w.ward_id === wardId);
-        if (idx >= 0) draft.urbanWards[idx] = record;
-      } else {
-        draft.urbanWards.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "WARD_UPDATE" : "WARD_CREATE",
-      entity_type: "urban_ward",
-      entity_id: wardId,
-      entity_label: `${wardName} (AC ${acNo})`,
-      previous_value: existing ? { ward_name: existing.ward_name, ward_code: existing.ward_code } : null,
-      updated_value: { ward_id: wardId, ward_name: wardName, ac_no: acNo, ward_code: wardCode },
-      notes: isEdit ? "Updated urban ward record." : "Created urban ward locality.",
-    });
-
-    return clone(record);
+      village_code: String(payload.village_code || "").trim() || undefined,
+      sentiment: payload.sentiment || undefined,
+    }),
   });
 }
 
-export async function getBoundaryById(objectid) {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    const id = Number(objectid);
-    const boundary = s.villageBoundaries.find((b) => b.objectid === id);
-    if (!boundary) throw new Error(`Boundary objectid=${objectid} not found.`);
-    return clone({
-      boundary,
-      allBoundaries: s.villageBoundaries,
-      strictGeometryValidation: s.settings.strict_geometry_validation,
-      villages: s.villages,
-      acs: s.acs,
-    });
-  });
+export async function saveUrbanWard() {
+  throw new Error("Urban wards are unavailable: urban_wards table not in active schema.");
 }
 
-export async function saveBoundary(payload, isEdit = true) {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    const objectid = isEdit
-      ? Number(payload.objectid)
-      : nextNumericId(s.villageBoundaries, "objectid");
+export async function listBoundaries(params = {}) {
+  const query = geographySearchParams(params);
+  return rootAdminRequest(`/api/root-admin/boundaries?${query}`);
+}
 
-    const geoCheck = validateGeoJsonGeometry(payload.gis_object);
-    if (s.settings.strict_geometry_validation && !geoCheck.valid) {
-      throw new Error(geoCheck.errors[0] || "Geometry validation failed.");
-    }
+export async function getBoundaryById(objectid, { include_geojson = "full" } = {}) {
+  const search = new URLSearchParams({ include_geojson });
+  const detail = await rootAdminRequest(
+    `/api/root-admin/boundaries/${encodeURIComponent(objectid)}?${search.toString()}`
+  );
+  // Lightweight companion lists for editor dropdowns (metadata only)
+  const [boundaries, localities, constituencies] = await Promise.all([
+    listBoundaries({ page_size: 100 }),
+    listLocalities({ type: "village", page_size: 100 }),
+    listConstituencies({ page_size: 100 }),
+  ]);
+  return {
+    ...detail,
+    allBoundaries: boundaries.items || [],
+    villages: localities.items || [],
+    acs: constituencies.items || [],
+    read_only: true,
+  };
+}
 
-    const existing = s.villageBoundaries.find((b) => b.objectid === objectid);
-    const record = {
-      objectid,
-      village_id: payload.village_id ? Number(payload.village_id) : null,
-      ac_no: payload.ac_no ? Number(payload.ac_no) : null,
-      v_lgd: payload.v_lgd ? Number(payload.v_lgd) : null,
-      name: String(payload.name || "").trim() || `Boundary #${objectid}`,
-      alternate_name: String(payload.alternate_name || "").trim() || null,
-      gis_object: clone(payload.gis_object),
-      source_properties: {
-        ...(existing?.source_properties || { srid: 4326, source: "Root Admin GIS Editor" }),
-        validated: geoCheck.valid,
-        last_edited_at: new Date().toISOString(),
-      },
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit && existing) {
-        const idx = draft.villageBoundaries.findIndex((b) => b.objectid === objectid);
-        draft.villageBoundaries[idx] = record;
-      } else {
-        draft.villageBoundaries.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "GIS_BOUNDARY_UPDATE" : "GIS_BOUNDARY_CREATE",
-      entity_type: "village_boundary",
-      entity_id: objectid,
-      entity_label: `${record.name} (#${objectid})`,
-      previous_value: existing
-        ? {
-            name: existing.name,
-            village_id: existing.village_id,
-            ac_no: existing.ac_no,
-            type: existing.gis_object?.type,
-          }
-        : null,
-      updated_value: {
-        name: record.name,
-        village_id: record.village_id,
-        ac_no: record.ac_no,
-        type: record.gis_object?.type,
-        vertex_count: geoCheck.vertexCount,
-      },
-      notes: "Saved GeoJSON boundary edits in mock GIS repository.",
-    });
-
-    return clone(record);
-  });
+export async function saveBoundary() {
+  throw new Error("GIS boundary create/update is disabled in Phase 1 (read-only).");
 }
 
 /* -------------------------------------------------------------------------- */

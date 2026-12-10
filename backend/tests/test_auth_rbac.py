@@ -96,6 +96,8 @@ class BackendRbacTests(unittest.TestCase):
 
         self.analytics_app.dependency_overrides[self.backend_main.get_database_session] = _override_analytics_db
         self.caller_app.dependency_overrides[self.caller_routes.get_database_session] = _override_caller_db
+        # Auth dependencies open ephemeral runtime.session() checkouts.
+        self.analytics_app.state.database_runtime = _DummyRuntime()
         self.caller_app.state.database_runtime = _DummyRuntime()
         self.analytics_client = TestClient(self.analytics_app)
         self.caller_client = TestClient(self.caller_app)
