@@ -1,5 +1,15 @@
 """Root Admin request/response schemas — domain modules with stable re-exports."""
 
+from .elections import (
+    CandidateCreateIn,
+    CandidateUpdateIn,
+    ElectionCreateIn,
+    ElectionUpdateIn,
+    NominationCreateIn,
+    NominationUpdateIn,
+    PartyCreateIn,
+    PartyUpdateIn,
+)
 from .geography import (
     ConstituencyCreateIn,
     ConstituencyUpdateIn,
@@ -34,13 +44,21 @@ from .users import (
 __all__ = [
     "AccountStatusFilter",
     "BlockUserIn",
+    "CandidateCreateIn",
+    "CandidateUpdateIn",
     "ConstituencyCreateIn",
     "ConstituencyUpdateIn",
     "CredentialStatusFilter",
     "DistrictUpdateIn",
     "ElectionBoothCreateIn",
     "ElectionBoothUpdateIn",
+    "ElectionCreateIn",
+    "ElectionUpdateIn",
     "InterfaceName",
+    "NominationCreateIn",
+    "NominationUpdateIn",
+    "PartyCreateIn",
+    "PartyUpdateIn",
     "PasswordChangeIn",
     "PollingStationCreateIn",
     "PollingStationUpdateIn",

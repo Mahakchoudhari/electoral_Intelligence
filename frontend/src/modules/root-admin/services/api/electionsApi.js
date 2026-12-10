@@ -1,294 +1,115 @@
 /**
- * Elections, parties, candidates, results — mock-backed until Phase 4/5 live APIs.
+ * Elections master-data client — live Root Admin APIs.
+ *
+ * Parties/candidates/results helpers that still need mock fallthrough for
+ * Phase 5+ remain re-exported from sibling domain clients where applicable.
  */
 
-import {
-  getMockState,
-  mutateMockState,
-  nextNumericId,
-  recordAuditEntry,
-  withSimulatedDelay,
-} from "../../mocks/mockRepository.js";
+import { geographySearchParams, rootAdminRequest } from "./http.js";
 
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
+function electionsSearchParams(params = {}) {
+  const search = new URLSearchParams(geographySearchParams(params));
+  if (params.election_year != null && params.election_year !== "" && params.election_year !== "ALL") {
+    search.set("election_year", String(params.election_year));
+  }
+  if (params.election_type && params.election_type !== "ALL") {
+    search.set("election_type", String(params.election_type).toLowerCase());
+  }
+  return search.toString();
 }
 
-export async function listElectoralData() {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    return clone({
-      elections: s.elections,
-      parties: s.parties,
-      candidates: s.candidates,
-      electionCandidates: s.electionCandidates,
-      boothResults: s.boothResults,
-      boothVotes: s.boothVotes,
-      electionBooths: s.electionBooths,
-      pollingStations: s.pollingStations,
-      acs: s.acs,
-      importBatches: s.importBatches,
-    });
-  });
+export async function listElections(params = {}) {
+  const query = electionsSearchParams(params);
+  return rootAdminRequest(`/api/root-admin/elections?${query}`);
 }
 
+export async function getElection(electionId) {
+  return rootAdminRequest(`/api/root-admin/elections/${encodeURIComponent(electionId)}`);
+}
+
+/** Detail payload used by ElectionDetailPage — coverage counts only (no mock bags). */
 export async function getElectionDetail(electionId) {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    const id = Number(electionId);
-    const election = s.elections.find((e) => e.election_id === id);
-    if (!election) throw new Error(`Election id=${electionId} not found.`);
-
-    const booths = s.electionBooths.filter((b) => b.election_id === id);
-    const boothIds = new Set(booths.map((b) => b.booth_id));
-    const results = s.boothResults.filter((r) => boothIds.has(r.booth_id));
-    const nominations = s.electionCandidates.filter((ec) => ec.election_id === id);
-    const batches = s.importBatches.filter((b) => b.election_id === id);
-
-    return clone({
-      election,
-      booths,
-      results,
-      nominations,
-      batches,
-      parties: s.parties,
-      candidates: s.candidates,
-      acs: s.acs,
-      pollingStations: s.pollingStations,
-    });
-  });
+  const election = await getElection(electionId);
+  return {
+    election,
+    booth_count: election.booth_count,
+    ac_count: election.ac_count,
+    result_count: election.result_count,
+    nomination_count: election.nomination_count,
+    year_type_locked: election.year_type_locked,
+    deletion_allowed: false,
+  };
 }
 
 export async function saveElection(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const year = Number(payload.election_year);
-    const type = String(payload.election_type || "").trim();
-    const name = String(payload.election_name || "").trim();
-    if (!Number.isInteger(year) || year < 1950 || year > 2100) {
-      throw new Error("election_year must be a valid 4-digit year.");
-    }
-    if (!type) throw new Error("election_type is required.");
-    if (!name) throw new Error("election_name is required.");
+  const year = Number(payload.election_year);
+  const type = String(payload.election_type || "").trim().toLowerCase();
+  const nameRaw = payload.election_name;
+  const name = nameRaw === undefined || nameRaw === null ? undefined : String(nameRaw).trim();
 
-    const s = getMockState();
-    const electionId = isEdit ? Number(payload.election_id) : nextNumericId(s.elections, "election_id");
-    if (
-      s.elections.some(
-        (e) =>
-          e.election_year === year &&
-          e.election_type === type &&
-          e.election_name === name &&
-          e.election_id !== electionId
-      )
-    ) {
-      throw new Error("An election with this year, type, and name already exists.");
-    }
+  if (!Number.isInteger(year) || year < 1950 || year > 2100) {
+    throw new Error("election_year must be a valid 4-digit year.");
+  }
+  if (!type) throw new Error("election_type is required.");
 
-    const existing = s.elections.find((e) => e.election_id === electionId);
-    const record = {
-      election_id: electionId,
+  if (isEdit) {
+    const electionId = Number(payload.election_id);
+    if (!electionId) throw new Error("election_id is required for edit.");
+    const body = {};
+    if (payload.year_type_locked) {
+      // Only name is mutable when historical booths/results exist.
+      if (name !== undefined) body.election_name = name || null;
+    } else {
+      body.election_year = year;
+      body.election_type = type;
+      if (name !== undefined) body.election_name = name || null;
+    }
+    return rootAdminRequest(`/api/root-admin/elections/${encodeURIComponent(electionId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  return rootAdminRequest("/api/root-admin/elections", {
+    method: "POST",
+    body: JSON.stringify({
       election_year: year,
       election_type: type,
-      election_name: name,
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit && existing) {
-        const idx = draft.elections.findIndex((e) => e.election_id === electionId);
-        draft.elections[idx] = record;
-      } else {
-        draft.elections.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "ELECTION_UPDATE" : "ELECTION_CREATE",
-      entity_type: "election",
-      entity_id: electionId,
-      entity_label: `${name} (${year})`,
-      previous_value: existing || null,
-      updated_value: record,
-      notes: isEdit ? "Updated election dataset." : "Created synthetic election dataset.",
-    });
-
-    return clone(record);
+      election_name: name || null,
+    }),
   });
 }
 
-export async function saveParty(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const name = String(payload.name || "").trim();
-    const abbreviation = String(payload.abbreviation || "").trim().toUpperCase();
-    if (!name) throw new Error("Party name is required.");
-    if (!abbreviation) throw new Error("Party abbreviation is required.");
-
-    const s = getMockState();
-    const partyId = isEdit ? Number(payload.party_id) : nextNumericId(s.parties, "party_id");
-    if (s.parties.some((p) => p.abbreviation.toUpperCase() === abbreviation && p.party_id !== partyId)) {
-      throw new Error(`Abbreviation "${abbreviation}" must be unique.`);
-    }
-
-    const existing = s.parties.find((p) => p.party_id === partyId);
-    const record = { party_id: partyId, name, abbreviation };
-
-    mutateMockState((draft) => {
-      if (isEdit && existing) {
-        const idx = draft.parties.findIndex((p) => p.party_id === partyId);
-        draft.parties[idx] = record;
-      } else {
-        draft.parties.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "PARTY_UPDATE" : "PARTY_CREATE",
-      entity_type: "party",
-      entity_id: partyId,
-      entity_label: `${name} [${abbreviation}]`,
-      previous_value: existing || null,
-      updated_value: record,
-      notes: isEdit ? "Updated political party." : "Created political party.",
-    });
-
-    return clone(record);
-  });
+/** @deprecated Prefer listElections / listParties / listCandidates. Kept for transitional callers. */
+export async function listElectoralData() {
+  const [elections, parties, candidates, nominations] = await Promise.all([
+    listElections({ page: 1, page_size: 100 }),
+    rootAdminRequest(`/api/root-admin/parties?${geographySearchParams({ page: 1, page_size: 100 })}`),
+    rootAdminRequest(`/api/root-admin/candidates?${geographySearchParams({ page: 1, page_size: 100 })}`),
+    rootAdminRequest(`/api/root-admin/nominations?${geographySearchParams({ page: 1, page_size: 100 })}`),
+  ]);
+  return {
+    elections: elections.items || [],
+    parties: parties.items || [],
+    candidates: candidates.items || [],
+    electionCandidates: nominations.items || [],
+    boothResults: [],
+    boothVotes: [],
+    electionBooths: [],
+    pollingStations: [],
+    acs: [],
+    importBatches: [],
+    schema_notes: {
+      parties_empty_is_valid: true,
+      candidates_empty_is_valid: true,
+      historical_votes_source: "booth_results",
+    },
+  };
 }
 
-export async function saveCandidateNomination(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const candidateName = String(payload.candidate_name || "").trim();
-    const electionId = Number(payload.election_id);
-    const acNo = Number(payload.ac_no);
-    const partyId = payload.party_id ? Number(payload.party_id) : null;
-    const votesReceived =
-      payload.votes_received !== "" && payload.votes_received !== null && payload.votes_received !== undefined
-        ? Number(payload.votes_received)
-        : null;
-
-    if (!candidateName) throw new Error("Candidate name is required.");
-    if (!electionId) throw new Error("election_id is required.");
-    if (!acNo) throw new Error("ac_no is required.");
-    if (votesReceived !== null && (Number.isNaN(votesReceived) || votesReceived < 0)) {
-      throw new Error("votes_received must be >= 0.");
-    }
-
-    const s = getMockState();
-    let candidateId = payload.candidate_id ? Number(payload.candidate_id) : null;
-    if (!candidateId) {
-      const existingCandidate = s.candidates.find(
-        (c) => c.name.toLowerCase() === candidateName.toLowerCase()
-      );
-      candidateId = existingCandidate
-        ? existingCandidate.candidate_id
-        : nextNumericId(s.candidates, "candidate_id");
-    }
-
-    const ecId = isEdit
-      ? Number(payload.election_candidate_id)
-      : nextNumericId(s.electionCandidates, "election_candidate_id");
-    const party = s.parties.find((p) => p.party_id === partyId);
-    const sourceLabel =
-      String(payload.source_candidate_label || "").trim() ||
-      `${candidateName.toUpperCase()} [${party?.abbreviation || "IND"}]`;
-
-    const existingEc = s.electionCandidates.find((ec) => ec.election_candidate_id === ecId);
-    const record = {
-      election_candidate_id: ecId,
-      election_id: electionId,
-      ac_no: acNo,
-      candidate_id: candidateId,
-      party_id: partyId,
-      source_candidate_label: sourceLabel,
-      votes_received: votesReceived,
-    };
-
-    mutateMockState((draft) => {
-      const candIdx = draft.candidates.findIndex((c) => c.candidate_id === candidateId);
-      if (candIdx >= 0) {
-        draft.candidates[candIdx].name = candidateName;
-      } else {
-        draft.candidates.push({ candidate_id: candidateId, name: candidateName });
-      }
-      if (isEdit && existingEc) {
-        const idx = draft.electionCandidates.findIndex((ec) => ec.election_candidate_id === ecId);
-        draft.electionCandidates[idx] = record;
-      } else {
-        draft.electionCandidates.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "CANDIDATE_UPDATE" : "CANDIDATE_CREATE",
-      entity_type: "election_candidate",
-      entity_id: ecId,
-      entity_label: `${candidateName} (AC ${acNo})`,
-      previous_value: existingEc || null,
-      updated_value: record,
-      notes: isEdit ? "Updated candidate nomination." : "Created candidate nomination.",
-    });
-
-    return clone(record);
-  });
-}
-
-export async function saveBoothResult(payload) {
-  return withSimulatedDelay(() => {
-    const boothId = Number(payload.booth_id);
-    const electors = Number(payload.electors);
-    const votesPolled = Number(payload.votes_polled);
-    const validVotes = Number(payload.valid_votes);
-    const votesItemised = Number(payload.votes_itemised);
-    const votesOtherNota = Number(payload.votes_other_nota);
-    const votesNota = Number(payload.votes_nota);
-
-    if (!boothId) throw new Error("booth_id is required.");
-    if (
-      [electors, votesPolled, validVotes, votesItemised, votesOtherNota, votesNota].some(
-        (n) => !Number.isSafeInteger(n) || n < 0
-      )
-    ) {
-      throw new Error("All ballot counts must be non-negative integers.");
-    }
-    if (votesPolled > electors) {
-      throw new Error("votes_polled cannot exceed electors (booth_results_check).");
-    }
-    if (validVotes > votesPolled) {
-      throw new Error("valid_votes cannot exceed votes_polled (booth_results_check1).");
-    }
-
-    const shareNota = votesPolled > 0 ? Number((votesNota / votesPolled).toFixed(4)) : 0;
-    const s = getMockState();
-    const existing = s.boothResults.find((r) => r.booth_id === boothId);
-    const record = {
-      booth_id: boothId,
-      electors,
-      votes_polled: votesPolled,
-      valid_votes: validVotes,
-      votes_itemised: votesItemised,
-      votes_other_nota: votesOtherNota,
-      votes_nota: votesNota,
-      share_nota: shareNota,
-    };
-
-    mutateMockState((draft) => {
-      const idx = draft.boothResults.findIndex((r) => r.booth_id === boothId);
-      if (idx >= 0) {
-        draft.boothResults[idx] = record;
-      } else {
-        draft.boothResults.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: existing ? "BOOTH_RESULT_UPDATE" : "BOOTH_RESULT_CREATE",
-      entity_type: "booth_result",
-      entity_id: boothId,
-      entity_label: `Booth Result #${boothId}`,
-      previous_value: existing || null,
-      updated_value: record,
-      notes: "Saved booth ballot totals with SQL check constraint validation.",
-    });
-
-    return clone(record);
-  });
+/** Booth result mutations remain Phase 5 / approval-gated. */
+export async function saveBoothResult() {
+  throw new Error(
+    "Historical booth result mutation is disabled. Use the read-only Results console (Phase 5)."
+  );
 }

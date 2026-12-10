@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from .routes import dashboard, geography, gis, polling, users
+from .routes import dashboard, elections, geography, gis, polling, users
 
 router = APIRouter(prefix="/api/root-admin", tags=["Root Admin"])
 router.include_router(users.router)
@@ -12,3 +12,4 @@ router.include_router(dashboard.router)
 router.include_router(geography.router)
 router.include_router(gis.router)
 router.include_router(polling.router)
+router.include_router(elections.router)
