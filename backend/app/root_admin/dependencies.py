@@ -1,0 +1,38 @@
+"""Shared Root Admin FastAPI dependencies."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import Depends, Header, HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from electoral_db.auth import (
+    AccountBlockedError,
+    AuthConfigurationError,
+    TokenValidationError,
+    extract_bearer_token,
+    verify_root_admin_token,
+)
+
+
+async def get_database_session(request: Request) -> AsyncIterator[AsyncSession]:
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
+    async with runtime.session() as session:
+        yield session
+
+
+async def require_root_admin(
+    authorization: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        token = extract_bearer_token(authorization)
+        return await verify_root_admin_token(session, token)
+    except AuthConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
+    except (TokenValidationError, AccountBlockedError) as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

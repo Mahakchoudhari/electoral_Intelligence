@@ -1,0 +1,87 @@
+# Railway Deployment Guide (Development Branch -> NEW_PRE_PROD)
+
+This repository deploys **three independent Railway services** from a single monorepo on the `development` branch, with both backend services connecting to `NEW_PRE_PROD`.
+
+> **Important:** Do **not** store real `DATABASE_URL`, JWT secrets, webhook secrets, or LLM API keys in repository files. Configure them solely in Railway Service Variables.
+
+---
+
+## 1. Service Topology & Railway Settings
+
+Set **Root Directory = `/`** (repository root) for **all three services** so Docker builds can access `packages/electoral_db` and tracked GeoJSON files (`INDIA/INDIA_STATES.geojson`). Set each service's **Config File Path** and **Branch** (`development`) as follows:
+
+| Service | Branch | Root Directory | Config File Path | Dockerfile | Healthcheck |
+|---|---|---|---|---|---|
+| **Frontend** | `development` | `/` | `frontend/railway.toml` | `frontend/Dockerfile` | `/health` |
+| **Analytics Backend** | `development` | `/` | `backend/railway.toml` | `backend/Dockerfile` | `/health` |
+| **Caller Service** | `development` | `/` | `caller-service/railway.toml` | `caller-service/Dockerfile` | `/health` |
+
+---
+
+## 2. Build & Start Commands
+
+- **Frontend (`frontend/Dockerfile`)**
+  - Build: `npm ci` + `npm run build` (embeds `VITE_API_URL`, `VITE_GRAPHQL_API`, `VITE_CALLER_API_URL` at build time)
+  - Start: `nginx -g "daemon off;"` using `frontend/nginx.conf.template` listening on dynamic `${PORT:-8080}`, with SPA fallback (`/* -> /index.html`) and `/health` returning `200 ok`.
+- **Analytics Backend (`backend/Dockerfile`)**
+  - Build: installs `packages/electoral_db` and FastAPI/Strawberry/Uvicorn dependencies.
+  - Start: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`
+  - Health: `GET /health`
+- **Caller Service (`caller-service/Dockerfile`)**
+  - Build: installs `caller-service/requirements.txt` (including sibling `../packages/electoral_db`).
+  - Start: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8001}`
+  - Health: `GET /health` and `HEAD /health`
+
+Neither backend runs Alembic or schema DDL during startup. Schema migrations are executed separately from a full repository checkout via guarded Alembic tooling (`packages/electoral_db/alembic.ini`, `packages/electoral_db/migrations/`).
+
+---
+
+## 3. Environment Variables per Service
+
+### A. Analytics Backend (`backend`)
+
+| Variable | Required | Value / Notes |
+|---|---|---|
+| `DATABASE_URL` | Yes | `NEW_PRE_PROD` PostgreSQL URL with `sslmode=require` (use pooled or direct URL within connection limits) |
+| `AUTH_JWT_SECRET` | Yes | Random secret >= 32 chars (**must match** Caller Service `AUTH_JWT_SECRET`) |
+| `ROOT_ADMIN_JWT_SECRET` | Yes | Distinct random secret >= 32 chars (**must differ** from `AUTH_JWT_SECRET`) |
+| `CALL_WEBHOOK_SECRET` | Yes | Random bearer secret for `POST /webhooks/calls` |
+| `FRONTEND_ORIGINS` | Yes | Comma-separated Railway Frontend URL (e.g., `https://<frontend-service>.up.railway.app`) |
+| `DB_POOL_MIN_SIZE` | Recommended | `1` |
+| `DB_POOL_MAX_SIZE` | Recommended | `3` |
+| `DB_STATEMENT_CACHE_SIZE` | Recommended | `0` (required for PgBouncer / Neon pooler compatibility) |
+| `DB_CONNECT_TIMEOUT` | Recommended | `60` (accommodates Neon cold starts) |
+| `GIS_STATES_FILE` | Default set | `/app/INDIA/INDIA_STATES.geojson` (set in `backend/Dockerfile`) |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Optional external LLM key for AI agent conversational mode |
+
+### B. Caller Service (`caller-service`)
+
+| Variable | Required | Value / Notes |
+|---|---|---|
+| `DATABASE_URL` | Yes | Same `NEW_PRE_PROD` database as Analytics Backend (`sslmode=require`) |
+| `AUTH_JWT_SECRET` | Yes | **Must match** Analytics Backend `AUTH_JWT_SECRET` |
+| `CALLER_FRONTEND_ORIGINS` | Yes | Comma-separated Railway Frontend URL (e.g., `https://<frontend-service>.up.railway.app`) |
+| `DB_POOL_MIN_SIZE` | Recommended | `1` |
+| `DB_POOL_MAX_SIZE` | Recommended | `3` |
+| `DB_STATEMENT_CACHE_SIZE` | Recommended | `0` |
+| `DB_CONNECT_TIMEOUT` | Recommended | `60` |
+
+### C. Frontend (`frontend` — Build-Time Variables)
+
+| Variable | Required | Value / Notes |
+|---|---|---|
+| `VITE_API_URL` | Yes | Public Railway URL of Analytics Backend (e.g., `https://<analytics-service>.up.railway.app`) |
+| `VITE_GRAPHQL_API` | Optional | Defaults to `${VITE_API_URL}/graphql` |
+| `VITE_CALLER_API_URL` | Yes | Public Railway URL of Caller Service (e.g., `https://<caller-service>.up.railway.app`) |
+
+> Because Vite embeds `VITE_*` variables at build time, trigger a Frontend rebuild whenever backend service URLs change.
+
+---
+
+## 4. Deployment Order
+
+1. Deploy **Analytics Backend** and **Caller Service** from the `development` branch pointing to `NEW_PRE_PROD`.
+2. Verify `/health` returns `200` on both backend services.
+3. Set `VITE_API_URL`, `VITE_GRAPHQL_API`, and `VITE_CALLER_API_URL` on **Frontend** using the generated Railway backend URLs, then build/deploy **Frontend**.
+4. Update `FRONTEND_ORIGINS` (Analytics Backend) and `CALLER_FRONTEND_ORIGINS` (Caller Service) with the deployed **Frontend** origin URL (no trailing slash).
+5. Verify `/health` on Frontend and sign-in across portals.

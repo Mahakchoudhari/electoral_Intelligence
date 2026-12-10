@@ -1,0 +1,103 @@
+name: Electoral DB migration pipeline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "caller-service/**"
+      - "packages/electoral_db/**"
+      - "scripts/engineering/**"
+      - "scripts/database/**"
+      - "scripts/validation/**"
+      - ".github/workflows/electoral-db-migrate.yml"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Validate only on disposable local/CI PostGIS
+        type: choice
+        options: [validate]
+        default: validate
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: electoral-db-migrations
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate canonical legacy migration history on disposable PostGIS
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:55434/legacy_rebuild_01
+    services:
+      postgis:
+        image: postgis/postgis@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 55434:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install package and migration dependencies
+        run: python -m pip install --no-cache-dir './packages/electoral_db[migrations]'
+
+      - name: Run package and engineering regression tests
+        run: python scripts/engineering/run_regression.py
+
+      - name: Validate canonical Alembic head, manifest, and safety guards
+        run: python scripts/engineering/validate_migrations.py
+
+      - name: Reconstruct empty database from canonical legacy baseline through head
+        run: |
+          python - <<'PY'
+          import asyncio, os
+          import asyncpg
+          from alembic import command
+          from sqlalchemy.engine import make_url
+          from electoral_db.baseline import config, engine, identity, verify
+
+          async def create_db():
+              url = make_url(os.environ['DATABASE_URL'])
+              conn = await asyncpg.connect(host=url.host, port=url.port,
+                  user=url.username, password=url.password, database='postgres')
+              try:
+                  await conn.execute('CREATE DATABASE legacy_rebuild_01 TEMPLATE template0')
+              finally:
+                  await conn.close()
+
+          asyncio.run(create_db())
+          e = engine('legacy_rebuild_01')
+          with e.begin() as c:
+              c.exec_driver_sql('CREATE EXTENSION IF NOT EXISTS postgis')
+              identity(c, write=True)
+              command.upgrade(config(c, 'upgrade'), 'legacy_20261210_01')
+              verify(c)
+              command.upgrade(config(c, 'upgrade'), 'head')
+          e.dispose()
+          PY
+
+      - name: Verify revision tracking and ORM schema parity
+        run: |
+          PYTHONPATH=packages/electoral_db/src python -m electoral_db.baseline current --database legacy_rebuild_01
+          PYTHONPATH=packages/electoral_db/src python -m electoral_db.baseline check --database legacy_rebuild_01
+          electoral-db-check-schema

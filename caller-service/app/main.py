@@ -1,30 +1,30 @@
 import os
 from contextlib import asynccontextmanager
 
-import asyncpg
-from fastapi import FastAPI
+from electoral_db import DatabaseSettings, create_runtime
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .routes import router as caller_router
+from .routes import get_database_session, router as caller_router
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    database_url = os.getenv("DATABASE_URL")
-    if not database_url:
+    database_settings = DatabaseSettings.from_environment()
+    if database_settings is None:
         raise RuntimeError("DATABASE_URL must be set for the caller service")
-    pool_min_size = max(1, int(os.getenv("DB_POOL_MIN_SIZE", "1")))
-    pool_max_size = max(pool_min_size, int(os.getenv("DB_POOL_MAX_SIZE", "3")))
-    application.state.pool = await asyncpg.create_pool(
-        database_url,
-        min_size=pool_min_size,
-        max_size=pool_max_size,
-        statement_cache_size=0,
-    )
+    runtime = create_runtime(database_settings)
+    try:
+        async with runtime.engine.connect():
+            pass
+    except BaseException:
+        await runtime.dispose()
+        raise
+    application.state.database_runtime = runtime
     try:
         yield
     finally:
-        await application.state.pool.close()
+        await application.state.database_runtime.dispose()
 
 
 app = FastAPI(
@@ -35,7 +35,7 @@ app = FastAPI(
 )
 
 raw_origins = os.getenv("CALLER_FRONTEND_ORIGINS", "").strip()
-if not raw_origins or raw_origins == "*":
+if raw_origins == "*":
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -44,8 +44,11 @@ if not raw_origins or raw_origins == "*":
         allow_headers=["*"],
     )
 else:
-    origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
-    # If user provided specific origins, also ensure localhost is allowed for testing
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in raw_origins.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ] if raw_origins else ["http://127.0.0.1:5173", "http://localhost:5173"]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -53,7 +56,7 @@ else:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-app.include_router(caller_router)
+app.include_router(caller_router, dependencies=[Depends(get_database_session)])
 
 
 @app.get("/", tags=["Health"])

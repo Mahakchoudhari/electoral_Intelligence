@@ -9,10 +9,183 @@ import re
 from pathlib import Path
 from typing import Any
 
+from electoral_db.query import fetch_all, fetch_one
+from electoral_db.database_compatibility import CompatibilityDataError, detect_party_vote_mode
+
 csv.field_size_limit(10_000_000)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# Party aggregates come from the verified legacy wide vote columns.
+# Candidate-normalized compatibility remains separate; no candidate rows are inferred.
+PARTY_ABBREVS = ("BJP", "RLD", "SP", "BSP", "INC", "AAP", "AIMIM", "ASP", "IND")
+
+
+def _empty_party_map() -> dict[str, int]:
+    return {party: 0 for party in PARTY_ABBREVS}
+
+
+def _derive_party_fields(
+    party_votes: dict[str, int] | None,
+    polled: int,
+    *,
+    available: bool | None = None,
+) -> dict[str, Any]:
+    votes = dict(party_votes) if party_votes else _empty_party_map()
+    for party in PARTY_ABBREVS:
+        votes.setdefault(party, 0)
+    shares = {
+        party: round(100.0 * count / polled, 2) if polled > 0 else 0.0
+        for party, count in votes.items()
+    }
+    ranked = sorted(votes.items(), key=lambda item: -item[1])
+    winner = ranked[0][0] if ranked and ranked[0][1] > 0 else None
+    if available is None:
+        available = any(count > 0 for count in votes.values())
+    return {
+        "party_votes": votes,
+        "party_shares": shares,
+        "winner": winner,
+        "party_data_available": bool(available),
+    }
+
+
+async def _party_vote_source(session: Any) -> str:
+    """Return ``nf``, ``legacy``, or ``none`` without fabricating availability."""
+    if session is None:
+        return 'none'
+    return await detect_party_vote_mode(await session.connection())
+
+
+async def _party_votes_loaded(session: Any) -> bool:
+    """True when verified booth_votes OR populated legacy votes_* exist."""
+    return (await _party_vote_source(session)) != "none"
+
+
+_LEGACY_PARTY_COLUMNS = (
+    ("BJP", "votes_bjp"),
+    ("RLD", "votes_rld"),
+    ("SP", "votes_samajwadi"),
+    ("BSP", "votes_bsp"),
+    ("INC", "votes_inc"),
+    ("AAP", "votes_aap"),
+    ("AIMIM", "votes_aimim"),
+    ("ASP", "votes_asp"),
+    ("IND", "votes_ind"),
+)
+
+
+async def _party_totals_by_key(
+    session: Any,
+    *,
+    group_by: str,
+    election_year: int | None = None,
+    ac_no: str | None = None,
+    village_ids: list[int] | None = None,
+) -> dict[Any, dict[str, int]]:
+    """Aggregate party votes from booth_votes (NF) or legacy booth_results.votes_*.
+
+    group_by: 'state' | 'district' | 'ac' | 'village'
+    Returns mapping key -> {abbreviation: votes}.
+    """
+    if group_by == "state":
+        key_expr = "UPPER(TRIM(d.state_name))"
+        extra_where = ""
+        params: list[Any] = [election_year]
+    elif group_by == "district":
+        key_expr = "d.district_code::text"
+        extra_where = ""
+        params = [election_year]
+    elif group_by == "ac":
+        key_expr = "eb.ac_no"
+        extra_where = ""
+        params = [election_year]
+        if ac_no is not None:
+            extra_where = " AND eb.ac_no::text = $2"
+            params.append(str(ac_no))
+    elif group_by == "village":
+        key_expr = "eb.village_id"
+        extra_where = " AND eb.village_id IS NOT NULL"
+        params = [election_year]
+        if village_ids:
+            extra_where += " AND eb.village_id = ANY($2::bigint[])"
+            params.append(village_ids)
+        if ac_no is not None:
+            bind = f"${len(params) + 1}"
+            extra_where += f" AND eb.ac_no::text = {bind}"
+            params.append(str(ac_no))
+    else:
+        raise ValueError(f"Unsupported party group_by: {group_by}")
+
+    source = await _party_vote_source(session)
+    if source == "none":
+        return {}
+    if source == "legacy":
+        # Deterministic unpivot of verified legacy wide columns only — no fabricated candidates.
+        party_union = " UNION ALL ".join(
+            f"SELECT {key_expr} AS grp_key, '{abbrev}'::text AS party, "
+            f"COALESCE(SUM(br.{col}), 0)::bigint AS votes "
+            f"FROM election_booths eb "
+            f"JOIN latest_elec le ON le.election_id = eb.election_id "
+            f"JOIN booth_results br ON br.booth_id = eb.booth_id "
+            f"JOIN ac a ON a.ac_no = eb.ac_no "
+            f"JOIN districts d ON d.district_code = a.district_code "
+            f"WHERE TRUE {extra_where} "
+            f"GROUP BY 1"
+            for abbrev, col in _LEGACY_PARTY_COLUMNS
+        )
+        rows = await fetch_all(
+            session,
+            f"""
+            WITH latest_elec AS (
+                SELECT e.election_id
+                FROM elections e
+                WHERE ($1::int IS NULL OR e.election_year = $1)
+                ORDER BY e.election_year DESC, e.election_id DESC
+                LIMIT 1
+            )
+            {party_union}
+            """,
+            *params,
+        )
+    else:
+        rows = await fetch_all(
+            session,
+            f"""
+            WITH latest_elec AS (
+                SELECT e.election_id
+                FROM elections e
+                WHERE ($1::int IS NULL OR e.election_year = $1)
+                ORDER BY e.election_year DESC, e.election_id DESC
+                LIMIT 1
+            )
+            SELECT {key_expr} AS grp_key,
+                   COALESCE(p.abbreviation, 'IND') AS party,
+                   COALESCE(SUM(bv.votes), 0)::bigint AS votes
+            FROM election_booths eb
+            JOIN latest_elec le ON le.election_id = eb.election_id
+            JOIN booth_votes bv ON bv.booth_id = eb.booth_id
+            JOIN election_candidates ec
+              ON ec.election_candidate_id = bv.election_candidate_id
+             AND ec.election_id = eb.election_id
+             AND ec.ac_no = eb.ac_no
+            LEFT JOIN parties p ON p.party_id = ec.party_id
+            JOIN ac a ON a.ac_no = eb.ac_no
+            JOIN districts d ON d.district_code = a.district_code
+            WHERE TRUE
+              {extra_where}
+            GROUP BY 1, 2
+            """,
+            *params,
+        )
+    out: dict[Any, dict[str, int]] = {}
+    for row in rows:
+        key = row["grp_key"]
+        bucket = out.setdefault(key, _empty_party_map())
+        party = row["party"] if row["party"] in PARTY_ABBREVS else "IND"
+        bucket[party] = int(row["votes"] or 0)
+    return out
 
 
 def _configured_path(name: str, default: Path) -> Path:
@@ -53,12 +226,12 @@ def _load_geojson(path: Path) -> dict[str, Any]:
     return data
 
 
-async def states(pool: Any = None, election_year: int | None = None) -> dict[str, Any]:
+async def states(session: Any = None, election_year: int | None = None) -> dict[str, Any]:
     states_data = _load_geojson(STATES_FILE)
-    if pool is None:
+    if session is None:
         return states_data
     try:
-        rows = await pool.fetch("""
+        rows = await fetch_all(session, """
             WITH latest_elec AS (
                 SELECT e.election_id, e.election_year
                 FROM elections e
@@ -69,15 +242,7 @@ async def states(pool: Any = None, election_year: int | None = None) -> dict[str
             SELECT UPPER(TRIM(d.state_name)) AS state_name,
                    COALESCE(SUM(br.electors), 0)::bigint AS electors,
                    COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
-                   COALESCE(SUM(br.votes_bjp), 0)::bigint AS votes_bjp,
-                   COALESCE(SUM(br.votes_rld), 0)::bigint AS votes_rld,
-                   COALESCE(SUM(br.votes_samajwadi), 0)::bigint AS votes_sp,
-                   COALESCE(SUM(br.votes_bsp), 0)::bigint AS votes_bsp,
-                   COALESCE(SUM(br.votes_inc), 0)::bigint AS votes_inc,
-                   COALESCE(SUM(br.votes_aap), 0)::bigint AS votes_aap,
-                   COALESCE(SUM(br.votes_aimim), 0)::bigint AS votes_aimim,
-                   COALESCE(SUM(br.votes_asp), 0)::bigint AS votes_asp,
-                   COALESCE(SUM(br.votes_ind), 0)::bigint AS votes_ind
+                   COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
             FROM districts d
             JOIN ac a ON a.district_code = d.district_code
             JOIN election_booths eb ON eb.ac_no = a.ac_no
@@ -86,32 +251,25 @@ async def states(pool: Any = None, election_year: int | None = None) -> dict[str
             WHERE d.state_name IS NOT NULL
             GROUP BY UPPER(TRIM(d.state_name))
         """, election_year)
+        party_by_state: dict[Any, dict[str, int]] = {}
+        party_available = await _party_votes_loaded(session)
+        if party_available:
+            party_by_state = await _party_totals_by_key(
+                session, group_by="state", election_year=election_year
+            )
         state_stats = {}
         for row in rows:
             polled = row["votes_polled"] or 0
-            party_votes = {
-                "BJP": row["votes_bjp"] or 0,
-                "RLD": row["votes_rld"] or 0,
-                "SP": row["votes_sp"] or 0,
-                "BSP": row["votes_bsp"] or 0,
-                "INC": row["votes_inc"] or 0,
-                "AAP": row["votes_aap"] or 0,
-                "AIMIM": row["votes_aimim"] or 0,
-                "ASP": row["votes_asp"] or 0,
-                "IND": row["votes_ind"] or 0,
-            }
-            party_shares = {
-                p: round(100.0 * cnt / polled, 2) if polled > 0 else 0.0
-                for p, cnt in party_votes.items()
-            }
-            sorted_parties = sorted(party_votes.items(), key=lambda item: -item[1])
-            winner = sorted_parties[0][0] if sorted_parties and sorted_parties[0][1] > 0 else None
+            party_fields = _derive_party_fields(
+                party_by_state.get(row["state_name"]),
+                polled,
+                available=party_available and row["state_name"] in party_by_state,
+            )
             state_stats[row["state_name"]] = {
                 "electors": row["electors"] or 0,
                 "votes_polled": polled,
-                "party_votes": party_votes,
-                "party_shares": party_shares,
-                "winner": winner,
+                "valid_votes": row["valid_votes"] or 0,
+                **party_fields,
             }
 
         features = []
@@ -121,19 +279,20 @@ async def states(pool: Any = None, election_year: int | None = None) -> dict[str
             if sname in state_stats:
                 props.update(state_stats[sname])
             else:
-                props["party_shares"] = {}
-                props["party_votes"] = {}
-                props["winner"] = None
+                props.update(_derive_party_fields(None, 0, available=False))
                 props["votes_polled"] = 0
                 props["electors"] = 0
+                props["valid_votes"] = 0
             features.append({**feature, "properties": props})
         return {**states_data, "features": features}
+    except CompatibilityDataError:
+        raise
     except Exception as exc:
         print("Error enriching states with votes:", exc)
         return states_data
 
 
-async def districts(pool: Any, state_name: str | None = None, election_year: int | None = None) -> dict[str, Any]:
+async def districts(session: Any, state_name: str | None = None, election_year: int | None = None) -> dict[str, Any]:
     selected_districts = _load_geojson(SPECIAL_DISTRICTS_FILE)
     features = selected_districts.get("features", [])
     if state_name:
@@ -143,9 +302,9 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
             if str(feature.get("properties", {}).get("stname", "")).strip().casefold() == selected_state
         ]
 
-    if pool is not None:
+    if session is not None:
         try:
-            rows = await pool.fetch("""
+            rows = await fetch_all(session, """
                 WITH latest_elec AS (
                     SELECT e.election_id, e.election_year
                     FROM elections e
@@ -156,15 +315,7 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
                 SELECT d.district_code,
                        COALESCE(SUM(br.electors), 0)::bigint AS electors,
                        COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
-                       COALESCE(SUM(br.votes_bjp), 0)::bigint AS votes_bjp,
-                       COALESCE(SUM(br.votes_rld), 0)::bigint AS votes_rld,
-                       COALESCE(SUM(br.votes_samajwadi), 0)::bigint AS votes_sp,
-                       COALESCE(SUM(br.votes_bsp), 0)::bigint AS votes_bsp,
-                       COALESCE(SUM(br.votes_inc), 0)::bigint AS votes_inc,
-                       COALESCE(SUM(br.votes_aap), 0)::bigint AS votes_aap,
-                       COALESCE(SUM(br.votes_aimim), 0)::bigint AS votes_aimim,
-                       COALESCE(SUM(br.votes_asp), 0)::bigint AS votes_asp,
-                       COALESCE(SUM(br.votes_ind), 0)::bigint AS votes_ind
+                       COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
                 FROM districts d
                 JOIN ac a ON a.district_code = d.district_code
                 JOIN election_booths eb ON eb.ac_no = a.ac_no
@@ -172,32 +323,26 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
                 LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                 GROUP BY d.district_code
             """, election_year)
+            party_by_district: dict[Any, dict[str, int]] = {}
+            party_available = await _party_votes_loaded(session)
+            if party_available:
+                party_by_district = await _party_totals_by_key(
+                    session, group_by="district", election_year=election_year
+                )
             dist_stats = {}
             for row in rows:
                 polled = row["votes_polled"] or 0
-                party_votes = {
-                    "BJP": row["votes_bjp"] or 0,
-                    "RLD": row["votes_rld"] or 0,
-                    "SP": row["votes_sp"] or 0,
-                    "BSP": row["votes_bsp"] or 0,
-                    "INC": row["votes_inc"] or 0,
-                    "AAP": row["votes_aap"] or 0,
-                    "AIMIM": row["votes_aimim"] or 0,
-                    "ASP": row["votes_asp"] or 0,
-                    "IND": row["votes_ind"] or 0,
-                }
-                party_shares = {
-                    p: round(100.0 * cnt / polled, 2) if polled > 0 else 0.0
-                    for p, cnt in party_votes.items()
-                }
-                sorted_parties = sorted(party_votes.items(), key=lambda item: -item[1])
-                winner = sorted_parties[0][0] if sorted_parties and sorted_parties[0][1] > 0 else None
-                dist_stats[str(row["district_code"])] = {
+                code = str(row["district_code"])
+                party_fields = _derive_party_fields(
+                    party_by_district.get(code),
+                    polled,
+                    available=party_available and code in party_by_district,
+                )
+                dist_stats[code] = {
                     "electors": row["electors"] or 0,
                     "votes_polled": polled,
-                    "party_votes": party_votes,
-                    "party_shares": party_shares,
-                    "winner": winner,
+                    "valid_votes": row["valid_votes"] or 0,
+                    **party_fields,
                 }
 
             enriched_features = []
@@ -209,13 +354,14 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
                 if stats:
                     props.update(stats)
                 else:
-                    props["party_shares"] = {}
-                    props["party_votes"] = {}
-                    props["winner"] = None
+                    props.update(_derive_party_fields(None, 0, available=False))
                     props["votes_polled"] = 0
                     props["electors"] = 0
+                    props["valid_votes"] = 0
                 enriched_features.append({**feature, "properties": props})
             features = enriched_features
+        except CompatibilityDataError:
+            raise
         except Exception as exc:
             print("Error enriching districts with votes:", exc)
 
@@ -226,15 +372,15 @@ async def districts(pool: Any, state_name: str | None = None, election_year: int
 
 
 async def assemblies(
-    pool: Any,
+    session: Any,
     district_name: str | None = None,
     district_code: str | None = None,
     election_year: int | None = None,
 ) -> dict[str, Any]:
     """Return assembly boundaries from PostGIS, optionally filtered by district, with latest election party votes."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for assembly data")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """WITH latest_elec AS (
                SELECT e.election_id, e.election_year
                FROM elections e
@@ -245,15 +391,7 @@ async def assemblies(
                SELECT eb.ac_no,
                       COALESCE(SUM(br.electors), 0)::bigint AS electors,
                       COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
-                      COALESCE(SUM(br.votes_bjp), 0)::bigint AS votes_bjp,
-                      COALESCE(SUM(br.votes_rld), 0)::bigint AS votes_rld,
-                      COALESCE(SUM(br.votes_samajwadi), 0)::bigint AS votes_sp,
-                      COALESCE(SUM(br.votes_bsp), 0)::bigint AS votes_bsp,
-                      COALESCE(SUM(br.votes_inc), 0)::bigint AS votes_inc,
-                      COALESCE(SUM(br.votes_aap), 0)::bigint AS votes_aap,
-                      COALESCE(SUM(br.votes_aimim), 0)::bigint AS votes_aimim,
-                      COALESCE(SUM(br.votes_asp), 0)::bigint AS votes_asp,
-                      COALESCE(SUM(br.votes_ind), 0)::bigint AS votes_ind
+                      COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
                FROM election_booths eb
                JOIN latest_elec le ON le.election_id = eb.election_id
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
@@ -262,9 +400,7 @@ async def assemblies(
            SELECT a.ac_no, COALESCE(a.geojson_name, a.name) AS name,
                   a.district_code, d.name AS district_name,
                   ST_AsGeoJSON(ST_Force2D(a.gis_boundary)) AS geometry,
-                  v.electors, v.votes_polled,
-                  v.votes_bjp, v.votes_rld, v.votes_sp, v.votes_bsp,
-                  v.votes_inc, v.votes_aap, v.votes_aimim, v.votes_asp, v.votes_ind
+                  v.electors, v.votes_polled, v.valid_votes
            FROM ac a
            LEFT JOIN districts d USING (district_code)
            LEFT JOIN ac_votes v ON v.ac_no = a.ac_no
@@ -275,28 +411,22 @@ async def assemblies(
         district_code,
         election_year,
     )
+    party_by_ac: dict[Any, dict[str, int]] = {}
+    party_available = await _party_votes_loaded(session)
+    if party_available:
+        party_by_ac = await _party_totals_by_key(
+            session, group_by="ac", election_year=election_year
+        )
     features = []
     for row in rows:
         polled = row["votes_polled"] or 0
         electors = row["electors"] or 0
-        party_votes = {
-            "BJP": row["votes_bjp"] or 0,
-            "RLD": row["votes_rld"] or 0,
-            "SP": row["votes_sp"] or 0,
-            "BSP": row["votes_bsp"] or 0,
-            "INC": row["votes_inc"] or 0,
-            "AAP": row["votes_aap"] or 0,
-            "AIMIM": row["votes_aimim"] or 0,
-            "ASP": row["votes_asp"] or 0,
-            "IND": row["votes_ind"] or 0,
-        }
-        party_shares = {
-            p: round(100.0 * cnt / polled, 2) if polled > 0 else 0.0
-            for p, cnt in party_votes.items()
-        }
-        # determine leading party
-        sorted_parties = sorted(party_votes.items(), key=lambda item: -item[1])
-        winner = sorted_parties[0][0] if sorted_parties and sorted_parties[0][1] > 0 else None
+        ac_key = row["ac_no"]
+        party_fields = _derive_party_fields(
+            party_by_ac.get(ac_key),
+            polled,
+            available=party_available and ac_key in party_by_ac,
+        )
 
         features.append({
             "type": "Feature",
@@ -309,9 +439,8 @@ async def assemblies(
                 "district_name": row["district_name"],
                 "electors": electors,
                 "votes_polled": polled,
-                "winner": winner,
-                "party_votes": party_votes,
-                "party_shares": party_shares,
+                "valid_votes": row["valid_votes"] or 0,
+                **party_fields,
             },
         })
     return {
@@ -320,10 +449,10 @@ async def assemblies(
     }
 
 
-async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any]:
-    if pool is None:
+async def villages(session: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any]:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for village data")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """WITH latest_elec AS (
                SELECT e.election_id
                FROM elections e
@@ -361,15 +490,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
                       array_agg(DISTINCT vl.village_id ORDER BY vl.village_id) AS village_ids,
                       COALESCE(SUM(br.electors), 0)::bigint AS electors,
                       COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
-                      COALESCE(SUM(br.votes_bjp), 0)::bigint AS votes_bjp,
-                      COALESCE(SUM(br.votes_rld), 0)::bigint AS votes_rld,
-                      COALESCE(SUM(br.votes_samajwadi), 0)::bigint AS votes_sp,
-                      COALESCE(SUM(br.votes_bsp), 0)::bigint AS votes_bsp,
-                      COALESCE(SUM(br.votes_inc), 0)::bigint AS votes_inc,
-                      COALESCE(SUM(br.votes_aap), 0)::bigint AS votes_aap,
-                      COALESCE(SUM(br.votes_aimim), 0)::bigint AS votes_aimim,
-                      COALESCE(SUM(br.votes_asp), 0)::bigint AS votes_asp,
-                      COALESCE(SUM(br.votes_ind), 0)::bigint AS votes_ind
+                      COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
                FROM v_distinct_links vl
                JOIN election_booths eb ON eb.village_id = vl.village_id AND eb.ac_no::text = $1
                JOIN latest_elec le ON le.election_id = eb.election_id
@@ -383,15 +504,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
                   g.sentiment, g.geometry, g.source_objectids,
                   COALESCE(vv.electors, 0) AS electors,
                   COALESCE(vv.votes_polled, 0) AS votes_polled,
-                  COALESCE(vv.votes_bjp, 0) AS votes_bjp,
-                  COALESCE(vv.votes_rld, 0) AS votes_rld,
-                  COALESCE(vv.votes_sp, 0) AS votes_sp,
-                  COALESCE(vv.votes_bsp, 0) AS votes_bsp,
-                  COALESCE(vv.votes_inc, 0) AS votes_inc,
-                  COALESCE(vv.votes_aap, 0) AS votes_aap,
-                  COALESCE(vv.votes_aimim, 0) AS votes_aimim,
-                  COALESCE(vv.votes_asp, 0) AS votes_asp,
-                  COALESCE(vv.votes_ind, 0) AS votes_ind
+                  COALESCE(vv.valid_votes, 0) AS valid_votes
            FROM vb_grouped g
             LEFT JOIN v_votes vv ON vv.norm_name = g.norm_name
             ORDER BY g.name, g.objectid""",
@@ -400,7 +513,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
     )
 
     # Fetch issues reported in this AC
-    issue_rows = await pool.fetch(
+    issue_rows = await fetch_all(session,
         """SELECT c.cid, c.summary, c.feedback, c.category, c.created_at,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
                   COALESCE(v.name, 'Village ' || COALESCE(c.village_id, ss.village_id)) AS village_name,
@@ -439,27 +552,34 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
             if norm_vn:
                 issues_by_norm_name.setdefault(norm_vn, []).append(i_dict)
 
+    party_by_village: dict[Any, dict[str, int]] = {}
+    party_available = await _party_votes_loaded(session)
+    if party_available:
+        party_by_village = await _party_totals_by_key(
+            session,
+            group_by="village",
+            election_year=election_year,
+            ac_no=str(ac_no),
+        )
+
     features = []
     for row in rows:
         polled = row["votes_polled"] or 0
         electors = row["electors"] or 0
-        party_votes = {
-            "BJP": row["votes_bjp"] or 0,
-            "RLD": row["votes_rld"] or 0,
-            "SP": row["votes_sp"] or 0,
-            "BSP": row["votes_bsp"] or 0,
-            "INC": row["votes_inc"] or 0,
-            "AAP": row["votes_aap"] or 0,
-            "AIMIM": row["votes_aimim"] or 0,
-            "ASP": row["votes_asp"] or 0,
-            "IND": row["votes_ind"] or 0,
-        }
-        party_shares = {
-            p: round(100.0 * cnt / polled, 2) if polled > 0 else 0.0
-            for p, cnt in party_votes.items()
-        }
-        sorted_parties = sorted(party_votes.items(), key=lambda item: -item[1])
-        winner = sorted_parties[0][0] if sorted_parties and sorted_parties[0][1] > 0 else None
+        village_party = _empty_party_map()
+        has_village_party = False
+        for vid in (row["village_ids"] or []):
+            bucket = party_by_village.get(vid) or party_by_village.get(int(vid))
+            if not bucket:
+                continue
+            has_village_party = True
+            for party, count in bucket.items():
+                village_party[party] = village_party.get(party, 0) + int(count or 0)
+        party_fields = _derive_party_fields(
+            village_party if has_village_party else None,
+            polled,
+            available=party_available and has_village_party,
+        )
 
         # Match issues to this boundary feature
         v_matched_issues: list[dict[str, Any]] = []
@@ -517,9 +637,8 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
                 "sentiment": row["sentiment"],
                 "electors": electors,
                 "votes_polled": polled,
-                "party_votes": party_votes,
-                "party_shares": party_shares,
-                "winner": winner,
+                "valid_votes": row["valid_votes"] or 0,
+                **party_fields,
                 "issues_count": len(v_matched_issues),
                 "issues": v_matched_issues,
                 "has_issues": len(v_matched_issues) > 0,
@@ -563,9 +682,8 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
                 "sentiment": None,
                 "electors": 0,
                 "votes_polled": 0,
-                "party_votes": {},
-                "party_shares": {},
-                "winner": None,
+                "valid_votes": 0,
+                **_derive_party_fields(None, 0, available=False),
                 "issues_count": len(uv_issues),
                 "issues": uv_issues,
                 "has_issues": True,
@@ -579,7 +697,7 @@ async def villages(pool: Any, ac_no: str, election_year: int | None = None) -> d
 
 
 async def call_reports(
-    pool: Any,
+    session: Any,
     state: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -589,10 +707,10 @@ async def call_reports(
     only_issues: bool = False,
 ) -> list[dict[str, Any]]:
     """Return substantive call reports for any selected geography, newest first."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for call reports")
     bounded_limit = min(max(int(limit), 1), 250)
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """SELECT c.cid, c.provider, c.provider_call_id, c.created_at,
                   c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
@@ -638,10 +756,10 @@ async def call_reports(
     ]
 
 
-async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any] | None:
-    if pool is None:
+async def assembly_dashboard(session: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any] | None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for dashboard metrics")
-    row = await pool.fetchrow(
+    row = await fetch_one(session,
         """WITH selected_ac AS (
                SELECT ac_no, name, geojson_name, district_code FROM ac WHERE ac_no::text = $1 LIMIT 1
            ), latest_election AS (
@@ -652,16 +770,16 @@ async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = 
                ORDER BY e.election_year DESC, e.election_id DESC LIMIT 1
            ), metrics AS (
                SELECT COUNT(DISTINCT eb.booth_id)::bigint AS booth_records,
+                      COALESCE(SUM(br.electors), 0)::bigint AS electors,
                       COALESCE(SUM(br.votes_polled), 0)::bigint AS total_votes,
-                      COALESCE(SUM(br.votes_bjp), 0)::bigint AS bjp_votes,
-                      COALESCE(SUM(br.votes_rld), 0)::bigint AS rld_votes
+                      COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
                FROM latest_election le
                JOIN election_booths eb ON eb.election_id = le.election_id AND eb.ac_no::text = $1
                LEFT JOIN booth_results br USING (booth_id)
            )
            SELECT sa.ac_no, COALESCE(sa.geojson_name,sa.name) AS ac_name, le.election_year, le.election_name,
                   d.name AS district_name,
-                  m.booth_records, m.total_votes, m.bjp_votes, m.rld_votes
+                  m.booth_records, m.electors, m.total_votes, m.valid_votes
            FROM selected_ac sa LEFT JOIN latest_election le ON TRUE CROSS JOIN metrics m
            LEFT JOIN districts d ON d.district_code=sa.district_code""",
         str(ac_no),
@@ -670,8 +788,21 @@ async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = 
     if row is None:
         return None
     total = row["total_votes"] or 0
-    bjp = row["bjp_votes"] or 0
-    rld = row["rld_votes"] or 0
+    electors = row["electors"] or 0
+    bjp = 0
+    rld = 0
+    party_available = await _party_votes_loaded(session)
+    if party_available:
+        party_by_ac = await _party_totals_by_key(
+            session, group_by="ac", election_year=election_year, ac_no=str(ac_no)
+        )
+        # Keys may be int or match ac_no type from Postgres.
+        bucket = party_by_ac.get(row["ac_no"])
+        if bucket is None and str(row["ac_no"]).isdigit():
+            bucket = party_by_ac.get(int(row["ac_no"]))
+        if bucket:
+            bjp = int(bucket.get("BJP") or 0)
+            rld = int(bucket.get("RLD") or 0)
     unavailable_band = {"booths": None, "percent": None}
     return {
         "overview": {"ac_no": row["ac_no"], "ac_name": row["ac_name"], "district_name": row["district_name"],
@@ -680,14 +811,17 @@ async def assembly_dashboard(pool: Any, ac_no: str, election_year: int | None = 
         # slots null for the current dashboard.
         "party_band_summary": {party: {band: dict(unavailable_band) for band in ("Red", "Amber", "Yellow", "Green")}
                                for party in ("BJP", "RLD")},
+        "electors": electors,
+        "party_data_available": bool(party_available and (bjp or rld)),
         "data_checks": {"booth_records": row["booth_records"] or 0, "total_votes": total,
-                        "bjp_votes": bjp, "bjp_vote_share": round(100 * bjp / total, 2) if total else None,
-                        "rld_votes": rld, "rld_vote_share": round(100 * rld / total, 2) if total else None},
+                        "valid_votes": row["valid_votes"] or 0,
+                        "bjp_votes": bjp, "bjp_vote_share": round(100 * bjp / total, 2) if total and party_available else None,
+                        "rld_votes": rld, "rld_vote_share": round(100 * rld / total, 2) if total and party_available else None},
     }
 
 
 async def poll_results(
-    pool: Any,
+    session: Any,
     state_name: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -697,9 +831,9 @@ async def poll_results(
     village_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """Aggregate the latest available election results for a hierarchy scope."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for poll results")
-    row = await pool.fetchrow(
+    row = await fetch_one(session,
         """WITH scoped_booths AS (
                SELECT eb.election_id, eb.booth_id
                FROM election_booths eb
@@ -726,16 +860,7 @@ async def poll_results(
                   COALESCE(SUM(br.electors), 0)::bigint AS electors,
                   COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
                   COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes,
-                  COALESCE(SUM(br.votes_bjp), 0)::bigint AS votes_bjp,
-                  COALESCE(SUM(br.votes_rld), 0)::bigint AS votes_rld,
-                  COALESCE(SUM(br.votes_bsp), 0)::bigint AS votes_bsp,
-                  COALESCE(SUM(br.votes_inc), 0)::bigint AS votes_inc,
-                  COALESCE(SUM(br.votes_aap), 0)::bigint AS votes_aap,
-                  COALESCE(SUM(br.votes_aimim), 0)::bigint AS votes_aimim,
-                  COALESCE(SUM(br.votes_ind), 0)::bigint AS votes_ind,
-                  COALESCE(SUM(br.votes_asp), 0)::bigint AS votes_asp,
                   COALESCE(SUM(br.votes_nota), 0)::bigint AS votes_nota,
-                  COALESCE(SUM(br.votes_samajwadi), 0)::bigint AS votes_samajwadi,
                   COALESCE(SUM(br.votes_other_nota), 0)::bigint AS votes_other_nota
            FROM latest_election le
            LEFT JOIN scoped_booths sb ON sb.election_id = le.election_id
@@ -750,7 +875,7 @@ async def poll_results(
     )
 
     effective_village_ids = village_ids or ([village_id] if village_id is not None else None)
-    scoped_issues_rows = await pool.fetch(
+    scoped_issues_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
@@ -805,49 +930,90 @@ async def poll_results(
             "votes_polled": 0,
             "valid_votes": 0,
             "party_votes": [],
+            "party_data_available": False,
             "booths": [],
             "issues_count": len(scoped_issues),
             "issues": scoped_issues,
         }
 
     total_votes = row["votes_polled"] or 0
-    candidate_parties = [
-        ("BJP", row["votes_bjp"] or 0),
-        ("SP", row["votes_samajwadi"] or 0),
-        ("RLD", row["votes_rld"] or 0),
-        ("BSP", row["votes_bsp"] or 0),
-        ("INC", row["votes_inc"] or 0),
-        ("AAP", row["votes_aap"] or 0),
-        ("AIMIM", row["votes_aimim"] or 0),
-        ("ASP", row["votes_asp"] or 0),
-        ("Independent / Others", row["votes_ind"] or 0),
-        ("NOTA", row["votes_nota"] or row["votes_other_nota"] or 0),
-    ]
+    party_available = await _party_votes_loaded(session)
+    party_totals = _empty_party_map()
+    if party_available:
+        # Scope party totals to the same geography used for turnout.
+        if level == "village" and effective_village_ids:
+            buckets = await _party_totals_by_key(
+                session,
+                group_by="village",
+                election_year=election_year or row["election_year"],
+                village_ids=list(effective_village_ids),
+                ac_no=ac_no,
+            )
+            for bucket in buckets.values():
+                for party, count in bucket.items():
+                    party_totals[party] = party_totals.get(party, 0) + int(count or 0)
+        elif level == "ac" and ac_no:
+            buckets = await _party_totals_by_key(
+                session,
+                group_by="ac",
+                election_year=election_year or row["election_year"],
+                ac_no=str(ac_no),
+            )
+            for bucket in buckets.values():
+                for party, count in bucket.items():
+                    party_totals[party] = party_totals.get(party, 0) + int(count or 0)
+        elif level == "district" and district_code:
+            buckets = await _party_totals_by_key(
+                session,
+                group_by="district",
+                election_year=election_year or row["election_year"],
+            )
+            code = str(district_code)
+            bucket = buckets.get(code) or buckets.get(code.lstrip("0") or "0")
+            if bucket:
+                party_totals = bucket
+        else:
+            buckets = await _party_totals_by_key(
+                session,
+                group_by="state",
+                election_year=election_year or row["election_year"],
+            )
+            if state_name:
+                key = state_name.strip().upper()
+                bucket = buckets.get(key)
+                if bucket:
+                    party_totals = bucket
+            else:
+                for bucket in buckets.values():
+                    for party, count in bucket.items():
+                        party_totals[party] = party_totals.get(party, 0) + int(count or 0)
+
+    candidate_parties = [(party, int(party_totals.get(party) or 0)) for party in PARTY_ABBREVS]
+    nota_votes = int(row["votes_nota"] or row["votes_other_nota"] or 0)
+    if nota_votes > 0:
+        candidate_parties.append(("NOTA", nota_votes))
     parties = [p for p in candidate_parties if p[1] > 0]
     parties.sort(key=lambda p: -p[1])
-    if not parties and total_votes == 0:
-        parties = [("BJP", 0), ("RLD", 0)]
+    # Party shares UI is only meaningful when verified booth_votes rows exist.
+    # NOTA alone comes from booth_results.votes_nota and must not flip
+    # party_data_available — otherwise empty NF party tables look "loaded".
+    verified_party_rows = [p for p in parties if p[0] != "NOTA"]
+    party_data_available = bool(party_available and verified_party_rows)
+    # Do not invent placeholder BJP/RLD rows when turnout exists but party
+    # candidate votes were never loaded into Better NF tables.
 
     booths_list: list[dict[str, Any]] = []
+    booth_party_by_id: dict[Any, list[dict[str, Any]]] = {}
     if level == "village" and effective_village_ids and row["election_id"]:
-        booth_rows = await pool.fetch(
+        booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
                       COALESCE(br.votes_polled, 0) AS votes_polled,
                       COALESCE(br.valid_votes, 0) AS valid_votes,
-                      COALESCE(br.votes_bjp, 0) AS votes_bjp,
-                      COALESCE(br.votes_samajwadi, 0) AS votes_samajwadi,
-                      COALESCE(br.votes_rld, 0) AS votes_rld,
-                      COALESCE(br.votes_bsp, 0) AS votes_bsp,
-                      COALESCE(br.votes_inc, 0) AS votes_inc,
-                      COALESCE(br.votes_aap, 0) AS votes_aap,
-                      COALESCE(br.votes_aimim, 0) AS votes_aimim,
-                      COALESCE(br.votes_asp, 0) AS votes_asp,
-                      COALESCE(br.votes_ind, 0) AS votes_ind,
                       COALESCE(br.votes_nota, br.votes_other_nota, 0) AS votes_nota
                FROM election_booths eb
                LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
@@ -855,31 +1021,55 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.village_id = ANY($2::bigint[])
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],
             effective_village_ids,
         )
+        if party_available and await _party_vote_source(session) == "legacy":
+            booth_party_rows = await fetch_all(session,
+                """SELECT eb.booth_id, p.party, p.votes
+                   FROM election_booths eb JOIN booth_results br USING (booth_id)
+                   CROSS JOIN LATERAL (VALUES ('BJP', br.votes_bjp), ('RLD', br.votes_rld), ('SP', br.votes_samajwadi), ('BSP', br.votes_bsp), ('INC', br.votes_inc), ('AAP', br.votes_aap), ('AIMIM', br.votes_aimim), ('ASP', br.votes_asp), ('IND', br.votes_ind)) p(party,votes)
+                   WHERE eb.election_id=$1 AND eb.village_id = ANY($2::bigint[]) AND p.votes IS NOT NULL""",
+                row["election_id"], effective_village_ids)
+            for pr in booth_party_rows:
+                booth_party_by_id.setdefault(pr["booth_id"], []).append(
+                    {"party":pr["party"],"votes":int(pr["votes"])})
+        elif party_available:
+            booth_party_rows = await fetch_all(
+                session,
+                """SELECT bv.booth_id,
+                          COALESCE(p.abbreviation, 'IND') AS party,
+                          COALESCE(SUM(bv.votes), 0)::bigint AS votes
+                   FROM booth_votes bv
+                   JOIN election_booths eb ON eb.booth_id = bv.booth_id
+                   JOIN election_candidates ec
+                     ON ec.election_candidate_id = bv.election_candidate_id
+                    AND ec.election_id = eb.election_id
+                    AND ec.ac_no = eb.ac_no
+                   LEFT JOIN parties p ON p.party_id = ec.party_id
+                   WHERE eb.election_id = $1
+                     AND eb.village_id = ANY($2::bigint[])
+                   GROUP BY bv.booth_id, COALESCE(p.abbreviation, 'IND')""",
+                row["election_id"],
+                effective_village_ids,
+            )
+            for pr in booth_party_rows:
+                booth_party_by_id.setdefault(pr["booth_id"], []).append(
+                    {"party": pr["party"], "votes": int(pr["votes"] or 0)}
+                )
     elif level == "ac" and ac_no and row["election_id"]:
-        booth_rows = await pool.fetch(
+        booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
-                      eb.booth_no,
+                      eb.booth_no::text AS booth_no,
                       COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
                       COALESCE(br.votes_polled, 0) AS votes_polled,
                       COALESCE(br.valid_votes, 0) AS valid_votes,
-                      COALESCE(br.votes_bjp, 0) AS votes_bjp,
-                      COALESCE(br.votes_samajwadi, 0) AS votes_samajwadi,
-                      COALESCE(br.votes_rld, 0) AS votes_rld,
-                      COALESCE(br.votes_bsp, 0) AS votes_bsp,
-                      COALESCE(br.votes_inc, 0) AS votes_inc,
-                      COALESCE(br.votes_aap, 0) AS votes_aap,
-                      COALESCE(br.votes_aimim, 0) AS votes_aimim,
-                      COALESCE(br.votes_asp, 0) AS votes_asp,
-                      COALESCE(br.votes_ind, 0) AS votes_ind,
                       COALESCE(br.votes_nota, br.votes_other_nota, 0) AS votes_nota
                FROM election_booths eb
                LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
@@ -887,12 +1077,45 @@ async def poll_results(
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
                  AND eb.ac_no::text = $2
-               ORDER BY NULLIF(regexp_replace(eb.booth_no, '[^0-9]', '', 'g'), '')::int NULLS LAST,
+               ORDER BY eb.booth_no NULLS LAST,
                         eb.booth_no,
                         eb.booth_id""",
             row["election_id"],
             str(ac_no),
         )
+        if party_available and await _party_vote_source(session) == "legacy":
+            booth_party_rows = await fetch_all(session,
+                """SELECT eb.booth_id, p.party, p.votes
+                   FROM election_booths eb JOIN booth_results br USING (booth_id)
+                   CROSS JOIN LATERAL (VALUES ('BJP', br.votes_bjp), ('RLD', br.votes_rld), ('SP', br.votes_samajwadi), ('BSP', br.votes_bsp), ('INC', br.votes_inc), ('AAP', br.votes_aap), ('AIMIM', br.votes_aimim), ('ASP', br.votes_asp), ('IND', br.votes_ind)) p(party,votes)
+                   WHERE eb.election_id=$1 AND eb.ac_no::text = $2 AND p.votes IS NOT NULL""",
+                row["election_id"], str(ac_no))
+            for pr in booth_party_rows:
+                booth_party_by_id.setdefault(pr["booth_id"], []).append(
+                    {"party":pr["party"],"votes":int(pr["votes"])})
+        elif party_available:
+            booth_party_rows = await fetch_all(
+                session,
+                """SELECT bv.booth_id,
+                          COALESCE(p.abbreviation, 'IND') AS party,
+                          COALESCE(SUM(bv.votes), 0)::bigint AS votes
+                   FROM booth_votes bv
+                   JOIN election_booths eb ON eb.booth_id = bv.booth_id
+                   JOIN election_candidates ec
+                     ON ec.election_candidate_id = bv.election_candidate_id
+                    AND ec.election_id = eb.election_id
+                    AND ec.ac_no = eb.ac_no
+                   LEFT JOIN parties p ON p.party_id = ec.party_id
+                   WHERE eb.election_id = $1
+                     AND eb.ac_no::text = $2
+                   GROUP BY bv.booth_id, COALESCE(p.abbreviation, 'IND')""",
+                row["election_id"],
+                str(ac_no),
+            )
+            for pr in booth_party_rows:
+                booth_party_by_id.setdefault(pr["booth_id"], []).append(
+                    {"party": pr["party"], "votes": int(pr["votes"] or 0)}
+                )
     else:
         booth_rows = []
 
@@ -901,27 +1124,23 @@ async def poll_results(
         b_polled = b_row["votes_polled"] or 0
         b_valid = b_row["valid_votes"] or 0
         b_total = b_valid or b_polled or 0
-        b_candidates = [
-            ("BJP", b_row["votes_bjp"] or 0),
-            ("SP", b_row["votes_samajwadi"] or 0),
-            ("RLD", b_row["votes_rld"] or 0),
-            ("BSP", b_row["votes_bsp"] or 0),
-            ("INC", b_row["votes_inc"] or 0),
-            ("AAP", b_row["votes_aap"] or 0),
-            ("AIMIM", b_row["votes_aimim"] or 0),
-            ("ASP", b_row["votes_asp"] or 0),
-            ("Independent / Others", b_row["votes_ind"] or 0),
-            ("NOTA", b_row["votes_nota"] or 0),
-        ]
         b_active = []
-        for p_name, p_votes in b_candidates:
+        for entry in booth_party_by_id.get(b_row["booth_id"], []):
+            p_votes = entry["votes"]
             if p_votes > 0:
-                share = round(100 * p_votes / b_total, 2) if b_total else None
                 b_active.append({
-                    "party": p_name,
+                    "party": entry["party"],
                     "votes": p_votes,
-                    "share_percent": share,
+                    "share_percent": round(100 * p_votes / b_total, 2) if b_total else None,
                 })
+        booth_verified = list(b_active)
+        nota = int(b_row["votes_nota"] or 0)
+        if nota > 0:
+            b_active.append({
+                "party": "NOTA",
+                "votes": nota,
+                "share_percent": round(100 * nota / b_total, 2) if b_total else None,
+            })
         b_active.sort(key=lambda p: -p["votes"])
 
         turnout = round(100 * b_polled / b_electors, 1) if b_electors and b_polled else None
@@ -936,8 +1155,10 @@ async def poll_results(
             "votes_polled": b_polled,
             "valid_votes": b_valid,
             "turnout_percent": turnout,
-            "leading_party": b_active[0] if b_active else None,
-            "party_votes": b_active,
+            "leading_party": booth_verified[0] if booth_verified else None,
+            # Omit NOTA-only booth party lists when verified candidate votes are absent.
+            "party_votes": b_active if (party_available and booth_verified) else [],
+            "party_data_available": bool(party_available and booth_verified),
         })
 
     return {
@@ -952,13 +1173,17 @@ async def poll_results(
         "electors": row["electors"] or 0,
         "votes_polled": total_votes,
         "valid_votes": row["valid_votes"] or 0,
+        "party_data_available": party_data_available,
+        "vote_data_kind": "party_aggregate",
+        "candidate_data_available": False,
+        "candidate_data_unavailable_reason": "The legacy snapshot has no candidate-level results.",
         "party_votes": [
             {
                 "party": name,
                 "votes": votes or 0,
                 "share_percent": round(100 * (votes or 0) / total_votes, 2) if total_votes else None,
             }
-            for name, votes in parties
+            for name, votes in (parties if party_data_available else [])
         ],
         "booths": booths_list,
         "issues_count": len(scoped_issues),
@@ -967,7 +1192,7 @@ async def poll_results(
 
 
 async def election_years(
-    pool: Any,
+    session: Any,
     state_name: str | None = None,
     district_code: str | None = None,
     ac_no: str | None = None,
@@ -976,9 +1201,9 @@ async def election_years(
     village_ids: list[int] | None = None,
 ) -> list[int]:
     """Return election years with booths in the requested hierarchy scope."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for election years")
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         """SELECT DISTINCT e.election_year
            FROM elections e
            JOIN election_booths eb USING (election_id)
@@ -1002,11 +1227,11 @@ SELECTED_16_DISTRICT_CODES = (
     132, 133, 134, 135, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 704, 705
 )
 
-async def constituencies(pool: Any, district_code: str | None = None) -> list[dict[str, Any]]:
+async def constituencies(session: Any, district_code: str | None = None) -> list[dict[str, Any]]:
     """Return list of constituencies for the 16 selected UP districts, optionally filtered by district."""
-    if pool is None:
+    if session is None:
         return []
-    
+
     codes_tuple = tuple(int(c) for c in SELECTED_16_DISTRICT_CODES)
     if district_code:
         try:
@@ -1017,7 +1242,7 @@ async def constituencies(pool: Any, district_code: str | None = None) -> list[di
             pass
 
     codes_sql = ",".join(str(c) for c in codes_tuple)
-    rows = await pool.fetch(
+    rows = await fetch_all(session,
         f"""SELECT a.ac_no,
                   COALESCE(a.geojson_name, a.name) AS name,
                   a.district_code,
@@ -1044,18 +1269,18 @@ async def constituencies(pool: Any, district_code: str | None = None) -> list[di
 
 
 async def calling_stats(
-    pool: Any,
+    session: Any,
     ac_no: str | None = None,
     village_id: int | None = None,
     district_code: str | None = None,
 ) -> dict[str, Any]:
     """Return comprehensive calling telephony metrics, category breakdown, daily trends, and recent calls."""
-    if pool is None:
+    if session is None:
         raise RuntimeError("DATABASE_URL is required for calling stats")
 
     # Overall KPIs
-    overall = await pool.fetchrow(
-        """SELECT 
+    overall = await fetch_one(session,
+        """SELECT
                COUNT(*)::int AS total_calls,
                COUNT(CASE WHEN flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported,
                COUNT(CASE WHEN flag NOT IN ('true', '1', 'yes', 'problem', 'substantive') OR flag IS NULL THEN 1 END)::int AS clear_calls,
@@ -1068,8 +1293,8 @@ async def calling_stats(
     # Filtered KPIs if ac_no, village_id, or district_code specified
     filtered = None
     if ac_no is not None or village_id is not None or district_code is not None:
-        filtered_row = await pool.fetchrow(
-            """SELECT 
+        filtered_row = await fetch_one(session,
+            """SELECT
                    COUNT(*)::int AS total_calls,
                    COUNT(CASE WHEN c.flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues_reported,
                    COUNT(CASE WHEN c.flag NOT IN ('true', '1', 'yes', 'problem', 'substantive') OR c.flag IS NULL THEN 1 END)::int AS clear_calls,
@@ -1097,7 +1322,7 @@ async def calling_stats(
             }
 
     # Category distribution
-    categories = await pool.fetch(
+    categories = await fetch_all(session,
         """SELECT COALESCE(NULLIF(trim(category), ''), 'General / Uncategorized') AS category,
                   COUNT(*)::int AS count
            FROM public.\"call\"
@@ -1115,7 +1340,7 @@ async def calling_stats(
     ]
 
     # Daily trends (last 30 days of activity)
-    daily = await pool.fetch(
+    daily = await fetch_all(session,
         """SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS call_date,
                   COUNT(*)::int AS total,
                   COUNT(CASE WHEN flag IN ('true', '1', 'yes', 'problem', 'substantive') THEN 1 END)::int AS issues,
@@ -1135,7 +1360,7 @@ async def calling_stats(
     ]
 
     # AC-wise breakdown
-    ac_rows = await pool.fetch(
+    ac_rows = await fetch_all(session,
         """SELECT c.ac_no,
                   COALESCE(a.name, 'AC ' || c.ac_no) AS ac_name,
                   COUNT(*)::int AS total,
@@ -1158,7 +1383,7 @@ async def calling_stats(
     ]
 
     # Dedicated Issues Feed (with caller remarks / feedback)
-    issue_rows = await pool.fetch(
+    issue_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,
@@ -1208,7 +1433,7 @@ async def calling_stats(
     ]
 
     # Recent calls feed (increased limit to 100)
-    recent_rows = await pool.fetch(
+    recent_rows = await fetch_all(session,
         """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback, c.flag,
                   COALESCE(c.ac_no, ss.ac_no) AS ac_no,
                   COALESCE(c.village_id, ss.village_id) AS village_id,

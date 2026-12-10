@@ -1,44 +1,102 @@
 # Local editor and operating system files
 .vscode/
 .idea/
+.cursor/
+.codex/
 .DS_Store
 Thumbs.db
 *.swp
 *.swo
+*~
 
 # Jupyter checkpoints and temporary office lock files
 **/.ipynb_checkpoints/
 .~lock.*#
 
-# Test, tool, and temporary build output
-.coverage
-coverage/
-.tox/
-.nox/
-*.tmp
-*.bak
-*.orig
-
-# Python caches and local environments
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+# Local environments and node_modules
 .venv/
 venv/
+.legacy-venv/
+venv-*/
 ENV/
-
-# Local environment files and logs
-.env
-.env.*
-!.env.example
-*.log
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.eggs/
+.coverage
+.coverage.*
+htmlcov/
+/packages/electoral_db/build/
+/packages/electoral_db/src/*.egg-info/
 
 # Frontend dependencies and build output
 node_modules/
 dist/
 dist-ssr/
+build/
+.vite/
+.cache/
+.next/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local environment files, secrets, and encryption identities
+.env
+.env.*
+!.env.example
+!**/.env.example
+!.env.sample
+!**/.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+*.agekey
+**/.pgpass
+**/pg_service.conf
+.envrc
+secrets/
+credentials/
+
+# Database archives, local DB state, and backup artifacts
+*.dump
+*.dump.*
+*.pgdump
+*.backup
+*.bak
+*.orig
+*.tmp
+*.sqlite
+*.sqlite3
+*.db
+*_dump.sql
+*-dump.sql
+*_backup.sql
+*-backup.sql
+*.sql.gz
+*.sql.xz
+*.sql.zst
+*.age
+database-dumps/
+database_backups/
+db-backups/
+backups/
+refresh-work/
+/.local-db/
+
+# Production personal data, rosters, and local datasets
+*.csv
+*.xlsx
+*.xls
+sampark_sutra/
+data/raw/
+data/private/
+datasets/
+uploads/
+exports/
 
 # Local-only GIS source copies and exploratory exports.
 # Keep the state outline because the dashboard serves it at runtime.
@@ -56,9 +114,56 @@ INDIA/*
 /backend/app/data_files/village_boundary_csv_candidate_review.csv
 /backend/app/data_files/village_boundary_csv_candidate_review_summary.txt
 
-# Local database scripts and diagnostics are not part of application deploys.
+# Local database diagnostic SQL scripts are not part of application deploys.
 /backend/sql/
 
-# Local analysis workbooks
-*.xlsx
-*.xls
+# Local Supabase CLI generated temp files
+**/supabase/.temp/
+
+# Testing, QA, and development evidence artifacts
+/.phase*-private/
+reports/
+artifacts/
+test-artifacts/
+playwright-report/
+test-results/
+playwright/.auth/
+screenshots/
+*.har
+tmp/
+temp/
+logs/
+*.log
+*.pid
+
+# Local agent skills, bookkeeping, and archived engineering docs
+/.agents/
+/skills-lock.json
+/agents.md
+/AGENTS.md
+/DECISIONS.md
+/STATE.json
+/TASKS.json
+/TEST_RESULTS.json
+/docs/
+
+# Ensure canonical Alembic config, active migrations, CI workflow, and reusable scripts stay tracked
+!packages/electoral_db/alembic.ini
+!packages/electoral_db/migrations/
+!packages/electoral_db/migrations/**
+!.github/
+!.github/workflows/
+!.github/workflows/**
+!scripts/
+!scripts/refresh-production-db.mjs
+!scripts/database/
+!scripts/database/**
+!scripts/validation/
+!scripts/validation/**
+!scripts/engineering/
+!scripts/engineering/**
+
+# Always exclude Python caches and bytecode anywhere in the tree (including tracked script/migration dirs)
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/

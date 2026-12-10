@@ -1,0 +1,22 @@
+Canonical Alembic Migration Lineage
+===================================
+
+Configuration: `packages/electoral_db/alembic.ini`
+Script directory: `packages/electoral_db/migrations`
+Version table: `public.alembic_version`
+
+Lineage:
+  `legacy_20261210_01` (baseline) -> `legacy_20261210_02` (auth lifecycle)
+  -> `legacy_20261210_03` (RBAC) -> `legacy_20261210_04` (Root Admin foundation, head)
+
+Safety rules:
+- `migrations/env.py` requires an explicit guarded connection and operation via
+  `electoral_db.legacy_baseline` (or `scripts/prod-refresh/refresh_legacy.py`).
+- Direct blind CLI `alembic upgrade` / `alembic stamp` without a guarded
+  connection is rejected.
+- `migrations/manifest.json` pins SHA-256 digests for `migrations/baseline.sql`,
+  `migrations/versions/legacy_20261210_01.py`, and
+  `src/electoral_db/legacy_schema_signature.json`.
+- Read-only metadata inspection:
+  `alembic -c packages/electoral_db/alembic.ini heads`
+  `alembic -c packages/electoral_db/alembic.ini history`
