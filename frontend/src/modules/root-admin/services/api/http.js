@@ -15,8 +15,25 @@ function withRootAdminAuthHeaders(headers = {}) {
   };
 }
 
+/** Deduplicate identical in-flight GET requests (common on dashboard / geography mounts). */
+const inflightRootAdminGets = new Map();
+
+function rootAdminGetKey(path, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  if (method !== "GET") return null;
+  return `${method}:${path}`;
+}
+
 export async function rootAdminRequest(path, options = {}) {
-  return requestJson(
+  const key = rootAdminGetKey(path, options);
+  if (key) {
+    const existing = inflightRootAdminGets.get(key);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const pending = requestJson(
     buildAnalyticsApiUrl(path),
     {
       ...options,
@@ -28,6 +45,17 @@ export async function rootAdminRequest(path, options = {}) {
         "Unable to reach Root Admin User Management API. Verify the Analytics Backend is running and CORS allows this origin.",
     }
   );
+
+  if (key) {
+    inflightRootAdminGets.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      inflightRootAdminGets.delete(key);
+    }
+  }
+
+  return pending;
 }
 
 export function syncRootAdminActor(username) {

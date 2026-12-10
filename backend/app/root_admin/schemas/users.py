@@ -46,7 +46,7 @@ class UserListQuery(BaseModel):
     sort: SortKey | None = "pid"
     sort_dir: Literal["asc", "desc"] | None = "desc"
     page: int = Field(default=1, ge=1)
-    page_size: int = Field(default=50, ge=1, le=200)
+    page_size: int = Field(default=50, ge=1, le=100)
 
 
 class UserCreateIn(BaseModel):

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from electoral_db.auth import (
@@ -166,6 +166,52 @@ async def get_user_or_none(session: AsyncSession, user_pid: int) -> CallCentreUs
     return row
 
 
+MAX_PAGE_SIZE = 100
+
+_SORTABLE_COLUMNS = {
+    "pid": CallCentreUser.pid,
+    "username": CallCentreUser.username,
+    "role": CallCentreUser.role,
+    "created_at": CallCentreUser.created_at,
+    "updated_at": CallCentreUser.updated_at,
+    "last_login_at": CallCentreUser.last_login_at,
+    "is_blocked": CallCentreUser.is_blocked,
+    "must_change_password": CallCentreUser.must_change_password,
+}
+
+
+def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
+    page = max(1, int(page or 1))
+    page_size = min(MAX_PAGE_SIZE, max(1, int(page_size or 50)))
+    return page, page_size
+
+
+def _credential_configured_expr():
+    return and_(
+        CallCentreUser.salt.is_not(None),
+        CallCentreUser.salt != "",
+        CallCentreUser.hashed_password.is_not(None),
+        CallCentreUser.hashed_password != "",
+        func.length(CallCentreUser.hashed_password) >= 8,
+    )
+
+
+def _assignment_exists(*, portal: str | None = None, role_name: str | None = None):
+    stmt = (
+        select(UserRoleAssignments.assignment_id)
+        .join(AuthRoles, UserRoleAssignments.role_id == AuthRoles.role_id)
+        .where(
+            UserRoleAssignments.user_pid == CallCentreUser.pid,
+            UserRoleAssignments.is_active.is_(True),
+        )
+    )
+    if portal:
+        stmt = stmt.where(UserRoleAssignments.portal == portal)
+    if role_name:
+        stmt = stmt.where(AuthRoles.role_name == role_name)
+    return exists(stmt)
+
+
 async def list_users(
     session: AsyncSession,
     *,
@@ -179,6 +225,8 @@ async def list_users(
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
+    """List users with SQL filters, ORDER BY, LIMIT/OFFSET — no full-table hydrate."""
+    page, page_size = _clamp_page(page, page_size)
     stmt = select(CallCentreUser).where(CallCentreUser.role != "root_admin")
 
     if q:
@@ -199,40 +247,42 @@ async def list_users(
         elif status == "ROTATE":
             stmt = stmt.where(CallCentreUser.must_change_password.is_(True))
 
-    users = (await session.execute(stmt)).scalars().all()
+    if portal and portal != "ALL":
+        stmt = stmt.where(_assignment_exists(portal=portal))
+    if role and role != "ALL":
+        stmt = stmt.where(_assignment_exists(role_name=role))
+
+    configured = _credential_configured_expr()
+    if credential_status and credential_status != "ALL":
+        if credential_status == "reset_required":
+            stmt = stmt.where(~configured)
+        elif credential_status == "temporary_password_issued":
+            stmt = stmt.where(and_(configured, CallCentreUser.must_change_password.is_(True)))
+        elif credential_status == "configured":
+            stmt = stmt.where(and_(configured, CallCentreUser.must_change_password.is_(False)))
+
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        ).scalar_one()
+        or 0
+    )
+
+    sort_key = sort if sort in _SORTABLE_COLUMNS else "pid"
+    sort_col = _SORTABLE_COLUMNS[sort_key]
+    reverse = (sort_dir or "desc").lower() != "asc"
+    ordered = stmt.order_by(sort_col.desc() if reverse else sort_col.asc())
+    users = (
+        await session.execute(ordered.offset((page - 1) * page_size).limit(page_size))
+    ).scalars().all()
+
     assignments_by_pid = await _load_assignments_by_pid(
         session, [int(user.pid) for user in users]
     )
-    serialized = [
+    page_items = [
         serialize_user_from_assignments(user, assignments_by_pid.get(int(user.pid), []))
         for user in users
     ]
-
-    if portal and portal != "ALL":
-        serialized = [u for u in serialized if portal in u["portals"]]
-    if role and role != "ALL":
-        serialized = [u for u in serialized if u["role"] == role or role in u["roles"]]
-    if credential_status and credential_status != "ALL":
-        serialized = [u for u in serialized if u["credential_status"] == credential_status]
-
-    sort_key = sort if sort in {
-        "pid", "username", "role", "created_at", "updated_at",
-        "last_login_at", "is_blocked", "must_change_password",
-    } else "pid"
-    reverse = (sort_dir or "desc").lower() != "asc"
-
-    def _sort_value(item: dict[str, Any]) -> Any:
-        value = item.get(sort_key)
-        if value is None:
-            return "" if sort_key in {"username", "role", "created_at", "updated_at", "last_login_at"} else -1
-        return value
-
-    serialized.sort(key=_sort_value, reverse=reverse)
-
-    total = len(serialized)
-    start = (page - 1) * page_size
-    end = start + page_size
-    page_items = serialized[start:end]
     roles = await load_role_catalog(session)
     return {
         "users": page_items,
@@ -241,32 +291,72 @@ async def list_users(
             "page": page,
             "page_size": page_size,
             "total": total,
-            "total_pages": max(1, (total + page_size - 1) // page_size),
+            "total_pages": max(1, (total + page_size - 1) // page_size) if total else 1,
         },
     }
 
 
 async def users_summary(session: AsyncSession) -> dict[str, Any]:
-    rows = (
-        await session.execute(select(CallCentreUser).where(CallCentreUser.role != "root_admin"))
-    ).scalars().all()
-    assignments_by_pid = await _load_assignments_by_pid(
-        session, [int(user.pid) for user in rows]
-    )
-    serialized = [
-        serialize_user_from_assignments(user, assignments_by_pid.get(int(user.pid), []))
-        for user in rows
-    ]
+    """Aggregate user metrics with SQL COUNTs — never load every user row."""
+    non_root = CallCentreUser.role != "root_admin"
+    configured = _credential_configured_expr()
+
+    async def _count(*extra) -> int:
+        stmt = select(func.count()).select_from(CallCentreUser).where(non_root, *extra)
+        return int((await session.execute(stmt)).scalar_one() or 0)
+
+    total = await _count()
+    active = await _count(CallCentreUser.is_active.is_(True), CallCentreUser.is_blocked.is_(False))
+    blocked = await _count(CallCentreUser.is_blocked.is_(True))
+    inactive = await _count(CallCentreUser.is_active.is_(False), CallCentreUser.is_blocked.is_(False))
+    must_change = await _count(CallCentreUser.must_change_password.is_(True))
+    reset_required = await _count(~configured)
+
+    async def _portal_users(portal: str) -> int:
+        stmt = (
+            select(func.count(func.distinct(UserRoleAssignments.user_pid)))
+            .select_from(UserRoleAssignments)
+            .join(CallCentreUser, CallCentreUser.pid == UserRoleAssignments.user_pid)
+            .where(
+                non_root,
+                UserRoleAssignments.is_active.is_(True),
+                UserRoleAssignments.portal == portal,
+            )
+        )
+        return int((await session.execute(stmt)).scalar_one() or 0)
+
+    # Interfaces: analytics portal → analytics; caller portal + admin role → caller_admin;
+    # caller portal + caller role → caller. Approximate with portal+role assignment counts.
+    analytics_portal = await _portal_users("analytics")
+
+    async def _portal_role_users(portal: str, role_name: str) -> int:
+        stmt = (
+            select(func.count(func.distinct(UserRoleAssignments.user_pid)))
+            .select_from(UserRoleAssignments)
+            .join(AuthRoles, UserRoleAssignments.role_id == AuthRoles.role_id)
+            .join(CallCentreUser, CallCentreUser.pid == UserRoleAssignments.user_pid)
+            .where(
+                non_root,
+                UserRoleAssignments.is_active.is_(True),
+                UserRoleAssignments.portal == portal,
+                AuthRoles.role_name == role_name,
+            )
+        )
+        return int((await session.execute(stmt)).scalar_one() or 0)
+
+    caller_admin_portal = await _portal_role_users("caller", "admin")
+    caller_portal = await _portal_role_users("caller", "caller")
+
     return {
-        "total": len(serialized),
-        "active": sum(1 for u in serialized if u["account_status"] == "active"),
-        "blocked": sum(1 for u in serialized if u["account_status"] == "blocked"),
-        "inactive": sum(1 for u in serialized if u["account_status"] == "inactive"),
-        "must_change_password": sum(1 for u in serialized if u["must_change_password"]),
-        "credential_reset_required": sum(1 for u in serialized if u["credential_status"] == "reset_required"),
-        "analytics_portal": sum(1 for u in serialized if "analytics" in u.get("interfaces", [])),
-        "caller_admin_portal": sum(1 for u in serialized if "caller_admin" in u.get("interfaces", [])),
-        "caller_portal": sum(1 for u in serialized if "caller" in u.get("interfaces", [])),
+        "total": total,
+        "active": active,
+        "blocked": blocked,
+        "inactive": inactive,
+        "must_change_password": must_change,
+        "credential_reset_required": reset_required,
+        "analytics_portal": analytics_portal,
+        "caller_admin_portal": caller_admin_portal,
+        "caller_portal": caller_portal,
     }
 
 

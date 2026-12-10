@@ -28,14 +28,24 @@ async def get_database_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 
 async def require_root_admin(
+    request: Request,
     authorization: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
+    """Authenticate with a short-lived session that closes before the route runs.
+
+    Handlers open their own ``get_database_session`` checkout for domain work so
+    auth does not hold a pool connection for the full request lifetime (same
+    pattern as GraphQL ``require_analytics_user``).
+    """
+    runtime = getattr(request.app.state, "database_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
     try:
         token = extract_bearer_token(authorization)
-        identity = await verify_root_admin_token(session, token)
-        assert_password_change_not_required(identity)
-        return identity
+        async with runtime.session() as session:
+            identity = await verify_root_admin_token(session, token)
+            assert_password_change_not_required(identity)
+            return identity
     except AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
     except PasswordChangeRequiredError as exc:

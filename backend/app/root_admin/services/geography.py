@@ -326,7 +326,7 @@ async def list_constituencies(
             Districts.name.label("district_name"),
             _has_geometry_expr(Ac.gis_boundary).label("has_geometry"),
             _has_geometry_expr(Ac.location).label("has_location"),
-            ST_AsGeoJSON(Ac.location).label("location_geojson"),
+            # List path skips ST_AsGeoJSON(location); detail endpoint still returns it.
             func.coalesce(village_count_sq.c.village_count, 0).label("village_count"),
             func.coalesce(booth_count_sq.c.booth_count, 0).label("booth_count"),
         )
@@ -349,12 +349,6 @@ async def list_constituencies(
 
     items = []
     for row in rows:
-        location = None
-        if row["location_geojson"]:
-            try:
-                location = json.loads(row["location_geojson"])
-            except (TypeError, json.JSONDecodeError):
-                location = None
         items.append(
             {
                 "ac_no": int(row["ac_no"]),
@@ -363,8 +357,9 @@ async def list_constituencies(
                 "district_name": row["district_name"],
                 "geojson_name": row["geojson_name"],
                 "has_geometry": bool(row["has_geometry"]),
+                "has_location": bool(row["has_location"]),
                 "gis_boundary": {"type": "MultiPolygon"} if row["has_geometry"] else None,
-                "location": location,
+                "location": None,
                 "village_count": int(row["village_count"] or 0),
                 "booth_count": int(row["booth_count"] or 0),
                 "ward_count": None,

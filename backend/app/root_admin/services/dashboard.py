@@ -71,7 +71,8 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
     booth_results = await _count(session, BoothResults)
     import_batches = await _count(session, ImportBatches)
 
-    dq_summary = await dq_service.get_data_quality_summary(session)
+    # Skip full-table ST_IsValid on the dashboard hot path; DQ page still runs it.
+    dq_summary = await dq_service.get_data_quality_summary(session, skip_expensive=True)
     dq_metrics = dq_summary.get("metrics") or {}
 
     activity_rows = (

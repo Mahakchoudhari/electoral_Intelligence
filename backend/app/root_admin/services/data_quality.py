@@ -737,19 +737,43 @@ def _severity_rank(severity: str) -> int:
     return {"ERROR": 0, "WARNING": 1, "INFO": 2}.get(severity, 9)
 
 
-async def get_data_quality_summary(session: AsyncSession) -> dict[str, Any]:
+# Full-table ST_IsValid is too expensive for the dashboard summary path.
+_EXPENSIVE_DASHBOARD_CHECKS = frozenset({"GIS_BOUNDARY_INVALID_GEOMETRY"})
+
+
+async def get_data_quality_summary(
+    session: AsyncSession,
+    *,
+    skip_expensive: bool = False,
+) -> dict[str, Any]:
     checks_out: list[dict[str, Any]] = []
     open_total = 0
     error_total = 0
     warning_total = 0
     info_total = 0
+    skipped: list[str] = []
 
     for meta in CHECK_CATALOG:
-        count_fn, _ = _CHECK_FNS[meta["check_id"]]
+        check_id = meta["check_id"]
+        if skip_expensive and check_id in _EXPENSIVE_DASHBOARD_CHECKS:
+            skipped.append(check_id)
+            checks_out.append(
+                {
+                    "check_id": check_id,
+                    "severity": meta["severity"],
+                    "category": meta["category"],
+                    "count": None,
+                    "skipped": True,
+                    "description": meta["description"],
+                    "recommendation": meta["recommendation"],
+                }
+            )
+            continue
+        count_fn, _ = _CHECK_FNS[check_id]
         count = await count_fn(session)
         checks_out.append(
             {
-                "check_id": meta["check_id"],
+                "check_id": check_id,
                 "severity": meta["severity"],
                 "category": meta["category"],
                 "count": count,
@@ -773,6 +797,7 @@ async def get_data_quality_summary(session: AsyncSession) -> dict[str, Any]:
             "warning_quality_issues": warning_total,
             "info_quality_issues": info_total,
             "checks": checks_out,
+            "skipped_checks": skipped,
         },
         "schema_notes": SCHEMA_NOTES,
         "computed_at": _iso_now(),

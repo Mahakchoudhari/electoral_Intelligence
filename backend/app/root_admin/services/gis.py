@@ -64,12 +64,8 @@ async def list_boundaries(
     if district_code is not None:
         filters.append(VillageBoundaries.district_code == district_code)
 
-    # GeometryType / ST_GeometryType + ST_IsValid / ST_NPoints / ST_Area via SQL
-    geom_type_expr = func.GeometryType(VillageBoundaries.gis_object)
-    is_valid_expr = ST_IsValid(VillageBoundaries.gis_object)
-    vertex_expr = ST_NPoints(VillageBoundaries.gis_object)
-    # geography cast for approximate area in m² → km²
-    area_expr = ST_Area(cast(VillageBoundaries.gis_object, Geography)) / 1_000_000.0
+    # List path: avoid ST_IsValid / ST_NPoints / ST_Area (detail endpoint still computes them).
+    has_geometry_expr = VillageBoundaries.gis_object.is_not(None)
 
     base = (
         select(
@@ -83,10 +79,7 @@ async def list_boundaries(
             Villages.name.label("village_name"),
             Ac.name.label("ac_name"),
             Districts.name.label("district_name"),
-            geom_type_expr.label("geom_type"),
-            is_valid_expr.label("is_valid"),
-            vertex_expr.label("vertex_count"),
-            area_expr.label("area_sq_km"),
+            has_geometry_expr.label("has_geometry"),
         )
         .select_from(VillageBoundaries)
         .outerjoin(Villages, Villages.village_id == VillageBoundaries.village_id)
@@ -111,10 +104,7 @@ async def list_boundaries(
 
     items = []
     for row in rows:
-        geom_type = row["geom_type"]
-        # Normalize ST_GeometryType / GeometryType output (e.g. ST_MultiPolygon → MultiPolygon)
-        if isinstance(geom_type, str) and geom_type.startswith("ST_"):
-            geom_type = geom_type[3:]
+        has_geometry = bool(row["has_geometry"])
         items.append(
             {
                 "objectid": int(row["objectid"]),
@@ -128,10 +118,11 @@ async def list_boundaries(
                 "village_name": row["village_name"],
                 "vil_lgd": int(row["vil_lgd"]) if row["vil_lgd"] is not None else None,
                 "v_lgd": int(row["vil_lgd"]) if row["vil_lgd"] is not None else None,
-                "geom_type": geom_type,
-                "is_valid": bool(row["is_valid"]) if row["is_valid"] is not None else None,
-                "vertex_count": int(row["vertex_count"]) if row["vertex_count"] is not None else None,
-                "area_sq_km": float(row["area_sq_km"]) if row["area_sq_km"] is not None else None,
+                "geom_type": None,
+                "has_geometry": has_geometry,
+                "is_valid": None,
+                "vertex_count": None,
+                "area_sq_km": None,
                 "linked": row["village_id"] is not None,
                 # Explicit: list never includes full geometry
                 "gis_object": None,
