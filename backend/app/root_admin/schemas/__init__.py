@@ -23,6 +23,7 @@ from .polling import (
     PollingStationCreateIn,
     PollingStationUpdateIn,
 )
+from .results import BoothResultExportQuery
 from .users import (
     AccountStatusFilter,
     BlockUserIn,
@@ -60,6 +61,7 @@ __all__ = [
     "PartyCreateIn",
     "PartyUpdateIn",
     "PasswordChangeIn",
+    "BoothResultExportQuery",
     "PollingStationCreateIn",
     "PollingStationUpdateIn",
     "PortalName",

@@ -1,188 +1,247 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportRowsAsCsv } from "../../hooks/exportUtils.js";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listElectoralData, saveBoothResult } from "../../services/rootAdminApi.js";
+import {
+  exportBoothResults,
+  getBoothResult,
+  listBoothResults,
+  listResultFilterOptions,
+} from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
+const EMPTY_OPTIONS = { elections: [], constituencies: [] };
+
+function formatVotes(value) {
+  if (value == null) return "—";
+  return Number(value).toLocaleString();
+}
 
 export default function ResultsPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listElectoralData);
   const { pushToast } = useRootAdminToast();
+  const [rows, setRows] = useState(EMPTY_ROWS);
+  const [total, setTotal] = useState(0);
+  const [schemaNotes, setSchemaNotes] = useState(null);
+  const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [electionFilter, setElectionFilter] = useState("ALL");
+  const [acFilter, setAcFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [exporting, setExporting] = useState(false);
 
-  const results = data?.boothResults ?? EMPTY_ROWS;
-  const booths = data?.electionBooths ?? EMPTY_ROWS;
-  const elections = data?.elections ?? EMPTY_ROWS;
-  const acs = data?.acs ?? EMPTY_ROWS;
-  const boothVotes = data?.boothVotes ?? EMPTY_ROWS;
-  const nominations = data?.electionCandidates ?? EMPTY_ROWS;
-  const candidates = data?.candidates ?? EMPTY_ROWS;
-  const parties = data?.parties ?? EMPTY_ROWS;
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState("");
+  const [inspectDetail, setInspectDetail] = useState(null);
 
-  const enriched = useMemo(() => {
-    const boothMap = new Map(booths.map((b) => [b.booth_id, b]));
-    const elMap = new Map(elections.map((e) => [e.election_id, e]));
-    const acMap = new Map(acs.map((a) => [a.ac_no, a.name]));
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-    return results.map((r) => {
-      const booth = boothMap.get(r.booth_id);
-      const el = booth ? elMap.get(booth.election_id) : null;
-      const turnout = r.electors > 0 ? ((r.votes_polled / r.electors) * 100).toFixed(1) : "0.0";
-      return {
-        ...r,
-        election_id: booth?.election_id ?? null,
-        election_year: el?.election_year ?? "—",
-        ac_no: booth?.ac_no ?? null,
-        ac_name: booth ? acMap.get(booth.ac_no) || `AC ${booth.ac_no}` : "—",
-        booth_no: booth?.booth_no ?? "—",
-        turnout,
-        vote_rows: boothVotes.filter((v) => v.booth_id === r.booth_id).length,
-      };
-    });
-  }, [results, booths, elections, acs, boothVotes]);
-
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.election_id && filters.election_id !== "ALL" && String(row.election_id) !== filters.election_id) return false;
-      if (filters.ac_no && filters.ac_no !== "ALL" && String(row.ac_no) !== filters.ac_no) return false;
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(enriched, {
-    initialSortKey: "booth_id",
-    initialSortDir: "asc",
-    searchFields: ["booth_id", "booth_no", "ac_name", "election_year"],
-    getRowId: (r) => r.booth_id,
-    filterPredicate,
-  });
-
-  const [editDrawer, setEditDrawer] = useState(false);
-  const [form, setForm] = useState({
-    booth_id: "",
-    electors: "",
-    votes_polled: "",
-    valid_votes: "",
-    votes_itemised: "",
-    votes_other_nota: "",
-    votes_nota: "",
-  });
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [inspectBooth, setInspectBooth] = useState(null);
-
-  const openEdit = (row) => {
-    setForm({
-      booth_id: String(row.booth_id),
-      electors: String(row.electors ?? 0),
-      votes_polled: String(row.votes_polled ?? 0),
-      valid_votes: String(row.valid_votes ?? 0),
-      votes_itemised: String(row.votes_itemised ?? 0),
-      votes_other_nota: String(row.votes_other_nota ?? 0),
-      votes_nota: String(row.votes_nota ?? 0),
-    });
-    setFormError("");
-    setEditDrawer(true);
-  };
-
-  const handleSave = async () => {
-    setFormError("");
-    setSaving(true);
+  const loadFilterOptions = useEffectEvent(async () => {
     try {
-      await saveBoothResult(form);
-      pushToast(`Saved booth_results for Booth #${form.booth_id}.`);
-      setEditDrawer(false);
+      const data = await listResultFilterOptions();
+      setFilterOptions({
+        elections: data?.elections || [],
+        constituencies: data?.constituencies || [],
+      });
+      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+    } catch {
+      // Filter dropdowns are secondary; list error surfaces separately.
+    }
+  });
+
+  const loadResults = useEffectEvent(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await listBoothResults({
+        q: debouncedSearch || undefined,
+        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        page,
+        page_size: pageSize,
+      });
+      setRows(data?.items || []);
+      setTotal(Number(data?.total || 0));
+      setSchemaNotes(data?.schema_notes || null);
     } catch (err) {
-      setFormError(err?.message || "Failed to save booth result.");
+      setRows([]);
+      setTotal(0);
+      setError(err?.message || "Failed to load booth results.");
     } finally {
-      setSaving(false);
+      setLoading(false);
+    }
+  });
+
+  useEffect(() => {
+    loadFilterOptions();
+  }, []);
+
+  useEffect(() => {
+    loadResults();
+  }, [debouncedSearch, electionFilter, acFilter, page, pageSize, reloadKey]);
+
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+
+  const openInspect = async (row) => {
+    setInspectOpen(true);
+    setInspectLoading(true);
+    setInspectError("");
+    setInspectDetail(null);
+    try {
+      const detail = await getBoothResult(row.booth_id);
+      setInspectDetail(detail);
+    } catch (err) {
+      setInspectError(err?.message || "Failed to load booth result detail.");
+    } finally {
+      setInspectLoading(false);
     }
   };
 
-  const handleExportCsv = () => {
-    exportRowsAsCsv(
-      table.filteredRows,
-      [
-        { key: "booth_id", label: "booth_id" },
-        { key: "election_year", label: "election_year" },
-        { key: "ac_no", label: "ac_no" },
-        { key: "booth_no", label: "booth_no" },
-        { key: "electors", label: "electors" },
-        { key: "votes_polled", label: "votes_polled" },
-        { key: "valid_votes", label: "valid_votes" },
-        { key: "votes_nota", label: "votes_nota" },
-      ],
-      "demo_booth_results.csv"
-    );
-    pushToast("Exported synthetic booth_results CSV.");
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const data = await exportBoothResults({
+        q: debouncedSearch || undefined,
+        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        max_rows: 5000,
+      });
+      const items = data?.items || [];
+      exportRowsAsCsv(
+        items.map((r) => {
+          const partyMap = Object.fromEntries(
+            (r.party_votes || []).map((p) => [p.party_key, p.votes])
+          );
+          return {
+            booth_id: r.booth_id,
+            election_year: r.election_year,
+            election_type: r.election_type,
+            ac_no: r.ac_no,
+            ac_name: r.ac_name,
+            booth_no: r.booth_no,
+            electors: r.electors,
+            votes_polled: r.votes_polled,
+            valid_votes: r.valid_votes,
+            turnout_pct: r.turnout_pct,
+            votes_other_nota: r.votes_other_nota,
+            votes_bjp: partyMap.bjp ?? "",
+            votes_rld: partyMap.rld ?? "",
+            votes_samajwadi: partyMap.samajwadi ?? "",
+            votes_bsp: partyMap.bsp ?? "",
+            votes_inc: partyMap.inc ?? "",
+            votes_nota: partyMap.nota ?? r.votes_nota ?? "",
+          };
+        }),
+        [
+          { key: "booth_id", label: "booth_id" },
+          { key: "election_year", label: "election_year" },
+          { key: "election_type", label: "election_type" },
+          { key: "ac_no", label: "ac_no" },
+          { key: "ac_name", label: "ac_name" },
+          { key: "booth_no", label: "booth_no" },
+          { key: "electors", label: "electors" },
+          { key: "votes_polled", label: "votes_polled" },
+          { key: "valid_votes", label: "valid_votes" },
+          { key: "turnout_pct", label: "turnout_pct" },
+          { key: "votes_bjp", label: "votes_bjp" },
+          { key: "votes_rld", label: "votes_rld" },
+          { key: "votes_samajwadi", label: "votes_samajwadi" },
+          { key: "votes_bsp", label: "votes_bsp" },
+          { key: "votes_inc", label: "votes_inc" },
+          { key: "votes_nota", label: "votes_nota" },
+          { key: "votes_other_nota", label: "votes_other_nota" },
+        ],
+        "booth_results_export.csv"
+      );
+      const truncated = data?.truncated ? ` (truncated at ${data.max_rows} of ${data.total})` : "";
+      pushToast(`Exported ${items.length} booth result row(s)${truncated}.`);
+    } catch (err) {
+      pushToast(err?.message || "Export failed.");
+    } finally {
+      setExporting(false);
+    }
   };
 
-  const inspectedVotes = useMemo(() => {
-    if (!inspectBooth) return [];
-    const ecMap = new Map(nominations.map((n) => [n.election_candidate_id, n]));
-    const candMap = new Map(candidates.map((c) => [c.candidate_id, c.name]));
-    const partyMap = new Map(parties.map((p) => [p.party_id, p.abbreviation]));
-
-    return boothVotes
-      .filter((v) => v.booth_id === inspectBooth.booth_id)
-      .map((v) => {
-        const ec = ecMap.get(v.election_candidate_id);
-        return {
-          ...v,
-          candidate_name: ec ? candMap.get(ec.candidate_id) || ec.source_candidate_label : `#${v.election_candidate_id}`,
-          party_abbr: ec ? partyMap.get(ec.party_id) || "IND" : "—",
-        };
-      })
-      .sort((a, b) => b.votes - a.votes);
-  }, [inspectBooth, boothVotes, nominations, candidates, parties]);
+  const topPartySummary = useMemo(() => {
+    if (!inspectDetail?.party_votes?.length) return [];
+    return [...inspectDetail.party_votes]
+      .filter((p) => p.votes != null)
+      .sort((a, b) => (b.votes || 0) - (a.votes || 0));
+  }, [inspectDetail]);
 
   const columns = [
-    { key: "booth_id", label: "booth_id", sortable: true, render: (r) => <span className="ra-code">#{r.booth_id}</span> },
+    {
+      key: "booth_id",
+      label: "booth_id",
+      sortable: false,
+      render: (r) => <span className="ra-code">#{r.booth_id}</span>,
+    },
     {
       key: "booth_no",
       label: "Booth / AC",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <div>
-          <strong>Booth #{r.booth_no}</strong> · <StatusBadge tone="info">{r.election_year}</StatusBadge>
-          <div style={{ fontSize: "11px", color: "var(--ra-text-muted)" }}>{r.ac_name}</div>
+          <strong>Booth #{r.booth_no}</strong> ·{" "}
+          <StatusBadge tone="info">{r.election_year ?? "—"}</StatusBadge>
+          <div style={{ fontSize: "11px", color: "var(--ra-text-muted)" }}>
+            {r.ac_name || `AC ${r.ac_no}`}
+          </div>
         </div>
       ),
     },
-    { key: "electors", label: "electors", sortable: true },
+    {
+      key: "electors",
+      label: "electors",
+      sortable: false,
+      render: (r) => formatVotes(r.electors),
+    },
     {
       key: "votes_polled",
       label: "votes_polled",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <span>
-          {r.votes_polled} <span style={{ color: "var(--ra-text-muted)", fontSize: "11px" }}>({r.turnout}%)</span>
+          {formatVotes(r.votes_polled)}
+          {r.turnout_pct != null && (
+            <span style={{ color: "var(--ra-text-muted)", fontSize: "11px" }}>
+              {" "}
+              ({r.turnout_pct}%)
+            </span>
+          )}
         </span>
       ),
     },
-    { key: "valid_votes", label: "valid_votes", sortable: true },
-    { key: "votes_nota", label: "NOTA", sortable: true },
     {
-      key: "vote_rows",
-      label: "Candidate Votes",
-      render: (r) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => setInspectBooth(r)}>
-          Inspect ({r.vote_rows})
-        </button>
-      ),
+      key: "valid_votes",
+      label: "valid_votes",
+      sortable: false,
+      render: (r) => formatVotes(r.valid_votes),
+    },
+    {
+      key: "votes_nota",
+      label: "NOTA",
+      sortable: false,
+      render: (r) => formatVotes(r.votes_nota),
     },
     {
       key: "actions",
       label: "Actions",
       render: (r) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(r)}>
-          Edit Totals
+        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openInspect(r)}>
+          View details
         </button>
       ),
     },
@@ -194,40 +253,85 @@ export default function ResultsPage() {
         <div>
           <h1>Election Results</h1>
           <p>
-            Manage <span className="ra-code">booth_results</span> ballot summaries and inspect per-candidate <span className="ra-code">booth_votes</span>.
+            Read-only historical <span className="ra-code">booth_results</span> totals from wide
+            party vote columns. Candidate-level{" "}
+            <span className="ra-code">booth_votes</span> and result mutations are unavailable.
           </p>
         </div>
         <div className="ra-page-actions">
-          <button type="button" disabled={loading || Boolean(error)} className="ra-btn" onClick={handleExportCsv}>
-            Export CSV
+          <button
+            type="button"
+            disabled={loading || Boolean(error) || exporting}
+            className="ra-btn"
+            onClick={handleExportCsv}
+          >
+            {exporting ? "Exporting…" : "Export CSV"}
           </button>
         </div>
       </div>
 
+      {schemaNotes && (
+        <div className="ra-state-box" style={{ padding: "12px 16px" }}>
+          <p style={{ margin: 0, fontSize: "13px", color: "var(--ra-text-muted)" }}>
+            Vote storage: <strong>{schemaNotes.vote_storage}</strong>
+            {" · "}
+            Mutations: <strong>disabled</strong>
+            {" · "}
+            Candidate votes: <strong>unavailable</strong>
+            {schemaNotes.export_max_rows != null && (
+              <>
+                {" · "}
+                Export cap: <strong>{schemaNotes.export_max_rows}</strong> rows
+              </>
+            )}
+          </p>
+        </div>
+      )}
+
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
-        searchPlaceholder="Search booth_id, booth_no, AC, or year..."
-        onReset={table.resetFilters}
+        search={search}
+        onSearchChange={(v) => {
+          setSearch(v);
+          setPage(1);
+        }}
+        searchPlaceholder="Search booth_id, booth_no, or AC name…"
+        onReset={() => {
+          setSearch("");
+          setElectionFilter("ALL");
+          setAcFilter("ALL");
+          setPage(1);
+        }}
         filters={[
           {
             key: "election_id",
             label: "Filter by election",
-            value: table.filters.election_id || "ALL",
-            onChange: (v) => table.setFilter("election_id", v),
+            value: electionFilter,
+            onChange: (v) => {
+              setElectionFilter(v);
+              setPage(1);
+            },
             options: [
               { value: "ALL", label: "All Elections" },
-              ...elections.map((e) => ({ value: String(e.election_id), label: `${e.election_year} · ${e.election_type}` })),
+              ...filterOptions.elections.map((e) => ({
+                value: String(e.election_id),
+                label: e.election_name || `${e.election_year} · ${e.election_type}`,
+              })),
             ],
           },
           {
             key: "ac_no",
             label: "Filter by AC",
-            value: table.filters.ac_no || "ALL",
-            onChange: (v) => table.setFilter("ac_no", v),
+            value: acFilter,
+            onChange: (v) => {
+              setAcFilter(v);
+              setPage(1);
+            },
             options: [
               { value: "ALL", label: "All Constituencies" },
-              ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
+              ...filterOptions.constituencies.map((a) => ({
+                value: String(a.ac_no),
+                label: `AC ${a.ac_no} · ${a.name}`,
+              })),
             ],
           },
         ]}
@@ -235,96 +339,117 @@ export default function ResultsPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.booth_id}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        emptyTitle="No booth results found"
+        emptyDescription="No matching booth_results rows for the current filters."
       />
 
       <FormDrawer
-        open={editDrawer}
-        title={`Edit Booth Result · Booth #${form.booth_id}`}
-        subtitle="Enforces SQL check constraints: valid_votes <= votes_polled <= electors."
-        onClose={() => setEditDrawer(false)}
-        onSubmit={handleSave}
-        submitting={saving}
-        error={formError}
-      >
-        <div className="ra-grid-2">
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-elec">electors</label>
-            <input id="ra-res-elec" type="number" min="0" className="ra-input" value={form.electors} onChange={(e) => setForm((p) => ({ ...p, electors: e.target.value }))} required />
-          </div>
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-polled">votes_polled</label>
-            <input id="ra-res-polled" type="number" min="0" className="ra-input" value={form.votes_polled} onChange={(e) => setForm((p) => ({ ...p, votes_polled: e.target.value }))} required />
-          </div>
-        </div>
-        <div className="ra-grid-2">
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-valid">valid_votes</label>
-            <input id="ra-res-valid" type="number" min="0" className="ra-input" value={form.valid_votes} onChange={(e) => setForm((p) => ({ ...p, valid_votes: e.target.value }))} required />
-          </div>
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-item">votes_itemised</label>
-            <input id="ra-res-item" type="number" min="0" className="ra-input" value={form.votes_itemised} onChange={(e) => setForm((p) => ({ ...p, votes_itemised: e.target.value }))} required />
-          </div>
-        </div>
-        <div className="ra-grid-2">
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-other">votes_other_nota</label>
-            <input id="ra-res-other" type="number" min="0" className="ra-input" value={form.votes_other_nota} onChange={(e) => setForm((p) => ({ ...p, votes_other_nota: e.target.value }))} required />
-          </div>
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-res-nota">votes_nota</label>
-            <input id="ra-res-nota" type="number" min="0" className="ra-input" value={form.votes_nota} onChange={(e) => setForm((p) => ({ ...p, votes_nota: e.target.value }))} required />
-          </div>
-        </div>
-      </FormDrawer>
-
-      <FormDrawer
-        open={Boolean(inspectBooth)}
-        title={`Candidate Booth Votes · Booth #${inspectBooth?.booth_no ?? ""}`}
-        subtitle={`booth_id=${inspectBooth?.booth_id ?? ""} · ${inspectBooth?.ac_name ?? ""}`}
+        open={inspectOpen}
+        title={
+          inspectDetail
+            ? `Booth Result · Booth #${inspectDetail.booth_no ?? inspectDetail.booth_id}`
+            : "Booth Result"
+        }
+        subtitle={
+          inspectDetail
+            ? `booth_id=${inspectDetail.booth_id} · AC ${inspectDetail.ac_no} · ${inspectDetail.election_year ?? ""} ${inspectDetail.election_type ?? ""}`
+            : undefined
+        }
         size="lg"
-        onClose={() => setInspectBooth(null)}
+        onClose={() => {
+          setInspectOpen(false);
+          setInspectDetail(null);
+          setInspectError("");
+        }}
       >
-        {inspectedVotes.length === 0 ? (
+        {inspectLoading && <p>Loading detail…</p>}
+        {inspectError && (
           <div className="ra-state-box">
-            <h3>No itemised candidate rows</h3>
-            <p>This synthetic booth currently has aggregate ballot totals only.</p>
+            <h3>Unable to load detail</h3>
+            <p>{inspectError}</p>
           </div>
-        ) : (
-          <table className="ra-table">
-            <thead>
-              <tr>
-                <th>Candidate</th>
-                <th>Party</th>
-                <th>votes</th>
-                <th>vote_share</th>
-              </tr>
-            </thead>
-            <tbody>
-              {inspectedVotes.map((v) => (
-                <tr key={v.election_candidate_id}>
-                  <td><strong>{v.candidate_name}</strong></td>
-                  <td><StatusBadge tone="info">{v.party_abbr}</StatusBadge></td>
-                  <td>{v.votes.toLocaleString()}</td>
-                  <td>{(Number(v.vote_share || 0) * 100).toFixed(2)}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        )}
+        {!inspectLoading && !inspectError && inspectDetail && (
+          <div style={{ display: "grid", gap: "16px" }}>
+            <div className="ra-grid-2">
+              <div>
+                <div className="ra-form-label">electors</div>
+                <div>{formatVotes(inspectDetail.electors)}</div>
+              </div>
+              <div>
+                <div className="ra-form-label">votes_polled</div>
+                <div>
+                  {formatVotes(inspectDetail.votes_polled)}
+                  {inspectDetail.turnout_pct != null && ` (${inspectDetail.turnout_pct}%)`}
+                </div>
+              </div>
+              <div>
+                <div className="ra-form-label">valid_votes</div>
+                <div>{formatVotes(inspectDetail.valid_votes)}</div>
+              </div>
+              <div>
+                <div className="ra-form-label">votes_other_nota</div>
+                <div>{formatVotes(inspectDetail.votes_other_nota)}</div>
+              </div>
+            </div>
+
+            <div>
+              <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>Party-wise vote totals</h3>
+              {topPartySummary.length === 0 ? (
+                <div className="ra-state-box">
+                  <h3>No party vote columns populated</h3>
+                  <p>This booth_results row has no non-null wide votes_* values.</p>
+                </div>
+              ) : (
+                <table className="ra-table">
+                  <thead>
+                    <tr>
+                      <th>Party</th>
+                      <th>votes</th>
+                      <th>share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topPartySummary.map((p) => (
+                      <tr key={p.party_key}>
+                        <td>
+                          <StatusBadge tone="info">{p.label}</StatusBadge>
+                        </td>
+                        <td>{formatVotes(p.votes)}</td>
+                        <td>
+                          {p.share == null
+                            ? "—"
+                            : `${(Number(p.share) <= 1 ? Number(p.share) * 100 : Number(p.share)).toFixed(2)}%`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="ra-state-box">
+              <h3>Unsupported on this schema</h3>
+              <p>
+                Candidate-level booth votes and result editing are disabled. Historical vote
+                modification requires explicit approval and verified source data.
+              </p>
+            </div>
+          </div>
         )}
       </FormDrawer>
     </div>

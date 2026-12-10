@@ -8,7 +8,7 @@
  *
  * Live: dashboard, users/RBAC, districts, constituencies, localities,
  * GIS boundaries (read-only), polling stations, election booths,
- * elections, parties, candidates/nominations.
+ * elections, parties, candidates/nominations, booth results (read-only).
  * Remaining modules still use mocks until later phases.
  */
 
@@ -64,7 +64,6 @@ export {
   getElection,
   getElectionDetail,
   saveElection,
-  saveBoothResult,
 } from "./api/electionsApi.js";
 
 export { listParties, getParty, saveParty } from "./api/partiesApi.js";
@@ -77,6 +76,14 @@ export {
   getNomination,
   saveCandidateNomination,
 } from "./api/candidatesApi.js";
+
+export {
+  listBoothResults,
+  getBoothResult,
+  listResultFilterOptions,
+  exportBoothResults,
+  saveBoothResult,
+} from "./api/resultsApi.js";
 
 export { commitMockImport } from "./api/importsApi.js";
 
