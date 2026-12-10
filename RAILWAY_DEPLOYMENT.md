@@ -87,8 +87,32 @@ Neither backend runs Alembic or schema DDL during startup. Schema migrations are
 
 ## 4. Deployment Order
 
-1. Deploy **Analytics Backend** and **Caller Service** from the `development` branch pointing to `NEW_PRE_PROD`.
-2. Verify `/health` returns `200` on both backend services.
-3. Set `VITE_API_URL`, `VITE_GRAPHQL_API`, and `VITE_CALLER_API_URL` on **Frontend** using the generated Railway backend URLs, then build/deploy **Frontend**.
-4. Update `FRONTEND_ORIGINS` (Analytics Backend) and `CALLER_FRONTEND_ORIGINS` (Caller Service) with the deployed **Frontend** origin URL (no trailing slash).
-5. Verify `/health` on Frontend and sign-in across portals.
+1. Merge approved Root Admin work into `development` only after review (work may land first on feature branches such as `mayank`). Do **not** point Railway at unreviewed personal branches for NEW_PRE_PROD.
+2. Confirm `NEW_PRE_PROD` Alembic head matches code (`legacy_20261210_04` or newer approved revision). Run guarded Alembic from a full checkout — **never** from service startup.
+3. Deploy **Analytics Backend** and **Caller Service** from the `development` branch pointing to `NEW_PRE_PROD`.
+4. Verify `/health` returns `200` on both backend services and inspect `database_pool` keys (`pool_size`, `checked_out`, etc.).
+5. Set `VITE_API_URL`, `VITE_GRAPHQL_API`, and `VITE_CALLER_API_URL` on **Frontend** using the generated Railway backend URLs, then build/deploy **Frontend**.
+6. Update `FRONTEND_ORIGINS` (Analytics Backend) and `CALLER_FRONTEND_ORIGINS` (Caller Service) with the deployed **Frontend** origin URL (no trailing slash).
+7. Verify `/health` on Frontend and sign-in across portals (Admin, Caller, Root Admin).
+
+## 5. Root Admin Hosted Verification (post-deploy)
+
+Do **not** auto-deploy from this document. After a deliberate Railway deploy to NEW_PRE_PROD:
+
+| Step | Expectation |
+|------|-------------|
+| `GET /health` (Analytics) | `200`; `database_pool.checked_out` returns to `0` after idle |
+| Root Admin login | Uses `ROOT_ADMIN_JWT_SECRET`; distinct from portal JWT |
+| `/api/root-admin/dashboard/summary` | Authenticated `200`; unauthenticated `401` |
+| Geography / polling / elections lists | Paginated live data from NEW_PRE_PROD |
+| GIS boundary write | `501` (read-only) |
+| Import commit / apply / refresh / geojson-import | `501` — never exposes `scripts/database/refresh_database.py` |
+| Settings | Capabilities only; no secrets or demo latency prefs |
+| Audit log | Mutations that succeed write `root_admin_audit_logs` |
+
+## 6. Explicit Non-Actions
+
+- No automatic Alembic / schema DDL on container start.
+- No deploy to FINAL_PROD from this guide.
+- No `git push --force` / no unapproved schema changes.
+- Do not store real `DATABASE_URL` or JWT secrets in the repository.
