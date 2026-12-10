@@ -1,87 +1,213 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportJsonFile } from "../../hooks/exportUtils.js";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listOperationsData } from "../../services/rootAdminApi.js";
+import {
+  exportAuditLogs,
+  getAuditLog,
+  listAuditFilterOptions,
+  listAuditLogs,
+} from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
+const EMPTY_OPTIONS = { actors: [], actions: [], outcomes: ["SUCCESS", "REJECTED"] };
 
 export default function AuditLogsPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listOperationsData);
   const { pushToast } = useRootAdminToast();
-  const [selectedEntry, setSelectedEntry] = useState(null);
+  const [rows, setRows] = useState(EMPTY_ROWS);
+  const [total, setTotal] = useState(0);
+  const [schemaNotes, setSchemaNotes] = useState(null);
+  const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [actorFilter, setActorFilter] = useState("ALL");
+  const [actionFilter, setActionFilter] = useState("ALL");
+  const [outcomeFilter, setOutcomeFilter] = useState("ALL");
+  const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [exporting, setExporting] = useState(false);
 
-  const logs = data?.auditLogs ?? EMPTY_ROWS;
-  const uniqueEntityTypes = useMemo(
-    () => Array.from(new Set(logs.map((l) => l.entity_type))).sort(),
-    [logs]
-  );
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState("");
+  const [inspectDetail, setInspectDetail] = useState(null);
 
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.entity_type && filters.entity_type !== "ALL" && row.entity_type !== filters.entity_type) return false;
-      if (filters.status && filters.status !== "ALL" && row.status !== filters.status) return false;
-      return true;
-    },
-    []
-  );
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const table = useTableState(logs, {
-    initialSortKey: "timestamp",
-    initialSortDir: "desc",
-    searchFields: ["audit_id", "acting_admin", "action", "entity_type", "entity_label", "notes"],
-    getRowId: (r) => r.audit_id,
-    filterPredicate,
+  const loadFilterOptions = useEffectEvent(async () => {
+    try {
+      const data = await listAuditFilterOptions();
+      setFilterOptions({
+        actors: data?.actors || [],
+        actions: data?.actions || [],
+        outcomes: data?.outcomes || ["SUCCESS", "REJECTED"],
+      });
+      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+    } catch {
+      // Filter dropdowns are secondary; list error surfaces separately.
+    }
   });
+
+  const loadLogs = useEffectEvent(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await listAuditLogs({
+        q: debouncedSearch || undefined,
+        acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
+        action: actionFilter !== "ALL" ? actionFilter : undefined,
+        outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
+        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        page,
+        page_size: pageSize,
+      });
+      setRows(data?.items || []);
+      setTotal(Number(data?.total || 0));
+      setSchemaNotes(data?.schema_notes || null);
+    } catch (err) {
+      setRows([]);
+      setTotal(0);
+      setError(err?.message || "Failed to load audit logs.");
+    } finally {
+      setLoading(false);
+    }
+  });
+
+  useEffect(() => {
+    loadFilterOptions();
+  }, []);
+
+  useEffect(() => {
+    loadLogs();
+  }, [
+    debouncedSearch,
+    actorFilter,
+    actionFilter,
+    outcomeFilter,
+    entityTypeFilter,
+    page,
+    pageSize,
+    reloadKey,
+  ]);
+
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+
+  const openInspect = async (row) => {
+    setInspectOpen(true);
+    setInspectLoading(true);
+    setInspectError("");
+    setInspectDetail(null);
+    try {
+      const detail = await getAuditLog(row.audit_id);
+      setInspectDetail(detail);
+    } catch (err) {
+      setInspectError(err?.message || "Failed to load audit entry.");
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const data = await exportAuditLogs({
+        q: debouncedSearch || undefined,
+        acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
+        action: actionFilter !== "ALL" ? actionFilter : undefined,
+        outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
+        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        max_rows: 5000,
+      });
+      const items = data?.items || [];
+      exportJsonFile(items, "root_admin_audit_logs.json");
+      const truncated = data?.truncated ? ` (truncated at ${data.max_rows} of ${data.total})` : "";
+      pushToast(`Exported ${items.length} audit log(s)${truncated}.`);
+    } catch (err) {
+      pushToast(err?.message || "Export failed.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setActorFilter("ALL");
+    setActionFilter("ALL");
+    setOutcomeFilter("ALL");
+    setEntityTypeFilter("ALL");
+    setPage(1);
+  };
+
+  const entityTypesFromRows = Array.from(
+    new Set(rows.map((r) => r.entity_type).filter(Boolean))
+  ).sort();
 
   const columns = [
     {
       key: "timestamp",
       label: "Timestamp",
-      sortable: true,
-      render: (r) => <span style={{ whiteSpace: "nowrap" }}>{new Date(r.timestamp).toLocaleString()}</span>,
+      sortable: false,
+      render: (r) => (
+        <span style={{ whiteSpace: "nowrap" }}>
+          {r.timestamp ? new Date(r.timestamp).toLocaleString() : "—"}
+        </span>
+      ),
     },
     {
       key: "acting_admin",
       label: "Acting Admin",
-      sortable: true,
-      render: (r) => <span className="ra-code">{r.acting_admin}</span>,
+      sortable: false,
+      render: (r) => <span className="ra-code">{r.acting_admin || r.acting_username}</span>,
     },
-    { key: "action", label: "Action", sortable: true, render: (r) => <strong>{r.action}</strong> },
+    {
+      key: "action",
+      label: "Action",
+      sortable: false,
+      render: (r) => <strong>{r.action}</strong>,
+    },
     {
       key: "entity_label",
       label: "Affected Entity",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <div>
-          <div>{r.entity_label}</div>
+          <div>{r.entity_label || "—"}</div>
           <div style={{ fontSize: "11px", color: "var(--ra-text-muted)" }}>
-            {r.entity_type} · #{r.entity_id}
+            {r.entity_type || "—"}
+            {r.entity_id != null ? ` · #${r.entity_id}` : ""}
+            {r.target_user_pid != null ? ` · pid ${r.target_user_pid}` : ""}
           </div>
         </div>
       ),
     },
     {
       key: "status",
-      label: "Status",
-      sortable: true,
+      label: "Outcome",
+      sortable: false,
       render: (r) => (
-        <StatusBadge tone={r.status === "SUCCESS" ? "success" : r.status === "WARNING" ? "warning" : "danger"}>
-          {r.status}
+        <StatusBadge tone={r.outcome === "SUCCESS" || r.status === "SUCCESS" ? "success" : "danger"}>
+          {r.outcome || r.status}
         </StatusBadge>
       ),
     },
     {
       key: "diff",
-      label: "Value Diff",
+      label: "Details",
       render: (r) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => setSelectedEntry(r)}>
-          View Diff
+        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openInspect(r)}>
+          View
         </button>
       ),
     },
@@ -91,51 +217,94 @@ export default function AuditLogsPage() {
     <div style={{ display: "grid", gap: "16px" }}>
       <div className="ra-page-header">
         <div>
-          <h1>Simulated Audit Logs</h1>
+          <h1>Audit Logs</h1>
           <p>
-            Every mock CRUD, GIS edit, user block, password reset, and import confirmation appends an audit record here.
+            Read-only administrative audit trail from{" "}
+            <span className="ra-code">root_admin_audit_logs</span>. Records are immutable through
+            ordinary Root Admin APIs.
           </p>
         </div>
         <div className="ra-page-actions">
           <button
-            type="button" disabled={loading || Boolean(error)}
+            type="button"
             className="ra-btn"
-            onClick={() => {
-              exportJsonFile(table.filteredRows, "demo_root_admin_audit_logs.json");
-              pushToast("Exported simulated audit logs JSON.");
-            }}
+            disabled={loading || Boolean(error) || exporting}
+            onClick={handleExport}
           >
-            Export Audit JSON
+            {exporting ? "Exporting…" : "Export Audit JSON"}
           </button>
         </div>
       </div>
 
+      {schemaNotes?.mutations_allowed === false && (
+        <div className="ra-alert ra-alert-info">
+          {schemaNotes.mutations_disabled_reason ||
+            "Audit log records cannot be edited or deleted through this console."}
+        </div>
+      )}
+
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
-        searchPlaceholder="Search action, admin, entity, or notes..."
-        onReset={table.resetFilters}
+        search={search}
+        onSearchChange={(v) => {
+          setSearch(v);
+          setPage(1);
+        }}
+        searchPlaceholder="Search action, admin, reason, or entity…"
+        onReset={resetFilters}
         filters={[
           {
-            key: "entity_type",
-            label: "Filter by entity type",
-            value: table.filters.entity_type || "ALL",
-            onChange: (v) => table.setFilter("entity_type", v),
+            key: "acting_username",
+            label: "Acting admin",
+            value: actorFilter,
+            onChange: (v) => {
+              setActorFilter(v);
+              setPage(1);
+            },
             options: [
-              { value: "ALL", label: "All Entity Types" },
-              ...uniqueEntityTypes.map((t) => ({ value: t, label: t })),
+              { value: "ALL", label: "All Admins" },
+              ...filterOptions.actors.map((a) => ({ value: a, label: a })),
             ],
           },
           {
-            key: "status",
-            label: "Filter by status",
-            value: table.filters.status || "ALL",
-            onChange: (v) => table.setFilter("status", v),
+            key: "action",
+            label: "Action",
+            value: actionFilter,
+            onChange: (v) => {
+              setActionFilter(v);
+              setPage(1);
+            },
             options: [
-              { value: "ALL", label: "All Statuses" },
-              { value: "SUCCESS", label: "SUCCESS" },
-              { value: "WARNING", label: "WARNING" },
-              { value: "REJECTED", label: "REJECTED" },
+              { value: "ALL", label: "All Actions" },
+              ...filterOptions.actions.map((a) => ({ value: a, label: a })),
+            ],
+          },
+          {
+            key: "outcome",
+            label: "Outcome",
+            value: outcomeFilter,
+            onChange: (v) => {
+              setOutcomeFilter(v);
+              setPage(1);
+            },
+            options: [
+              { value: "ALL", label: "All Outcomes" },
+              ...filterOptions.outcomes.map((o) => ({ value: o, label: o })),
+            ],
+          },
+          {
+            key: "entity_type",
+            label: "Entity type",
+            value: entityTypeFilter,
+            onChange: (v) => {
+              setEntityTypeFilter(v);
+              setPage(1);
+            },
+            options: [
+              { value: "ALL", label: "All Entity Types" },
+              { value: "user", label: "user" },
+              ...entityTypesFromRows
+                .filter((t) => t !== "user")
+                .map((t) => ({ value: t, label: t })),
             ],
           },
         ]}
@@ -143,50 +312,78 @@ export default function AuditLogsPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.audit_id}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        emptyTitle="No audit events"
+        emptyDescription="No administrative audit events match the current filters."
       />
 
       <FormDrawer
-        open={Boolean(selectedEntry)}
-        title={`Audit Entry · ${selectedEntry?.audit_id ?? ""}`}
-        subtitle={`${selectedEntry?.action ?? ""} by ${selectedEntry?.acting_admin ?? ""}`}
+        open={inspectOpen}
+        title={`Audit Entry · ${inspectDetail?.audit_id ?? ""}`}
+        subtitle={
+          inspectDetail
+            ? `${inspectDetail.action} by ${inspectDetail.acting_admin || inspectDetail.acting_username}`
+            : ""
+        }
         size="lg"
-        onClose={() => setSelectedEntry(null)}
+        onClose={() => {
+          setInspectOpen(false);
+          setInspectDetail(null);
+          setInspectError("");
+        }}
       >
-        {selectedEntry && (
+        {inspectLoading && <div className="ra-alert ra-alert-info">Loading audit detail…</div>}
+        {inspectError && <div className="ra-alert ra-alert-danger">{inspectError}</div>}
+        {inspectDetail && (
           <>
             <div>
-              <strong>Affected Entity:</strong> {selectedEntry.entity_label} ({selectedEntry.entity_type} #{selectedEntry.entity_id})
+              <strong>Affected Entity:</strong>{" "}
+              {inspectDetail.entity_label || "—"}{" "}
+              ({inspectDetail.entity_type || "—"}
+              {inspectDetail.entity_id != null ? ` #${inspectDetail.entity_id}` : ""})
             </div>
             <div>
-              <strong>Timestamp:</strong> {new Date(selectedEntry.timestamp).toLocaleString()}
+              <strong>Timestamp:</strong>{" "}
+              {inspectDetail.timestamp
+                ? new Date(inspectDetail.timestamp).toLocaleString()
+                : "—"}
             </div>
-            {selectedEntry.notes && (
-              <div className="ra-alert ra-alert-info">{selectedEntry.notes}</div>
+            <div>
+              <strong>Outcome:</strong> {inspectDetail.outcome || inspectDetail.status}
+            </div>
+            {inspectDetail.target_user_pid != null && (
+              <div>
+                <strong>Target user pid:</strong> {inspectDetail.target_user_pid}
+              </div>
+            )}
+            {(inspectDetail.reason || inspectDetail.notes) && (
+              <div className="ra-alert ra-alert-info">
+                {inspectDetail.reason || inspectDetail.notes}
+              </div>
             )}
             <div className="ra-form-field">
               <span className="ra-form-label">Previous Value</span>
               <pre className="ra-json-box">
-                {JSON.stringify(selectedEntry.previous_value, null, 2)}
+                {JSON.stringify(inspectDetail.previous_value, null, 2)}
               </pre>
             </div>
             <div className="ra-form-field">
               <span className="ra-form-label">Updated Value</span>
               <pre className="ra-json-box">
-                {JSON.stringify(selectedEntry.updated_value, null, 2)}
+                {JSON.stringify(inspectDetail.updated_value, null, 2)}
               </pre>
             </div>
           </>
