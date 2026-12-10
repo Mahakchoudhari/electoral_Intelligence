@@ -1,174 +1,182 @@
 /**
- * Polling stations & election booths — mock-backed until Phase 3 live APIs.
+ * Polling stations & election booths — live Root Admin APIs.
+ *
+ * Schema-aligned fields only: no station_code, address, area_type, ward_id,
+ * or booth_history. Server-side pagination is required (59k+ stations).
  */
 
-import {
-  getMockState,
-  mutateMockState,
-  nextNumericId,
-  recordAuditEntry,
-  withSimulatedDelay,
-} from "../../mocks/mockRepository.js";
+import { geographySearchParams, rootAdminRequest } from "./http.js";
 
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
+function pollingSearchParams(params = {}) {
+  const search = new URLSearchParams(geographySearchParams(params));
+  if (params.has_coords && params.has_coords !== "ALL") {
+    search.set("has_coords", params.has_coords);
+  }
+  if (params.election_id != null && params.election_id !== "" && params.election_id !== "ALL") {
+    search.set("election_id", String(params.election_id));
+  }
+  if (params.ps_id != null && params.ps_id !== "" && params.ps_id !== "ALL") {
+    search.set("ps_id", String(params.ps_id));
+  }
+  if (params.village_id != null && params.village_id !== "" && params.village_id !== "ALL") {
+    search.set("village_id", String(params.village_id));
+  }
+  return search.toString();
 }
 
-export async function listPollingData() {
-  return withSimulatedDelay(() => {
-    const s = getMockState();
-    return clone({
-      pollingStations: s.pollingStations,
-      electionBooths: s.electionBooths,
-      boothHistory: s.boothHistory,
-      acs: s.acs,
-      elections: s.elections,
-      villages: s.villages,
-      urbanWards: s.urbanWards,
-    });
-  });
+export async function listPollingStations(params = {}) {
+  const query = pollingSearchParams(params);
+  return rootAdminRequest(`/api/root-admin/polling-stations?${query}`);
+}
+
+export async function getPollingStation(psId) {
+  return rootAdminRequest(`/api/root-admin/polling-stations/${encodeURIComponent(psId)}`);
 }
 
 export async function savePollingStation(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const acNo = Number(payload.ac_no);
-    const name = String(payload.name || "").trim();
-    if (!acNo) throw new Error("ac_no is required.");
-    if (!name) throw new Error("Station name is required.");
+  const acNo = Number(payload.ac_no);
+  const name = String(payload.name || "").trim();
+  if (!isEdit && !acNo) throw new Error("ac_no is required.");
+  if (!name) throw new Error("Station name is required.");
 
-    const s = getMockState();
-    const psId = isEdit ? Number(payload.ps_id) : nextNumericId(s.pollingStations, "ps_id");
-    const stationCode = String(payload.station_code || "").trim() || null;
+  const latRaw = payload.lat;
+  const lngRaw = payload.lng;
+  const lat = latRaw !== undefined && latRaw !== "" ? Number(latRaw) : null;
+  const lng = lngRaw !== undefined && lngRaw !== "" ? Number(lngRaw) : null;
+  const body = { name };
 
-    if (
-      stationCode &&
-      s.pollingStations.some((p) => p.station_code === stationCode && p.ps_id !== psId)
-    ) {
-      throw new Error(`station_code "${stationCode}" must be unique.`);
-    }
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    body.lat = lat;
+    body.lng = lng;
+  } else if (payload.clear_location === true) {
+    body.clear_location = true;
+  } else if (
+    isEdit &&
+    latRaw === "" &&
+    lngRaw === "" &&
+    payload.had_coords === true
+  ) {
+    // Explicitly cleared both fields for a previously mapped station.
+    body.clear_location = true;
+  }
 
-    const lat = payload.lat !== undefined && payload.lat !== "" ? Number(payload.lat) : null;
-    const lng = payload.lng !== undefined && payload.lng !== "" ? Number(payload.lng) : null;
-    const location =
-      Number.isFinite(lat) && Number.isFinite(lng)
-        ? { type: "Point", coordinates: [lng, lat] }
-        : null;
+  if (isEdit) {
+    const psId = Number(payload.ps_id);
+    if (!psId) throw new Error("ps_id is required for edit.");
+    return rootAdminRequest(`/api/root-admin/polling-stations/${encodeURIComponent(psId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
 
-    const existing = s.pollingStations.find((p) => p.ps_id === psId);
-    const record = {
-      ps_id: psId,
+  return rootAdminRequest("/api/root-admin/polling-stations", {
+    method: "POST",
+    body: JSON.stringify({
+      ...body,
       ac_no: acNo,
-      name,
-      normalized_name: name.toUpperCase().replace(/\s+/g, " ").trim(),
-      address: String(payload.address || "").trim() || null,
-      station_code: stationCode,
-      location,
-      identity_disambiguator: String(payload.identity_disambiguator || "").trim(),
-      created_at: existing?.created_at || new Date().toISOString(),
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit && existing) {
-        const idx = draft.pollingStations.findIndex((p) => p.ps_id === psId);
-        draft.pollingStations[idx] = record;
-      } else {
-        draft.pollingStations.unshift(record);
-      }
-    });
-
-    recordAuditEntry({
-      action: isEdit ? "POLLING_STATION_UPDATE" : "POLLING_STATION_CREATE",
-      entity_type: "polling_station",
-      entity_id: psId,
-      entity_label: `${name} (${stationCode || `PS-${psId}`})`,
-      previous_value: existing ? { name: existing.name, station_code: existing.station_code } : null,
-      updated_value: { ps_id: psId, name, ac_no: acNo, station_code: stationCode },
-      notes: isEdit ? "Updated physical polling station." : "Created physical polling station.",
-    });
-
-    return clone(record);
+    }),
   });
 }
 
+export async function listElectionBooths(params = {}) {
+  const query = pollingSearchParams(params);
+  return rootAdminRequest(`/api/root-admin/election-booths?${query}`);
+}
+
+export async function getElectionBooth(boothId) {
+  return rootAdminRequest(`/api/root-admin/election-booths/${encodeURIComponent(boothId)}`);
+}
+
+export async function listElectionOptions() {
+  return rootAdminRequest("/api/root-admin/election-options");
+}
+
 export async function saveElectionBooth(payload, isEdit = false) {
-  return withSimulatedDelay(() => {
-    const electionId = Number(payload.election_id);
-    const acNo = Number(payload.ac_no);
-    const psId = Number(payload.ps_id);
-    const boothNo = Number(payload.booth_no);
-    const areaType = payload.area_type || "UNKNOWN";
+  const electionId = Number(payload.election_id);
+  const acNo = Number(payload.ac_no);
+  const boothNo = String(payload.booth_no || "").trim();
+  const psId =
+    payload.ps_id !== undefined && payload.ps_id !== "" ? Number(payload.ps_id) : null;
+  const villageId =
+    payload.village_id !== undefined && payload.village_id !== ""
+      ? Number(payload.village_id)
+      : null;
 
-    if (!electionId) throw new Error("election_id is required.");
-    if (!acNo) throw new Error("ac_no is required.");
-    if (!psId) throw new Error("Physical polling station (ps_id) is required.");
-    if (!Number.isInteger(boothNo) || boothNo <= 0) {
-      throw new Error("booth_no must be an integer greater than 0.");
+  if (isEdit) {
+    const boothId = Number(payload.booth_id);
+    if (!boothId) throw new Error("booth_id is required for edit.");
+    const body = {};
+    if (payload.clear_ps_id || psId === null) {
+      body.clear_ps_id = true;
+    } else if (Number.isFinite(psId) && psId > 0) {
+      body.ps_id = psId;
     }
-
-    let villageId = payload.village_id ? Number(payload.village_id) : null;
-    let wardId = payload.ward_id ? Number(payload.ward_id) : null;
-
-    if (areaType === "RURAL") wardId = null;
-    if (areaType === "URBAN") villageId = null;
-    if (villageId && wardId) {
-      throw new Error("Booth cannot reference both a village and an urban ward simultaneously.");
+    if (payload.clear_village_id || villageId === null) {
+      body.clear_village_id = true;
+    } else if (Number.isFinite(villageId) && villageId > 0) {
+      body.village_id = villageId;
     }
-
-    const s = getMockState();
-    const boothId = isEdit ? Number(payload.booth_id) : nextNumericId(s.electionBooths, "booth_id");
-    if (
-      s.electionBooths.some(
-        (b) =>
-          b.election_id === electionId &&
-          b.ac_no === acNo &&
-          b.booth_no === boothNo &&
-          b.booth_id !== boothId
-      )
-    ) {
-      throw new Error(`Booth #${boothNo} already exists for AC ${acNo} in this election.`);
-    }
-
-    const existing = s.electionBooths.find((b) => b.booth_id === boothId);
-    const record = {
-      booth_id: boothId,
-      election_id: electionId,
-      ac_no: acNo,
-      ps_id: psId,
-      village_id: villageId,
-      ward_id: wardId,
-      booth_no: boothNo,
-      area_type: areaType,
-      station_name_override: String(payload.station_name_override || "").trim() || null,
-      source_file: existing?.source_file || "root_admin_manual_entry",
-      source_line: existing?.source_line || null,
-    };
-
-    mutateMockState((draft) => {
-      if (isEdit && existing) {
-        const idx = draft.electionBooths.findIndex((b) => b.booth_id === boothId);
-        draft.electionBooths[idx] = record;
-      } else {
-        draft.electionBooths.unshift(record);
-      }
+    return rootAdminRequest(`/api/root-admin/election-booths/${encodeURIComponent(boothId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
     });
+  }
 
-    recordAuditEntry({
-      action: isEdit ? "ELECTION_BOOTH_UPDATE" : "ELECTION_BOOTH_CREATE",
-      entity_type: "election_booth",
-      entity_id: boothId,
-      entity_label: `Booth #${boothNo} (AC ${acNo})`,
-      previous_value: existing ? { booth_no: existing.booth_no, ps_id: existing.ps_id } : null,
-      updated_value: {
-        booth_id: boothId,
-        election_id: electionId,
-        ac_no: acNo,
-        ps_id: psId,
-        booth_no: boothNo,
-        area_type: areaType,
-      },
-      notes: isEdit ? "Updated election booth mapping." : "Created election booth mapping.",
-    });
+  if (!electionId) throw new Error("election_id is required.");
+  if (!acNo) throw new Error("ac_no is required.");
+  if (!boothNo) throw new Error("booth_no is required.");
 
-    return clone(record);
+  const body = {
+    election_id: electionId,
+    ac_no: acNo,
+    booth_no: boothNo,
+  };
+  if (Number.isFinite(psId) && psId > 0) body.ps_id = psId;
+  if (Number.isFinite(villageId) && villageId > 0) body.village_id = villageId;
+
+  return rootAdminRequest("/api/root-admin/election-booths", {
+    method: "POST",
+    body: JSON.stringify(body),
   });
+}
+
+/**
+ * Compatibility helper used by pages that previously loaded a combined mock bundle.
+ * Returns server-paginated slices plus filter option lists.
+ */
+export async function listPollingData(params = {}) {
+  const page = params.page || 1;
+  const pageSize = params.page_size || 50;
+  const [stations, booths, elections] = await Promise.all([
+    listPollingStations({
+      q: params.q,
+      ac_no: params.ac_no,
+      has_coords: params.has_coords,
+      page,
+      page_size: pageSize,
+    }),
+    listElectionBooths({
+      q: params.booth_q || params.q,
+      election_id: params.election_id,
+      ac_no: params.booth_ac_no || params.ac_no,
+      ps_id: params.ps_id,
+      village_id: params.village_id,
+      page: params.booth_page || page,
+      page_size: params.booth_page_size || pageSize,
+    }),
+    listElectionOptions(),
+  ]);
+  return {
+    pollingStations: stations.items || [],
+    electionBooths: booths.items || [],
+    stationsMeta: stations,
+    boothsMeta: booths,
+    elections: elections.items || [],
+    boothHistory: [],
+    boothHistoryAvailable: false,
+    boothHistoryReason: booths.schema_notes?.booth_history_unavailable_reason,
+    urbanWards: [],
+    urbanWardsAvailable: false,
+    urbanWardsReason: booths.schema_notes?.ward_unavailable_reason,
+  };
 }

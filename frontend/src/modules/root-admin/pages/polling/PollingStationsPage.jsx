@@ -1,58 +1,32 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listPollingData, savePollingStation } from "../../services/rootAdminApi.js";
+import {
+  listConstituencies,
+  listPollingStations,
+  savePollingStation,
+} from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
 
 export default function PollingStationsPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listPollingData);
   const { pushToast } = useRootAdminToast();
-
-  const stations = data?.pollingStations ?? EMPTY_ROWS;
-  const booths = data?.electionBooths ?? EMPTY_ROWS;
-  const acs = data?.acs ?? EMPTY_ROWS;
-
-  const enriched = useMemo(() => {
-    const acMap = new Map(acs.map((a) => [a.ac_no, a.name]));
-    return stations.map((ps) => {
-      const coords = ps.location?.coordinates;
-      return {
-        ...ps,
-        ac_name: acMap.get(ps.ac_no) || `AC ${ps.ac_no}`,
-        linked_booths: booths.filter((b) => b.ps_id === ps.ps_id).length,
-        has_coords: Array.isArray(coords) && coords.length >= 2,
-        lat: coords?.[1] ?? null,
-        lng: coords?.[0] ?? null,
-      };
-    });
-  }, [stations, booths, acs]);
-
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.ac_no && filters.ac_no !== "ALL" && String(row.ac_no) !== filters.ac_no) {
-        return false;
-      }
-      if (filters.coords === "MISSING" && row.has_coords) return false;
-      if (filters.coords === "MAPPED" && !row.has_coords) return false;
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(enriched, {
-    initialSortKey: "ps_id",
-    initialSortDir: "asc",
-    searchFields: ["name", "station_code", "address", "ac_name", "identity_disambiguator", "ps_id"],
-    getRowId: (r) => r.ps_id,
-    filterPredicate,
-  });
+  const [acs, setAcs] = useState(EMPTY_ROWS);
+  const [rows, setRows] = useState(EMPTY_ROWS);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [acFilter, setAcFilter] = useState("ALL");
+  const [coordsFilter, setCoordsFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -60,14 +34,60 @@ export default function PollingStationsPage() {
     ps_id: "",
     ac_no: "",
     name: "",
-    address: "",
-    station_code: "",
-    identity_disambiguator: "",
     lat: "",
     lng: "",
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    listConstituencies({ page: 1, page_size: 100 })
+      .then((data) => {
+        if (active) setAcs(data?.items || []);
+      })
+      .catch(() => {
+        if (active) setAcs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadStations = useEffectEvent(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await listPollingStations({
+        q: debouncedSearch || undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        has_coords: coordsFilter,
+        page,
+        page_size: pageSize,
+      });
+      setRows(data?.items || []);
+      setTotal(Number(data?.total || 0));
+    } catch (err) {
+      setRows([]);
+      setTotal(0);
+      setError(err?.message || "Failed to load polling stations.");
+    } finally {
+      setLoading(false);
+    }
+  });
+
+  useEffect(() => {
+    loadStations();
+  }, [debouncedSearch, acFilter, coordsFilter, page, pageSize, reloadKey]);
+
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
 
   const openCreate = () => {
     setIsEdit(false);
@@ -75,9 +95,6 @@ export default function PollingStationsPage() {
       ps_id: "",
       ac_no: String(acs[0]?.ac_no || ""),
       name: "",
-      address: "",
-      station_code: "",
-      identity_disambiguator: "",
       lat: "",
       lng: "",
     });
@@ -91,11 +108,9 @@ export default function PollingStationsPage() {
       ps_id: String(row.ps_id),
       ac_no: String(row.ac_no),
       name: row.name,
-      address: row.address || "",
-      station_code: row.station_code || "",
-      identity_disambiguator: row.identity_disambiguator || "",
-      lat: row.lat !== null ? String(row.lat) : "",
-      lng: row.lng !== null ? String(row.lng) : "",
+      lat: row.lat != null ? String(row.lat) : "",
+      lng: row.lng != null ? String(row.lng) : "",
+      had_coords: Boolean(row.has_coords),
     });
     setFormError("");
     setDrawerOpen(true);
@@ -105,9 +120,17 @@ export default function PollingStationsPage() {
     setFormError("");
     setSaving(true);
     try {
-      await savePollingStation(form, isEdit);
+      await savePollingStation(
+        {
+          ...form,
+          clear_location:
+            isEdit && form.had_coords && form.lat === "" && form.lng === "",
+        },
+        isEdit
+      );
       pushToast(`${isEdit ? "Updated" : "Created"} physical polling station "${form.name}".`);
       setDrawerOpen(false);
+      reload();
     } catch (err) {
       setFormError(err?.message || "Failed to save polling station.");
     } finally {
@@ -116,40 +139,47 @@ export default function PollingStationsPage() {
   };
 
   const columns = [
-    { key: "ps_id", label: "ps_id", sortable: true, render: (r) => <span className="ra-code">#{r.ps_id}</span> },
+    {
+      key: "ps_id",
+      label: "ps_id",
+      sortable: false,
+      render: (r) => <span className="ra-code">#{r.ps_id}</span>,
+    },
     {
       key: "name",
       label: "Physical Station Building",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <div>
           <strong>{r.name}</strong>
           <div style={{ fontSize: "11px", color: "var(--ra-text-muted)" }}>
-            {r.address || "No address"}
-            {r.identity_disambiguator ? ` · disambig: ${r.identity_disambiguator}` : ""}
+            station_code / address unavailable in active schema
           </div>
         </div>
       ),
     },
-    { key: "station_code", label: "station_code", render: (r) => (r.station_code ? <span className="ra-code">{r.station_code}</span> : <StatusBadge tone="warning">Missing</StatusBadge>) },
-    { key: "ac_name", label: "AC", sortable: true },
+    {
+      key: "ac_name",
+      label: "AC",
+      sortable: false,
+      render: (r) => r.ac_name || `AC ${r.ac_no}`,
+    },
     {
       key: "has_coords",
       label: "Coordinates (location)",
       render: (r) =>
         r.has_coords ? (
           <span className="ra-code">
-            {r.lat.toFixed(4)}, {r.lng.toFixed(4)}
+            {Number(r.lat).toFixed(4)}, {Number(r.lng).toFixed(4)}
           </span>
         ) : (
           <StatusBadge tone="warning">Unmapped</StatusBadge>
         ),
     },
     {
-      key: "linked_booths",
+      key: "booth_count",
       label: "Election Booths",
-      sortable: true,
-      render: (r) => <StatusBadge tone="info">{r.linked_booths} booth(s)</StatusBadge>,
+      render: (r) => <StatusBadge tone="info">{r.booth_count} booth(s)</StatusBadge>,
     },
     {
       key: "actions",
@@ -168,7 +198,9 @@ export default function PollingStationsPage() {
         <div>
           <h1>Physical Polling Stations</h1>
           <p>
-            Manage physical polling station buildings (<span className="ra-code">polling_stations</span>) shared across election cycles.
+            Manage physical polling station buildings (<span className="ra-code">polling_stations</span>
+            ) shared across election cycles. Server-paginated against the live schema (
+            <span className="ra-code">ps_id, ac_no, name, location</span>).
           </p>
         </div>
         <div className="ra-page-actions">
@@ -180,16 +212,27 @@ export default function PollingStationsPage() {
       </div>
 
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
-        searchPlaceholder="Search station name, station_code, address, or AC..."
-        onReset={table.resetFilters}
+        search={search}
+        onSearchChange={(v) => {
+          setSearch(v);
+          setPage(1);
+        }}
+        searchPlaceholder="Search station name, ps_id, or AC..."
+        onReset={() => {
+          setSearch("");
+          setAcFilter("ALL");
+          setCoordsFilter("ALL");
+          setPage(1);
+        }}
         filters={[
           {
             key: "ac_no",
             label: "Filter by AC",
-            value: table.filters.ac_no || "ALL",
-            onChange: (v) => table.setFilter("ac_no", v),
+            value: acFilter,
+            onChange: (v) => {
+              setAcFilter(v);
+              setPage(1);
+            },
             options: [
               { value: "ALL", label: "All Constituencies" },
               ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
@@ -198,8 +241,11 @@ export default function PollingStationsPage() {
           {
             key: "coords",
             label: "Filter by coordinates",
-            value: table.filters.coords || "ALL",
-            onChange: (v) => table.setFilter("coords", v),
+            value: coordsFilter,
+            onChange: (v) => {
+              setCoordsFilter(v);
+              setPage(1);
+            },
             options: [
               { value: "ALL", label: "All Coordinates" },
               { value: "MAPPED", label: "Mapped Coordinates" },
@@ -211,39 +257,42 @@ export default function PollingStationsPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.ps_id}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
       />
 
       <FormDrawer
         open={drawerOpen}
         title={isEdit ? `Edit Polling Station #${form.ps_id}` : "Create Physical Polling Station"}
-        subtitle="Physical building entity separate from election-year booth numbers."
+        subtitle="Physical building entity. Unique per (ac_no, name). Constituency reassignment disabled."
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}
         error={formError}
       >
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ps-ac">ac_no (FK → ac)</label>
+          <label className="ra-form-label" htmlFor="ra-ps-ac">
+            ac_no (FK → ac)
+          </label>
           <select
             id="ra-ps-ac"
             className="ra-select"
             value={form.ac_no}
             onChange={(e) => setForm((p) => ({ ...p, ac_no: e.target.value }))}
             required
+            disabled={isEdit}
           >
             {acs.map((a) => (
               <option key={a.ac_no} value={a.ac_no}>
@@ -251,9 +300,16 @@ export default function PollingStationsPage() {
               </option>
             ))}
           </select>
+          {isEdit ? (
+            <div style={{ fontSize: "11px", color: "var(--ra-text-muted)", marginTop: 4 }}>
+              Constituency reassignment is disabled to protect booth relationships.
+            </div>
+          ) : null}
         </div>
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ps-name">name (Building Name)</label>
+          <label className="ra-form-label" htmlFor="ra-ps-name">
+            name (Building Name)
+          </label>
           <input
             id="ra-ps-name"
             className="ra-input"
@@ -262,39 +318,11 @@ export default function PollingStationsPage() {
             required
           />
         </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ps-addr">address</label>
-          <input
-            id="ra-ps-addr"
-            className="ra-input"
-            value={form.address}
-            onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
-          />
-        </div>
         <div className="ra-grid-2">
           <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ps-code">station_code (Unique)</label>
-            <input
-              id="ra-ps-code"
-              className="ra-input"
-              value={form.station_code}
-              onChange={(e) => setForm((p) => ({ ...p, station_code: e.target.value }))}
-              placeholder="e.g. PS-50-003"
-            />
-          </div>
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ps-disamb">identity_disambiguator</label>
-            <input
-              id="ra-ps-disamb"
-              className="ra-input"
-              value={form.identity_disambiguator}
-              onChange={(e) => setForm((p) => ({ ...p, identity_disambiguator: e.target.value }))}
-            />
-          </div>
-        </div>
-        <div className="ra-grid-2">
-          <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ps-lat">Latitude (WGS84)</label>
+            <label className="ra-form-label" htmlFor="ra-ps-lat">
+              Latitude (WGS84)
+            </label>
             <input
               id="ra-ps-lat"
               type="number"
@@ -306,7 +334,9 @@ export default function PollingStationsPage() {
             />
           </div>
           <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ps-lng">Longitude (WGS84)</label>
+            <label className="ra-form-label" htmlFor="ra-ps-lng">
+              Longitude (WGS84)
+            </label>
             <input
               id="ra-ps-lng"
               type="number"
@@ -318,6 +348,10 @@ export default function PollingStationsPage() {
             />
           </div>
         </div>
+        <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
+          Clear both coordinates to remove location on save. station_code and address are not in the
+          active schema.
+        </p>
       </FormDrawer>
     </div>
   );

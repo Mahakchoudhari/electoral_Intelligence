@@ -7,6 +7,12 @@ from .geography import (
     VillageCreateIn,
     VillageUpdateIn,
 )
+from .polling import (
+    ElectionBoothCreateIn,
+    ElectionBoothUpdateIn,
+    PollingStationCreateIn,
+    PollingStationUpdateIn,
+)
 from .users import (
     AccountStatusFilter,
     BlockUserIn,
@@ -32,8 +38,12 @@ __all__ = [
     "ConstituencyUpdateIn",
     "CredentialStatusFilter",
     "DistrictUpdateIn",
+    "ElectionBoothCreateIn",
+    "ElectionBoothUpdateIn",
     "InterfaceName",
     "PasswordChangeIn",
+    "PollingStationCreateIn",
+    "PollingStationUpdateIn",
     "PortalName",
     "ResetPasswordIn",
     "RoleName",

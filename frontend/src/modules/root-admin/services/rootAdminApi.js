@@ -6,8 +6,8 @@
  *   electionsApi, partiesApi, candidatesApi, resultsApi,
  *   importsApi, dataQualityApi, auditLogsApi, settingsApi
  *
- * Phase 1 live: dashboard, users/RBAC, districts, constituencies,
- * localities (villages), GIS boundaries (read-only).
+ * Live: dashboard, users/RBAC, districts, constituencies, localities,
+ * GIS boundaries (read-only), polling stations, election booths.
  * Remaining modules still use mocks until later phases.
  */
 
@@ -46,7 +46,16 @@ export {
 
 export { listBoundaries, getBoundaryById, saveBoundary } from "./api/gisApi.js";
 
-export { listPollingData, savePollingStation, saveElectionBooth } from "./api/pollingApi.js";
+export {
+  listPollingData,
+  listPollingStations,
+  getPollingStation,
+  savePollingStation,
+  listElectionBooths,
+  getElectionBooth,
+  listElectionOptions,
+  saveElectionBooth,
+} from "./api/pollingApi.js";
 
 export {
   listElectoralData,
