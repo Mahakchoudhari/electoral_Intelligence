@@ -2,12 +2,11 @@
  * Audit logs client — live read-only Root Admin APIs.
  *
  * Audit records are immutable (API returns 501 for mutations).
- * listOperationsData remains mock-backed for Imports / Data Quality / Settings
+ * listOperationsData remains mock-backed for Imports / Settings
  * until those phases wire their own live clients.
  */
 
 import { getMockState, withSimulatedDelay } from "../../mocks/mockRepository.js";
-import { computeDataQualityIssues } from "./dataQualityApi.js";
 import { rootAdminRequest } from "./http.js";
 
 function clone(value) {
@@ -85,7 +84,7 @@ export async function deleteAuditLog() {
 
 /**
  * Combined operations snapshot for remaining mock-backed modules
- * (Imports, Data Quality, Settings). Audit Logs no longer use this.
+ * (Imports, Settings). Audit Logs and Data Quality use live APIs.
  */
 export async function listOperationsData() {
   return withSimulatedDelay(() => {
@@ -95,7 +94,7 @@ export async function listOperationsData() {
       stagingRows: s.stagingRows,
       elections: s.elections,
       acs: s.acs,
-      qualityIssues: computeDataQualityIssues(s),
+      qualityIssues: [],
       auditLogs: s.auditLogs,
       settings: s.settings,
     });

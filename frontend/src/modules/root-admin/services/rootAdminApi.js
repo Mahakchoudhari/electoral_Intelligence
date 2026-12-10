@@ -88,7 +88,13 @@ export {
 
 export { commitMockImport } from "./api/importsApi.js";
 
-export { computeDataQualityIssues, resolveQualityIssue } from "./api/dataQualityApi.js";
+export {
+  getDataQualitySummary,
+  listDataQualityIssues,
+  listDataQualityFilterOptions,
+  exportDataQualityIssues,
+  resolveQualityIssue,
+} from "./api/dataQualityApi.js";
 
 export {
   listAuditLogs,

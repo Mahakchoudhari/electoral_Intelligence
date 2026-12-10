@@ -23,6 +23,7 @@ from electoral_db.models import (
     Villages,
 )
 
+from . import data_quality as dq_service
 from . import users as users_service
 
 
@@ -69,6 +70,9 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
     candidates = await _count(session, Candidates)
     booth_results = await _count(session, BoothResults)
     import_batches = await _count(session, ImportBatches)
+
+    dq_summary = await dq_service.get_data_quality_summary(session)
+    dq_metrics = dq_summary.get("metrics") or {}
 
     activity_rows = (
         await session.execute(
@@ -125,19 +129,18 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
             "candidates": candidates,
             "boothResults": booth_results,
             "importBatches": import_batches,
-            "openQualityIssues": 0,
-            "errorQualityIssues": 0,
-            "qualityAvailable": False,
+            "openQualityIssues": int(dq_metrics.get("open_quality_issues") or 0),
+            "errorQualityIssues": int(dq_metrics.get("error_quality_issues") or 0),
+            "qualityAvailable": True,
         },
         "recentActivity": recent_activity,
         "recentBatches": [],
         "topIssues": [],
         "availability": {
             "urbanWards": False,
-            "dataQuality": False,
+            "dataQuality": True,
             "reason": {
                 "urbanWards": "urban_wards table not in active schema",
-                "dataQuality": "DQ module out of Phase 1 scope",
             },
         },
     }

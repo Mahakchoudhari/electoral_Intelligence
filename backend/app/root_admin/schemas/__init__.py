@@ -24,6 +24,7 @@ from .polling import (
     PollingStationUpdateIn,
 )
 from .audit import AuditExportQuery
+from .data_quality import DataQualityExportQuery
 from .results import BoothResultExportQuery
 from .users import (
     AccountStatusFilter,
@@ -48,6 +49,7 @@ __all__ = [
     "AuditExportQuery",
     "BlockUserIn",
     "BoothResultExportQuery",
+    "DataQualityExportQuery",
     "CandidateCreateIn",
     "CandidateUpdateIn",
     "ConstituencyCreateIn",

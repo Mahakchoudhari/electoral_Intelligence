@@ -226,17 +226,16 @@ class RootAdminPhase1Tests(unittest.TestCase):
                 "importBatches": 1,
                 "openQualityIssues": 0,
                 "errorQualityIssues": 0,
-                "qualityAvailable": False,
+                "qualityAvailable": True,
             },
             "recentActivity": [],
             "recentBatches": [],
             "topIssues": [],
             "availability": {
                 "urbanWards": False,
-                "dataQuality": False,
+                "dataQuality": True,
                 "reason": {
                     "urbanWards": "urban_wards table not in active schema",
-                    "dataQuality": "DQ module out of Phase 1 scope",
                 },
             },
         }
@@ -248,9 +247,10 @@ class RootAdminPhase1Tests(unittest.TestCase):
         body = res.json()
         self.assertIn("metrics", body)
         self.assertFalse(body["metrics"]["urbanWardsAvailable"])
-        self.assertFalse(body["metrics"]["qualityAvailable"])
+        self.assertTrue(body["metrics"]["qualityAvailable"])
         self.assertEqual(body["topIssues"], [])
         self.assertFalse(body["availability"]["urbanWards"])
+        self.assertTrue(body["availability"]["dataQuality"])
 
     # ------------------------------------------------------------------
     # Districts
