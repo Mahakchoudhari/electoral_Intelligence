@@ -51,9 +51,7 @@ function formatDate(iso) {
 }
 
 export default function UsersPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listUsers, "users", {
-    subscribeMock: false,
-  });
+  const { data, loading, error, reload } = useRootAdminResource(listUsers, "users");
   const { pushToast } = useRootAdminToast();
 
   const users = data?.users || [];

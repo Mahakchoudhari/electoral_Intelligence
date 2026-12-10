@@ -141,7 +141,7 @@ export async function saveElectionBooth(payload, isEdit = false) {
 }
 
 /**
- * Compatibility helper used by pages that previously loaded a combined mock bundle.
+ * Compatibility helper for pages that load stations + booths together.
  * Returns server-paginated slices plus filter option lists.
  */
 export async function listPollingData(params = {}) {

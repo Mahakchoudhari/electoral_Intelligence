@@ -16,9 +16,10 @@ async function fetchDistrictsPage() {
 }
 
 export default function DistrictsPage() {
-  const { data, loading, error, reload } = useRootAdminResource(fetchDistrictsPage, "districts", {
-    subscribeMock: false,
-  });
+  const { data, loading, error, reload } = useRootAdminResource(
+    fetchDistrictsPage,
+    "districts"
+  );
   const { pushToast } = useRootAdminToast();
 
   const districts = data?.items ?? EMPTY_ROWS;

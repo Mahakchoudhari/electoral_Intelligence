@@ -22,8 +22,7 @@ async function fetchConstituenciesPage() {
 export default function ConstituenciesPage() {
   const { data, loading, error, reload } = useRootAdminResource(
     fetchConstituenciesPage,
-    "constituencies",
-    { subscribeMock: false }
+    "constituencies"
   );
   const { pushToast } = useRootAdminToast();
 

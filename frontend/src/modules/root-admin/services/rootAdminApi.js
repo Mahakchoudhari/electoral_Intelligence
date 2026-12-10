@@ -6,12 +6,9 @@
  *   electionsApi, partiesApi, candidatesApi, resultsApi,
  *   importsApi, dataQualityApi, auditLogsApi, settingsApi
  *
- * Live: dashboard, users/RBAC, districts, constituencies, localities,
- * GIS boundaries (read-only), polling stations, election booths,
- * elections, parties, candidates/nominations, booth results (read-only),
- * audit logs (read-only / immutable), data quality (computed),
- * bulk import staging (upload/validate/abort; commit/refresh blocked),
- * settings (browser-local prefs + safe capabilities; demo controls removed).
+ * All supported Root Admin pages use live `/api/root-admin` endpoints.
+ * Obsolete mock adapters are retired (throwing stubs only where needed
+ * for transitional barrel exports).
  */
 
 export { syncRootAdminActor } from "./api/http.js";

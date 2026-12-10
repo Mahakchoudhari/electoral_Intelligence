@@ -36,8 +36,7 @@ export default function UserDetailPage() {
   const { id } = useParams();
   const { data, loading, error, reload } = useRootAdminResource(
     () => getUserDetail(id),
-    id,
-    { subscribeMock: false }
+    id
   );
   const { pushToast } = useRootAdminToast();
   const [issuedCredential, setIssuedCredential] = useState(null);

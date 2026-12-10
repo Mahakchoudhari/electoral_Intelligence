@@ -19,9 +19,10 @@ async function fetchBoundariesPage() {
 }
 
 export default function BoundariesPage() {
-  const { data, loading, error, reload } = useRootAdminResource(fetchBoundariesPage, "boundaries", {
-    subscribeMock: false,
-  });
+  const { data, loading, error, reload } = useRootAdminResource(
+    fetchBoundariesPage,
+    "boundaries"
+  );
   const { pushToast } = useRootAdminToast();
 
   const boundaries = data?.boundaries?.items ?? EMPTY_ROWS;

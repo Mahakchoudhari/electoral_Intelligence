@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
-import { subscribeMockRepository } from "../mocks/mockRepository.js";
 
 /**
- * Loads Root Admin page data.
- * Mock modules refresh when the shared repository mutates.
- * Live modules (User Management) skip mock subscription — call reload() after mutations.
+ * Loads Root Admin page data from live API fetchers.
+ * Call reload() after mutations; there is no mock-repository subscription.
  */
-export function useRootAdminResource(fetcher, resourceKey, { subscribeMock = true } = {}) {
+export function useRootAdminResource(fetcher, resourceKey) {
   const [result, setResult] = useState(null);
   const [revision, setRevision] = useState(0);
   const fetchResource = useEffectEvent(fetcher);
@@ -33,13 +31,10 @@ export function useRootAdminResource(fetcher, resourceKey, { subscribeMock = tru
       }
     }
     load();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [resourceKey, revision]);
-
-  useEffect(() => {
-    if (!subscribeMock) return undefined;
-    return subscribeMockRepository(reload);
-  }, [reload, subscribeMock]);
 
   const current = result?.resourceKey === resourceKey ? result : null;
   const loading = !current || current.revision !== revision;

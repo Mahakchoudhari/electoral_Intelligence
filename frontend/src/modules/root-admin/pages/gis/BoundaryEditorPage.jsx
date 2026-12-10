@@ -126,8 +126,7 @@ export default function BoundaryEditorPage() {
   const { id } = useParams();
   const { data, loading, error } = useRootAdminResource(
     () => getBoundaryById(id, { include_geojson: "full" }),
-    id,
-    { subscribeMock: false }
+    id
   );
 
   if (loading && !data) {

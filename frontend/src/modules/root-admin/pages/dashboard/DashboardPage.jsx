@@ -15,8 +15,7 @@ function formatShortTime(iso) {
 export default function DashboardPage() {
   const { data, loading, error, reload } = useRootAdminResource(
     fetchDashboardSummary,
-    "dashboard",
-    { subscribeMock: false }
+    "dashboard"
   );
 
   if (loading && !data) {

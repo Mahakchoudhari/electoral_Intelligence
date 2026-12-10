@@ -5,7 +5,6 @@
 import { buildAnalyticsApiUrl } from "../../../../app/config/env.js";
 import { requestJson } from "../../../../shared/api/httpClient.js";
 import { readRootAdminToken } from "../../../../shared/auth/sessionKeys.js";
-import { setActingAdminUsername } from "../../mocks/mockRepository.js";
 
 function withRootAdminAuthHeaders(headers = {}) {
   const token = readRootAdminToken();
@@ -58,8 +57,12 @@ export async function rootAdminRequest(path, options = {}) {
   return pending;
 }
 
-export function syncRootAdminActor(username) {
-  setActingAdminUsername(username || "root_admin_demo");
+/**
+ * Retained for layout callers. Actor identity now comes solely from the JWT
+ * session — no client-side mock actor store remains.
+ */
+export function syncRootAdminActor(_username) {
+  return undefined;
 }
 
 export function geographySearchParams(params = {}) {

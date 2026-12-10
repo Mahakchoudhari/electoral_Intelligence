@@ -1,8 +1,5 @@
 /**
  * Elections master-data client — live Root Admin APIs.
- *
- * Parties/candidates/results helpers that still need mock fallthrough for
- * Phase 5+ remain re-exported from sibling domain clients where applicable.
  */
 
 import { geographySearchParams, rootAdminRequest } from "./http.js";

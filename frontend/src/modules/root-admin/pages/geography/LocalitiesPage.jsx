@@ -21,9 +21,10 @@ async function fetchLocalitiesPage() {
 }
 
 export default function LocalitiesPage() {
-  const { data, loading, error, reload } = useRootAdminResource(fetchLocalitiesPage, "localities", {
-    subscribeMock: false,
-  });
+  const { data, loading, error, reload } = useRootAdminResource(
+    fetchLocalitiesPage,
+    "localities"
+  );
   const { pushToast } = useRootAdminToast();
   const [activeTab, setActiveTab] = useState("villages");
 
