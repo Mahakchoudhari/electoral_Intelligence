@@ -9,7 +9,8 @@
  * Live: dashboard, users/RBAC, districts, constituencies, localities,
  * GIS boundaries (read-only), polling stations, election booths,
  * elections, parties, candidates/nominations, booth results (read-only),
- * audit logs (read-only / immutable).
+ * audit logs (read-only / immutable), data quality (computed),
+ * bulk import staging (upload/validate/abort; commit/refresh blocked).
  * Remaining modules still use mocks until later phases.
  */
 
@@ -86,7 +87,19 @@ export {
   saveBoothResult,
 } from "./api/resultsApi.js";
 
-export { commitMockImport } from "./api/importsApi.js";
+export {
+  listImportBatches,
+  getImportBatch,
+  listImportFilterOptions,
+  exportImportBatches,
+  listStagingRows,
+  exportStagingRows,
+  createImportBatch,
+  validateImportBatch,
+  abortImportBatch,
+  commitImportBatch,
+  commitMockImport,
+} from "./api/importsApi.js";
 
 export {
   getDataQualitySummary,

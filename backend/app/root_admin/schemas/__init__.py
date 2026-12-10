@@ -25,6 +25,7 @@ from .polling import (
 )
 from .audit import AuditExportQuery
 from .data_quality import DataQualityExportQuery
+from .imports import ImportBatchCreateIn, ImportBatchExportQuery, StagingRowIn
 from .results import BoothResultExportQuery
 from .users import (
     AccountStatusFilter,
@@ -60,6 +61,8 @@ __all__ = [
     "ElectionBoothUpdateIn",
     "ElectionCreateIn",
     "ElectionUpdateIn",
+    "ImportBatchCreateIn",
+    "ImportBatchExportQuery",
     "InterfaceName",
     "NominationCreateIn",
     "NominationUpdateIn",
@@ -72,6 +75,7 @@ __all__ = [
     "ResetPasswordIn",
     "RoleName",
     "SortKey",
+    "StagingRowIn",
     "UnblockUserIn",
     "UserCreateIn",
     "UserListQuery",

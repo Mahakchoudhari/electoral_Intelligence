@@ -11,6 +11,7 @@ from .routes import (
     elections,
     geography,
     gis,
+    imports,
     polling,
     results,
     users,
@@ -26,3 +27,4 @@ router.include_router(elections.router)
 router.include_router(results.router)
 router.include_router(audit_logs.router)
 router.include_router(data_quality.router)
+router.include_router(imports.router)

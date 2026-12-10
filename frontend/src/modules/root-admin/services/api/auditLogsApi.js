@@ -84,7 +84,7 @@ export async function deleteAuditLog() {
 
 /**
  * Combined operations snapshot for remaining mock-backed modules
- * (Imports, Settings). Audit Logs and Data Quality use live APIs.
+ * (Settings). Imports, Audit Logs, and Data Quality use live APIs.
  */
 export async function listOperationsData() {
   return withSimulatedDelay(() => {
