@@ -14,6 +14,7 @@ from .routes import (
     imports,
     polling,
     results,
+    settings,
     users,
 )
 
@@ -28,3 +29,4 @@ router.include_router(results.router)
 router.include_router(audit_logs.router)
 router.include_router(data_quality.router)
 router.include_router(imports.router)
+router.include_router(settings.router)

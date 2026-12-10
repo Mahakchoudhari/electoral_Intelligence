@@ -10,8 +10,8 @@
  * GIS boundaries (read-only), polling stations, election booths,
  * elections, parties, candidates/nominations, booth results (read-only),
  * audit logs (read-only / immutable), data quality (computed),
- * bulk import staging (upload/validate/abort; commit/refresh blocked).
- * Remaining modules still use mocks until later phases.
+ * bulk import staging (upload/validate/abort; commit/refresh blocked),
+ * settings (browser-local prefs + safe capabilities; demo controls removed).
  */
 
 export { syncRootAdminActor } from "./api/http.js";
@@ -119,6 +119,11 @@ export {
 } from "./api/auditLogsApi.js";
 
 export {
+  getConsolePreferences,
+  saveConsolePreferences,
+  resetConsolePreferences,
+  getSettingsCapabilities,
+  getSettingsOverview,
   updateConsoleSettings,
   resetAllDemoData,
   getDemoSnapshotForExport,

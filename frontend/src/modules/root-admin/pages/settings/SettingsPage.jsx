@@ -1,61 +1,105 @@
-import { useState } from "react";
-import ConfirmDialog from "../../components/ConfirmDialog.jsx";
+import { useEffect, useEffectEvent, useState } from "react";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { exportJsonFile } from "../../hooks/exportUtils.js";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import {
-  getDemoSnapshotForExport,
-  listOperationsData,
-  resetAllDemoData,
-  updateConsoleSettings,
+  getConsolePreferences,
+  getSettingsCapabilities,
+  resetConsolePreferences,
+  saveConsolePreferences,
 } from "../../services/rootAdminApi.js";
+import { rootAdminRequest } from "../../services/api/http.js";
+
+const EMPTY_CAPS = null;
+
+function Flag({ ok, label }) {
+  return (
+    <li style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+      <StatusBadge tone={ok ? "success" : "neutral"}>{ok ? "ON" : "OFF"}</StatusBadge>
+      <span>{label}</span>
+    </li>
+  );
+}
 
 export default function SettingsPage() {
-  const { data, loading, error } = useRootAdminResource(listOperationsData);
   const { pushToast } = useRootAdminToast();
-
+  const [prefs, setPrefs] = useState(() => getConsolePreferences());
   const [edits, setEdits] = useState({});
-  const form = { ...data?.settings, ...edits };
   const [saving, setSaving] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [resetting, setResetting] = useState(false);
+  const [capabilities, setCapabilities] = useState(EMPTY_CAPS);
+  const [capsError, setCapsError] = useState("");
+  const [capsLoading, setCapsLoading] = useState(true);
+  const [actor, setActor] = useState(null);
 
-  const handleSave = async (e) => {
+  const form = { ...prefs, ...edits };
+
+  const loadCapabilities = useEffectEvent(async () => {
+    setCapsLoading(true);
+    setCapsError("");
+    try {
+      const data = await getSettingsCapabilities();
+      setCapabilities(data?.capabilities || null);
+    } catch (err) {
+      setCapabilities(null);
+      setCapsError(err?.message || "Failed to load capability metadata.");
+    } finally {
+      setCapsLoading(false);
+    }
+  });
+
+  const loadActor = useEffectEvent(async () => {
+    try {
+      const me = await rootAdminRequest("/api/root-admin/me");
+      setActor({
+        username: me?.username || me?.root_admin_username || "—",
+        root_admin_id: me?.root_admin_id ?? null,
+        role: me?.role || "root_admin",
+      });
+    } catch {
+      setActor(null);
+    }
+  });
+
+  useEffect(() => {
+    loadCapabilities();
+    loadActor();
+  }, []);
+
+  const handleSave = (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await updateConsoleSettings(edits);
+      const saved = saveConsolePreferences(edits);
+      setPrefs(saved);
       setEdits({});
-      pushToast("Saved demonstration console settings.");
+      pushToast("Saved browser-local console preferences.");
     } catch (err) {
-      pushToast(err?.message || "Failed to save settings.", { type: "error" });
+      pushToast(err?.message || "Failed to save preferences.", { type: "error" });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleReset = async () => {
-    setResetting(true);
-    try {
-      await resetAllDemoData();
-      setEdits({});
-      setConfirmReset(false);
-      pushToast("All synthetic demonstration data restored to initial baseline.");
-    } catch (err) {
-      pushToast(err?.message || "Reset failed.", { type: "error" });
-    } finally {
-      setResetting(false);
-    }
+  const handleResetPrefs = () => {
+    const cleared = resetConsolePreferences();
+    setPrefs(cleared);
+    setEdits({});
+    pushToast("Browser-local preferences restored to defaults.");
   };
+
+  const modules = capabilities?.modules || {};
+  const security = capabilities?.security || {};
+  const limits = capabilities?.limits || {};
+  const importCaps = modules.imports || {};
+  const dqCaps = modules.data_quality || {};
 
   return (
     <div style={{ display: "grid", gap: "18px" }}>
       <div className="ra-page-header">
         <div>
-          <h1>Console Settings & Demo Controls</h1>
+          <h1>Console Settings</h1>
           <p>
-            Configure mock service behavior, export the synthetic repository snapshot, or reset demonstration data.
+            Browser-local UI preferences and safe application capability information.
+            Demo latency, mock audit toggles, and demo reset controls have been removed.
           </p>
         </div>
       </div>
@@ -63,53 +107,67 @@ export default function SettingsPage() {
       <div className="ra-grid-2">
         <form className="ra-card" onSubmit={handleSave}>
           <div className="ra-card-header">
-            <h2>Mock Service Adapter Preferences</h2>
-            <StatusBadge tone="warning">DEMO MODE</StatusBadge>
+            <h2>UI Preferences</h2>
+            <StatusBadge tone="info">Browser local</StatusBadge>
           </div>
           <div className="ra-card-body" style={{ display: "grid", gap: "14px" }}>
-            {error && <p role="alert">{error}</p>}
+            <div className="ra-alert ra-alert-info">
+              Preferences are stored in this browser only. They do not change server security,
+              validation, or database behavior.
+            </div>
+
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-set-lat">Simulated API Latency (ms)</label>
+              <label className="ra-form-label" htmlFor="ra-set-page">Default page size</label>
               <select
-                id="ra-set-lat"
+                id="ra-set-page"
                 className="ra-select"
-                value={form.simulated_latency_ms ?? 140}
-                onChange={(e) => setEdits((p) => ({ ...p, simulated_latency_ms: Number(e.target.value) }))}
-                disabled={loading}
+                value={form.default_page_size ?? 50}
+                onChange={(e) =>
+                  setEdits((p) => ({ ...p, default_page_size: Number(e.target.value) }))
+                }
               >
-                <option value={0}>0 ms (Instant)</option>
-                <option value={140}>140 ms (Realistic local API)</option>
-                <option value={500}>500 ms (Test loading skeletons)</option>
+                {[25, 50, 100].map((n) => (
+                  <option key={n} value={n}>{n} rows</option>
+                ))}
               </select>
             </div>
 
             <label className="ra-checkbox-card">
               <input
                 type="checkbox"
-                checked={Boolean(form.auto_audit_enabled)}
-                onChange={(e) => setEdits((p) => ({ ...p, auto_audit_enabled: e.target.checked }))}
+                checked={Boolean(form.dense_tables)}
+                onChange={(e) => setEdits((p) => ({ ...p, dense_tables: e.target.checked }))}
               />
               <div>
-                <strong>Auto-record simulated audit entries</strong>
-                <div className="ra-form-hint">Appends audit trail records for every mock create/update/block/import.</div>
+                <strong>Prefer dense tables</strong>
+                <div className="ra-form-hint">Hint for future table density; pages may adopt gradually.</div>
               </div>
             </label>
 
             <label className="ra-checkbox-card">
               <input
                 type="checkbox"
-                checked={Boolean(form.strict_geometry_validation)}
-                onChange={(e) => setEdits((p) => ({ ...p, strict_geometry_validation: e.target.checked }))}
+                checked={form.confirm_destructive !== false}
+                onChange={(e) =>
+                  setEdits((p) => ({ ...p, confirm_destructive: e.target.checked }))
+                }
               />
               <div>
-                <strong>Strict SRID 4326 geometry validation</strong>
-                <div className="ra-form-hint">Rejects unclosed rings or self-intersecting polygons on GIS save.</div>
+                <strong>Confirm destructive actions</strong>
+                <div className="ra-form-hint">Prompt before abort/delete-style actions when supported.</div>
               </div>
             </label>
 
-            <div>
-              <button type="submit" className="ra-btn ra-btn-primary" disabled={saving || loading || !data || !Object.keys(edits).length}>
-                {saving ? "Saving..." : "Save Preferences"}
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="submit"
+                className="ra-btn ra-btn-primary"
+                disabled={saving || !Object.keys(edits).length}
+              >
+                {saving ? "Saving…" : "Save Preferences"}
+              </button>
+              <button type="button" className="ra-btn" onClick={handleResetPrefs}>
+                Reset Local Defaults
               </button>
             </div>
           </div>
@@ -117,52 +175,77 @@ export default function SettingsPage() {
 
         <section className="ra-card">
           <div className="ra-card-header">
-            <h2>Demo State & Architecture Guardrails</h2>
-            <StatusBadge tone="success">Protected</StatusBadge>
+            <h2>Session & Guardrails</h2>
+            <StatusBadge tone="success">Live</StatusBadge>
           </div>
           <div className="ra-card-body" style={{ display: "grid", gap: "12px" }}>
-            <div className="ra-alert ra-alert-info">
-              <strong>Preserved Security & Architecture Constraints:</strong>
-              <ul style={{ margin: "6px 0 0", paddingLeft: "18px", display: "grid", gap: "4px" }}>
-                <li>Real Root Admin authentication & token verification preserved (<span className="ra-code">/api/root-admin/*</span>).</li>
-                <li>Centralized RBAC (<span className="ra-code">auth_roles</span> / <span className="ra-code">user_role_assignments</span>) with zero AC-level user assignments.</li>
-                <li>No Neon writes, no backend edits, no SQLAlchemy/Alembic modifications.</li>
-              </ul>
-            </div>
+            {actor ? (
+              <div className="ra-alert">
+                Signed in as <strong>{actor.username}</strong>
+                {actor.root_admin_id != null && (
+                  <> · <span className="ra-code">#{actor.root_admin_id}</span></>
+                )}
+                {" · "}
+                {actor.role}
+              </div>
+            ) : (
+              <div className="ra-alert">Root Admin session identity unavailable.</div>
+            )}
 
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="ra-btn"
-                onClick={() => {
-                  exportJsonFile(getDemoSnapshotForExport(), "root_admin_demo_snapshot.json");
-                  pushToast("Downloaded synthetic repository snapshot JSON.");
-                }}
-              >
-                Export Full Demo Snapshot
-              </button>
-              <button
-                type="button"
-                className="ra-btn ra-btn-danger"
-                onClick={() => setConfirmReset(true)}
-              >
-                Reset All Demo Data
-              </button>
+            <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "grid", gap: "8px" }}>
+              <Flag ok={security.credentials_exposed === false} label="Credentials never exposed in Settings" />
+              <Flag ok={security.jwt_secrets_exposed === false} label="JWT secrets never exposed" />
+              <Flag ok={security.demo_reset_available === false} label="Demo reset disabled" />
+              <Flag ok={security.simulated_latency_available === false} label="Simulated latency removed" />
+              <Flag ok={security.mock_audit_toggle_available === false} label="Mock audit toggle removed" />
+            </ul>
+
+            <div style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
+              Export max rows: {limits.export_max_rows ?? 5000}
+              {" · "}
+              Import upload max: {limits.import_upload_max_rows ?? 5000}
+              {" · "}
+              Page size max: {limits.page_size_max ?? 100}
             </div>
           </div>
         </section>
       </div>
 
-      <ConfirmDialog
-        open={confirmReset}
-        title="Reset all demonstration data?"
-        message="This will clear all browser-local mock edits and restore the initial synthetic dataset."
-        confirmLabel="Reset Demo Data"
-        tone="danger"
-        busy={resetting}
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={handleReset}
-      />
+      <section className="ra-card">
+        <div className="ra-card-header">
+          <h2>Module Capabilities</h2>
+          {capsLoading ? (
+            <StatusBadge tone="info">Loading…</StatusBadge>
+          ) : capsError ? (
+            <StatusBadge tone="danger">Error</StatusBadge>
+          ) : (
+            <StatusBadge tone="success">Contract</StatusBadge>
+          )}
+        </div>
+        <div className="ra-card-body">
+          {capsError && <p role="alert">{capsError}</p>}
+          {!capsError && (
+            <div className="ra-grid-2" style={{ gap: "14px" }}>
+              <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "grid", gap: "8px" }}>
+                <Flag ok={!!modules.users?.write} label="Users & roles management" />
+                <Flag ok={!!modules.polling_stations?.write} label="Polling stations write" />
+                <Flag ok={!!modules.elections?.write} label="Elections / parties / candidates write" />
+                <Flag ok={modules.booth_results?.write === false} label="Booth results read-only" />
+                <Flag ok={modules.audit_logs?.delete === false} label="Audit logs immutable" />
+                <Flag ok={modules.gis_boundaries?.write === false} label="GIS boundaries read-only" />
+              </ul>
+              <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "grid", gap: "8px" }}>
+                <Flag ok={!!importCaps.upload_staging} label="Import CSV → staging" />
+                <Flag ok={!!importCaps.validate_dry_run} label="Import dry-run validate" />
+                <Flag ok={importCaps.commit === false} label="Import commit blocked" />
+                <Flag ok={importCaps.production_refresh === false} label="Production refresh blocked" />
+                <Flag ok={dqCaps.resolve_persistent === false} label="DQ persistent resolve blocked" />
+                <Flag ok={dqCaps.fabricated_scores === false} label="No fabricated DQ scores" />
+              </ul>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
