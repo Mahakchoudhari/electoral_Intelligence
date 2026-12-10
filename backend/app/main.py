@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
 from electoral_db import DatabaseSettings, create_runtime
+import logging
+
 from electoral_db.auth import (
     AccountBlockedError,
     AuthConfigurationError,
@@ -21,6 +23,7 @@ from electoral_db.auth import (
     authenticate_regular_user,
     authenticate_root_admin,
     change_regular_user_password,
+    change_root_admin_password,
     extract_bearer_token,
     log_security_event,
     revoke_root_admin_sessions,
@@ -31,6 +34,7 @@ from electoral_db.auth import (
 from electoral_db.models import Ac, Call, CallCentreUser, SamparkSutra, Villages
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import exists, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -40,6 +44,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .graphql import graphql_router
 from .agent_router import agent_router
 from .root_admin import router as root_admin_router
+
+logger = logging.getLogger("electoral_intelligence.api")
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -96,11 +102,27 @@ async def get_database_session(request: Request) -> AsyncIterator[AsyncSession]:
 _login_rate_limiter = LoginRateLimiter()
 
 
+def _trust_proxy_headers() -> bool:
+    """Only honor X-Forwarded-For when explicitly enabled behind a trusted proxy."""
+    return os.getenv("TRUST_PROXY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
+    if _trust_proxy_headers():
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
     return request.client.host if request.client else "unknown"
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    """Sanitize unexpected 500s — log server-side, never echo exception text.
+
+    HTTPException / RequestValidationError keep FastAPI's more-specific handlers.
+    """
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 async def require_analytics_user(
@@ -324,6 +346,52 @@ async def root_admin_logout(
     await revoke_root_admin_sessions(session, root_admin["root_admin_id"])
     log_security_event("logout", actor_type="root_admin", username=root_admin["username"], outcome="success", client_ip=_client_ip(request))
     return {"status": "logged_out"}
+
+
+@app.post("/api/root-admin/change-password", tags=["Root Admin Auth"])
+async def root_admin_change_password(
+    payload: PasswordChangeIn,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Allow password rotation even when must_change_password is set.
+
+    Domain APIs under /api/root-admin/* block until this succeeds.
+    """
+    ip = _client_ip(request)
+    try:
+        token = extract_bearer_token(authorization)
+        root_admin = await verify_root_admin_token(session, token)
+        result = await change_root_admin_password(
+            session,
+            root_admin_id=root_admin["root_admin_id"],
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+        )
+    except AuthConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
+    except AuthenticationFailedError as exc:
+        log_security_event(
+            "password_change",
+            actor_type="root_admin",
+            username=None,
+            outcome="failed",
+            client_ip=ip,
+            reason="invalid_credentials",
+        )
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except (TokenValidationError, AccountBlockedError) as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    log_security_event(
+        "password_change",
+        actor_type="root_admin",
+        username=result["username"],
+        outcome="success",
+        client_ip=ip,
+    )
+    return result
 
 
 class CallReportIn(BaseModel):

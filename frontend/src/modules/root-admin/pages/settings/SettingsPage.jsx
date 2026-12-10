@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import {
+  changeRootAdminPassword,
   getConsolePreferences,
   getSettingsCapabilities,
   resetConsolePreferences,
@@ -29,6 +30,12 @@ export default function SettingsPage() {
   const [capsError, setCapsError] = useState("");
   const [capsLoading, setCapsLoading] = useState(true);
   const [actor, setActor] = useState(null);
+  const [pwForm, setPwForm] = useState({
+    current_password: "",
+    new_password: "",
+    confirm_password: "",
+  });
+  const [pwSaving, setPwSaving] = useState(false);
 
   const form = { ...prefs, ...edits };
 
@@ -84,6 +91,28 @@ export default function SettingsPage() {
     setPrefs(cleared);
     setEdits({});
     pushToast("Browser-local preferences restored to defaults.");
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (pwForm.new_password !== pwForm.confirm_password) {
+      pushToast("New password and confirmation do not match.", { type: "error" });
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await changeRootAdminPassword({
+        current_password: pwForm.current_password,
+        new_password: pwForm.new_password,
+      });
+      setPwForm({ current_password: "", new_password: "", confirm_password: "" });
+      pushToast("Password updated. Session refreshed.");
+      await loadActor();
+    } catch (err) {
+      pushToast(err?.message || "Password change failed.", { type: "error" });
+    } finally {
+      setPwSaving(false);
+    }
   };
 
   const modules = capabilities?.modules || {};
@@ -210,6 +239,59 @@ export default function SettingsPage() {
           </div>
         </section>
       </div>
+
+      <form className="ra-card" onSubmit={handleChangePassword}>
+        <div className="ra-card-header">
+          <h2>Change Password</h2>
+          <StatusBadge tone="warning">Required when flagged</StatusBadge>
+        </div>
+        <div className="ra-card-body" style={{ display: "grid", gap: "12px", maxWidth: 420 }}>
+          <p className="ra-form-hint" style={{ margin: 0 }}>
+            Domain Root Admin APIs return 403 until a flagged account rotates its password.
+          </p>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-pw-current">Current password</label>
+            <input
+              id="ra-pw-current"
+              type="password"
+              className="ra-input"
+              autoComplete="current-password"
+              value={pwForm.current_password}
+              onChange={(e) => setPwForm((p) => ({ ...p, current_password: e.target.value }))}
+              required
+            />
+          </div>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-pw-new">New password</label>
+            <input
+              id="ra-pw-new"
+              type="password"
+              className="ra-input"
+              autoComplete="new-password"
+              minLength={8}
+              value={pwForm.new_password}
+              onChange={(e) => setPwForm((p) => ({ ...p, new_password: e.target.value }))}
+              required
+            />
+          </div>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-pw-confirm">Confirm new password</label>
+            <input
+              id="ra-pw-confirm"
+              type="password"
+              className="ra-input"
+              autoComplete="new-password"
+              minLength={8}
+              value={pwForm.confirm_password}
+              onChange={(e) => setPwForm((p) => ({ ...p, confirm_password: e.target.value }))}
+              required
+            />
+          </div>
+          <button type="submit" className="ra-btn ra-btn-primary" disabled={pwSaving}>
+            {pwSaving ? "Updating…" : "Update Password"}
+          </button>
+        </div>
+      </form>
 
       <section className="ra-card">
         <div className="ra-card-header">

@@ -5,6 +5,7 @@
  * No credentials or secrets are ever returned or stored here.
  */
 
+import { saveRootAdminToken } from "../../../../shared/auth/sessionKeys.js";
 import { rootAdminRequest } from "./http.js";
 
 const PREFS_KEY = "root_admin_console_preferences_v1";
@@ -65,6 +66,22 @@ export async function getSettingsCapabilities() {
 
 export async function getSettingsOverview() {
   return rootAdminRequest("/api/root-admin/settings");
+}
+
+/**
+ * Rotate the signed-in Root Admin password.
+ * Persists the fresh access_token so domain APIs work after must_change_password clears.
+ */
+export async function changeRootAdminPassword({ current_password, new_password }) {
+  const result = await rootAdminRequest("/api/root-admin/change-password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current_password, new_password }),
+  });
+  if (result?.access_token) {
+    saveRootAdminToken(result.access_token);
+  }
+  return result;
 }
 
 /** @deprecated Server-persisted settings are disabled. */

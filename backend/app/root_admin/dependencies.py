@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from electoral_db.auth import (
     AccountBlockedError,
     AuthConfigurationError,
+    PasswordChangeRequiredError,
     TokenValidationError,
+    assert_password_change_not_required,
     extract_bearer_token,
     verify_root_admin_token,
 )
@@ -31,8 +33,12 @@ async def require_root_admin(
 ) -> dict[str, Any]:
     try:
         token = extract_bearer_token(authorization)
-        return await verify_root_admin_token(session, token)
+        identity = await verify_root_admin_token(session, token)
+        assert_password_change_not_required(identity)
+        return identity
     except AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication service misconfigured") from exc
+    except PasswordChangeRequiredError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (TokenValidationError, AccountBlockedError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

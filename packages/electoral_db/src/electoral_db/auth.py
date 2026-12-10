@@ -789,3 +789,78 @@ async def change_regular_user_password(
         "must_change_password": False,
         "expires_in": ttl,
     }
+
+
+async def change_root_admin_password(
+    session: AsyncSession,
+    *,
+    root_admin_id: int,
+    current_password: str,
+    new_password: str,
+) -> dict[str, Any]:
+    """Validate current Root Admin password, rotate credential, and issue a fresh token."""
+    if not current_password or not new_password:
+        raise AuthenticationFailedError("Current and new passwords are required.")
+    if len(new_password) < 8:
+        raise AuthenticationFailedError("New password must be at least 8 characters.")
+    if current_password == new_password:
+        raise AuthenticationFailedError("New password must differ from the current password.")
+
+    row = (
+        await session.execute(
+            select(RootAdmins).where(RootAdmins.root_admin_id == root_admin_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise AuthenticationFailedError()
+    if not row.is_active or row.is_blocked:
+        raise AccountBlockedError("Root Admin account is inactive or blocked.")
+    if not verify_password(current_password, row.hashed_password, row.salt):
+        raise AuthenticationFailedError("Current password is incorrect.")
+
+    hashed, salt_hex = hash_password_with_new_salt(new_password)
+    now_dt = datetime.now(timezone.utc)
+    new_token_version = int(row.token_version) + 1
+    await session.execute(
+        update(RootAdmins)
+        .where(RootAdmins.root_admin_id == root_admin_id)
+        .values(
+            hashed_password=hashed,
+            salt=salt_hex,
+            must_change_password=False,
+            password_changed_at=now_dt,
+            token_version=new_token_version,
+            updated_at=now_dt,
+            last_login_at=now_dt,
+        )
+    )
+    await session.commit()
+
+    ttl = get_root_admin_token_ttl_seconds()
+    now_ts = int(time.time())
+    payload = {
+        "iss": ROOT_ADMIN_TOKEN_ISSUER,
+        "actor_type": "root_admin",
+        "sub": str(root_admin_id),
+        "username": row.username,
+        "roles": ["root_admin"],
+        "portals": ["root-admin"],
+        "tv": new_token_version,
+        "iat": now_ts,
+        "exp": now_ts + ttl,
+        "jti": secrets.token_hex(12),
+    }
+    token = encode_jwt_hs256(payload, get_root_admin_jwt_secret())
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "actor_type": "root_admin",
+        "root_admin_id": int(root_admin_id),
+        "username": row.username,
+        "role": "root_admin",
+        "roles": ["root_admin"],
+        "portals": ["root-admin"],
+        "default_portal": "root-admin",
+        "must_change_password": False,
+        "expires_in": ttl,
+    }

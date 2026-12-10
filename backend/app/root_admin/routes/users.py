@@ -80,7 +80,7 @@ async def list_users(
     sort: str | None = Query(default="pid"),
     sort_dir: str | None = Query(default="desc"),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=200),
+    page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
     return await users_service.list_users(
         session,

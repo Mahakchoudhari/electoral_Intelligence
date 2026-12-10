@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from .dependencies import require_root_admin
 from .routes import (
     audit_logs,
     dashboard,
@@ -18,7 +19,13 @@ from .routes import (
     users,
 )
 
-router = APIRouter(prefix="/api/root-admin", tags=["Root Admin"])
+# Router-level auth as belt-and-suspenders; handlers still Depends(require_root_admin)
+# when they need the acting identity injected.
+router = APIRouter(
+    prefix="/api/root-admin",
+    tags=["Root Admin"],
+    dependencies=[Depends(require_root_admin)],
+)
 router.include_router(users.router)
 router.include_router(dashboard.router)
 router.include_router(geography.router)

@@ -22,7 +22,7 @@ from electoral_db.auth import (
 )
 from electoral_db.models import AuthRoles, CallCentreUser, RootAdminAuditLogs, UserRoleAssignments
 
-from .audit import record_user_audit
+from .audit import record_user_audit, serialize_audit_entry
 from .roles import (
     load_role_catalog,
     normalize_interfaces,
@@ -289,23 +289,8 @@ async def list_user_activity(session: AsyncSession, user_pid: int, *, limit: int
             .limit(limit)
         )
     ).scalars().all()
-    return [
-        {
-            "audit_id": int(row.audit_id),
-            "action": row.action,
-            "outcome": row.outcome,
-            "acting_root_admin_id": int(row.acting_root_admin_id),
-            "acting_username": row.acting_username,
-            "target_user_pid": int(row.target_user_pid) if row.target_user_pid is not None else None,
-            "previous_value": row.previous_value,
-            "updated_value": row.updated_value,
-            "reason": row.reason,
-            "created_at": _iso(row.created_at),
-            "entity_type": "user",
-            "entity_id": int(row.target_user_pid) if row.target_user_pid is not None else None,
-        }
-        for row in rows
-    ]
+    # Reuse audit console serialization so credential-like JSON fields stay redacted.
+    return [serialize_audit_entry(row, include_payloads=True) for row in rows]
 
 
 def _resolve_interfaces(

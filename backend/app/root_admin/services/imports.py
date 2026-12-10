@@ -6,7 +6,9 @@ Batch counters and source_file are derived from staging_election_csv.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from sqlalchemy import String, and_, cast, delete, func, or_, select
@@ -20,6 +22,7 @@ from .audit import record_admin_audit
 MAX_PAGE_SIZE = 100
 EXPORT_MAX_ROWS = 5000
 UPLOAD_MAX_ROWS = 5000
+_SOURCE_FILE_SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 ALLOWED_STATUSES = frozenset({"loading", "validated", "completed", "failed"})
 
@@ -50,6 +53,22 @@ SCHEMA_NOTES: dict[str, Any] = {
     "upload_max_rows": UPLOAD_MAX_ROWS,
     "export_max_rows": EXPORT_MAX_ROWS,
 }
+
+
+def _sanitize_source_file(source_file: str | None) -> str:
+    """Keep only a basename metadata label — never a path for filesystem ops."""
+    raw = (source_file or "").strip()
+    if not raw:
+        raise ValueError("source_file is required.")
+    name = PureWindowsPath(raw).name or PurePosixPath(raw).name
+    name = name.strip().replace("\x00", "")
+    if not name or name in {".", ".."} or not _SOURCE_FILE_SAFE.match(name):
+        raise ValueError(
+            "source_file must be a simple basename (letters, digits, . _ - only)."
+        )
+    if len(name) > 255:
+        raise ValueError("source_file must be at most 255 characters.")
+    return name
 
 
 def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
@@ -400,9 +419,7 @@ async def create_import_batch(
     if len(rows) > UPLOAD_MAX_ROWS:
         raise ValueError(f"Upload limited to {UPLOAD_MAX_ROWS} rows per batch.")
 
-    source_file = (source_file or "").strip()
-    if not source_file:
-        raise ValueError("source_file is required.")
+    source_file = _sanitize_source_file(source_file)
 
     if election_id is not None:
         exists = (

@@ -124,6 +124,7 @@ export {
   resetConsolePreferences,
   getSettingsCapabilities,
   getSettingsOverview,
+  changeRootAdminPassword,
   updateConsoleSettings,
   resetAllDemoData,
   getDemoSnapshotForExport,

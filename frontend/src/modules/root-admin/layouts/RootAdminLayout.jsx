@@ -75,7 +75,8 @@ function RootAdminShell() {
         <main className="ra-content">
           {user?.must_change_password && (
             <div className="ra-alert ra-alert-warning" role="status">
-              Security notice: this Root Admin account is marked for password rotation in the upcoming backend account phase.
+              Password change required before using Root Admin APIs.{" "}
+              <Link to="/root-admin/settings">Open Settings</Link> and rotate your password.
             </div>
           )}
 
