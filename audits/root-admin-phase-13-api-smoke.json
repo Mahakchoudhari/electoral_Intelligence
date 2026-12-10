@@ -1,0 +1,149 @@
+{
+  "generated_at": "2026-12-10T20:55:50.357199+00:00",
+  "database": "127.0.0.1:55434/legacy_p2_api",
+  "total": 28,
+  "passed": 28,
+  "failed": 0,
+  "results": [
+    {
+      "name": "unauthorized_dashboard",
+      "status": "PASS",
+      "detail": "status=401"
+    },
+    {
+      "name": "login",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "me",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "list_dashboard",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/dashboard/summary"
+    },
+    {
+      "name": "list_users",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/users?page=1&page_size=10"
+    },
+    {
+      "name": "list_users_summary",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/users/summary"
+    },
+    {
+      "name": "list_roles",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/roles"
+    },
+    {
+      "name": "list_districts",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/districts?page=1&page_size=10"
+    },
+    {
+      "name": "list_constituencies",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/constituencies?page=1&page_size=10"
+    },
+    {
+      "name": "list_localities",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/localities?page=1&page_size=10"
+    },
+    {
+      "name": "list_boundaries",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/boundaries?page=1&page_size=10"
+    },
+    {
+      "name": "list_polling_stations",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/polling-stations?page=1&page_size=10"
+    },
+    {
+      "name": "list_election_booths",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/election-booths?page=1&page_size=10"
+    },
+    {
+      "name": "list_elections",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/elections?page=1&page_size=10"
+    },
+    {
+      "name": "list_parties",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/parties?page=1&page_size=10"
+    },
+    {
+      "name": "list_candidates",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/candidates?page=1&page_size=10"
+    },
+    {
+      "name": "list_booth_results",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/booth-results?page=1&page_size=10"
+    },
+    {
+      "name": "list_audit_logs",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/audit-logs?page=1&page_size=10"
+    },
+    {
+      "name": "list_data_quality",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/data-quality/summary"
+    },
+    {
+      "name": "list_import_batches",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/import-batches?page=1&page_size=10"
+    },
+    {
+      "name": "list_settings",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/settings"
+    },
+    {
+      "name": "list_settings_capabilities",
+      "status": "PASS",
+      "detail": "status=200 path=/api/root-admin/settings/capabilities"
+    },
+    {
+      "name": "pagination_districts",
+      "status": "PASS",
+      "detail": "p1=200 p2=200"
+    },
+    {
+      "name": "filter_constituencies_q",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "unsupported_gis_write_501",
+      "status": "PASS",
+      "detail": "status=501"
+    },
+    {
+      "name": "district_detail",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "health_ok",
+      "status": "PASS",
+      "detail": "status=200 pool_keys=['pool_size', 'max_overflow', 'connection_ceiling', 'checked_in', 'checked_out', 'overflow']"
+    },
+    {
+      "name": "connection_release",
+      "status": "PASS",
+      "detail": "checked_out=0"
+    }
+  ]
+}
