@@ -29,3 +29,19 @@ For a schema change, edit the SQLAlchemy models, generate a revision, review it,
 then run `make db-migrate` and `make db-check` on a disposable database. For an
 existing unversioned schema, use the
 [verified adoption procedure](docs/database/ALEMBIC_LIFECYCLE.md).
+
+## Unified Frontend quick start
+
+The Analytics (`/analytics`, `/analytics/gis`) and Caller (`/caller`, `/caller/admin`)
+portals are consolidated into a single React + Vite application in `frontend/`:
+
+```sh
+cd frontend
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+See [frontend/README.md](frontend/README.md) for required environment variables
+(`VITE_API_URL`, `VITE_GRAPHQL_API`, `VITE_CALLER_API_URL`), CORS origins, and
+single-frontend SPA deployment instructions.

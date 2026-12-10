@@ -35,7 +35,7 @@ app = FastAPI(
 )
 
 raw_origins = os.getenv("CALLER_FRONTEND_ORIGINS", "").strip()
-if not raw_origins or raw_origins == "*":
+if raw_origins == "*":
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -44,8 +44,11 @@ if not raw_origins or raw_origins == "*":
         allow_headers=["*"],
     )
 else:
-    origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
-    # If user provided specific origins, also ensure localhost is allowed for testing
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in raw_origins.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ] if raw_origins else ["http://127.0.0.1:5173", "http://localhost:5173"]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,

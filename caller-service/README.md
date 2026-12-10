@@ -1,6 +1,6 @@
 # Caller Service
 
-Standalone FastAPI microservice for the independently deployed caller React
+Standalone FastAPI microservice for the Caller portal in the unified React
 app. It connects to the existing PostgreSQL database and writes each call to
 `public."call"`, which the existing Electoral Intelligence dashboard reads.
 

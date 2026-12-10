@@ -50,7 +50,7 @@ app = FastAPI(
 
 raw_origins = os.getenv("FRONTEND_ORIGINS", "").strip()
 frontend_origins = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in raw_origins.split(",")
     if origin.strip() and origin.strip() != "*"
 ] if raw_origins else ["http://127.0.0.1:5173", "http://localhost:5173"]
@@ -58,7 +58,6 @@ frontend_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,
-    allow_origin_regex=r"^https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
