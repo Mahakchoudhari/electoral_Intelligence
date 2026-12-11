@@ -35,7 +35,7 @@ export default function DataQualityPage() {
   const [checkIdFilter, setCheckIdFilter] = useState("ALL");
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(25);
   const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
@@ -220,7 +220,7 @@ export default function DataQualityPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Data Quality & Integrity</h1>

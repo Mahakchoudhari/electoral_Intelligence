@@ -55,7 +55,6 @@ export default function UsersPage() {
   const { pushToast } = useRootAdminToast();
 
   const users = data?.users || [];
-  const liveMode = true;
 
   const filterPredicate = useMemo(
     () => (row, filters) => {
@@ -322,15 +321,14 @@ export default function UsersPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Users & Access Management</h1>
           <p>
-            Live module connected to Neon via Analytics Backend{" "}
+            Live user directory via{" "}
             <span className="ra-code">/api/root-admin/users</span>. Independently assignable interfaces:
             Analytics, Caller Admin, Caller — no inheritance, no AC-level scoping, no Root Admin elevation.
-            {liveMode ? " Other Root Admin modules remain in demonstration mode." : null}
           </p>
         </div>
         <div className="ra-page-actions">
@@ -426,7 +424,7 @@ export default function UsersPage() {
             className="ra-input"
             value={formState.username}
             onChange={(e) => setFormState((p) => ({ ...p, username: e.target.value }))}
-            placeholder="e.g. demo.analyst.01"
+            placeholder="e.g. analyst.01"
             required
           />
           <span className="ra-form-hint">Must be unique across call_centre_user. Root usernames are disallowed.</span>

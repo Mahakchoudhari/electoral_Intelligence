@@ -105,7 +105,7 @@ export default function ElectionDetailPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>{election.display_name || election.election_name || `Election #${election.election_id}`}</h1>
@@ -188,7 +188,7 @@ export default function ElectionDetailPage() {
             emptyDescription="No nominations linked to this election. An empty nominations table is valid."
             page={1}
             totalPages={1}
-            pageSize={50}
+            pageSize={25}
             totalItems={nomTotal}
             onPageChange={() => {}}
             onPageSizeChange={() => {}}

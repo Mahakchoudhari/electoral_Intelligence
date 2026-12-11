@@ -162,7 +162,7 @@ export default function LocalitiesPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Localities: Villages & Urban Wards</h1>

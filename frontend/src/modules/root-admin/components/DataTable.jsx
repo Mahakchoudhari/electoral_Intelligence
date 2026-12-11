@@ -1,4 +1,5 @@
 import { IconAlertTriangle, IconRefresh } from "./RootAdminIcons.jsx";
+import Pagination from "./Pagination.jsx";
 
 export default function DataTable({
   columns = [],
@@ -8,7 +9,7 @@ export default function DataTable({
   error = "",
   onRetry,
   emptyTitle = "No matching records",
-  emptyDescription = "Try clearing active search or filter criteria, or create a new synthetic record.",
+  emptyDescription = "Try clearing active search or filter criteria.",
   emptyAction,
   sortKey,
   sortDir,
@@ -20,8 +21,8 @@ export default function DataTable({
   bulkActions,
   onClearSelection,
   page = 1,
-  totalPages = 1,
-  pageSize = 10,
+  totalPages,
+  pageSize = 25,
   totalItems = 0,
   onPageChange,
   onPageSizeChange,
@@ -59,6 +60,9 @@ export default function DataTable({
   const selectedCount = selectedIds ? selectedIds.size : 0;
   const allVisibleSelected =
     selectable && rows.length > 0 && rows.every((row) => selectedIds?.has(getRowId(row)));
+
+  const showPagination =
+    Boolean(onPageChange) && (typeof totalItems === "number" ? totalItems > 0 || page > 1 : true);
 
   return (
     <div className="ra-table-card">
@@ -108,11 +112,15 @@ export default function DataTable({
                       className={sortable ? "is-sortable" : ""}
                       style={col.width ? { width: col.width } : undefined}
                       onClick={sortable ? () => onSort(col.key) : undefined}
+                      scope="col"
+                      aria-sort={
+                        sortable && isSorted ? (sortDir === "asc" ? "ascending" : "descending") : undefined
+                      }
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                         {col.label}
                         {sortable && (
-                          <span style={{ opacity: isSorted ? 1 : 0.35, fontSize: "10px" }}>
+                          <span style={{ opacity: isSorted ? 1 : 0.35, fontSize: "10px" }} aria-hidden="true">
                             {isSorted ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
                           </span>
                         )}
@@ -139,9 +147,7 @@ export default function DataTable({
                       </td>
                     )}
                     {columns.map((col) => (
-                      <td key={col.key}>
-                        {col.render ? col.render(row) : row[col.key] ?? "—"}
-                      </td>
+                      <td key={col.key}>{col.render ? col.render(row) : row[col.key] ?? "—"}</td>
                     ))}
                   </tr>
                 );
@@ -151,52 +157,15 @@ export default function DataTable({
         </div>
       )}
 
-      {onPageChange && totalItems > 0 && (
-        <div className="ra-table-footer">
-          <div>
-            Showing{" "}
-            <strong>
-              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, totalItems)}
-            </strong>{" "}
-            of <strong>{totalItems}</strong> records
-          </div>
-          <div className="ra-pagination">
-            {onPageSizeChange && (
-              <select
-                className="ra-select"
-                style={{ width: "auto", height: "28px", fontSize: "12px" }}
-                value={pageSize}
-                onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                aria-label="Rows per page"
-              >
-                {[10, 20, 50].map((size) => (
-                  <option key={size} value={size}>
-                    {size} / page
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              className="ra-btn ra-btn-sm"
-              disabled={page <= 1}
-              onClick={() => onPageChange(page - 1)}
-            >
-              Prev
-            </button>
-            <span style={{ padding: "0 6px" }}>
-              Page <strong>{page}</strong> of {totalPages}
-            </span>
-            <button
-              type="button"
-              className="ra-btn ra-btn-sm"
-              disabled={page >= totalPages}
-              onClick={() => onPageChange(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        </div>
+      {showPagination && (
+        <Pagination
+          page={page}
+          pageSize={pageSize}
+          totalItems={totalItems}
+          totalPages={totalPages}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
       )}
     </div>
   );

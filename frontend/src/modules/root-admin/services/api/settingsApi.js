@@ -11,7 +11,7 @@ import { rootAdminRequest } from "./http.js";
 const PREFS_KEY = "root_admin_console_preferences_v1";
 
 const DEFAULT_PREFERENCES = {
-  default_page_size: 50,
+  default_page_size: 25,
   dense_tables: false,
   confirm_destructive: true,
 };

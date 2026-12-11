@@ -1,7 +1,11 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { fetchDashboardSummary } from "../../services/rootAdminApi.js";
+import {
+  fetchDashboardSummary,
+  listDataQualityIssues,
+} from "../../services/rootAdminApi.js";
 
 function formatShortTime(iso) {
   if (!iso) return "—";
@@ -17,6 +21,40 @@ export default function DashboardPage() {
     fetchDashboardSummary,
     "dashboard"
   );
+  const [topIssues, setTopIssues] = useState([]);
+  const [topIssuesError, setTopIssuesError] = useState("");
+  const [topIssuesLoading, setTopIssuesLoading] = useState(false);
+
+  const m = data?.metrics || {};
+  const wardsAvailable = m.urbanWardsAvailable !== false && data?.availability?.urbanWards !== false;
+  const qualityAvailable = m.qualityAvailable === true || data?.availability?.dataQuality === true;
+
+  useEffect(() => {
+    if (!data || !qualityAvailable) {
+      setTopIssues([]);
+      setTopIssuesError("");
+      return undefined;
+    }
+    let cancelled = false;
+    setTopIssuesLoading(true);
+    setTopIssuesError("");
+    listDataQualityIssues({ page: 1, page_size: 5, severity: "ERROR" })
+      .then((payload) => {
+        if (cancelled) return;
+        setTopIssues(Array.isArray(payload?.items) ? payload.items : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setTopIssues([]);
+        setTopIssuesError(err?.message || "Unable to load priority findings.");
+      })
+      .finally(() => {
+        if (!cancelled) setTopIssuesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data, qualityAvailable, m.openQualityIssues]);
 
   if (loading && !data) {
     return (
@@ -43,12 +81,8 @@ export default function DashboardPage() {
     );
   }
 
-  const m = data?.metrics || {};
-  const wardsAvailable = m.urbanWardsAvailable !== false && data?.availability?.urbanWards !== false;
-  const qualityAvailable = m.qualityAvailable === true || data?.availability?.dataQuality === true;
-
   return (
-    <div style={{ display: "grid", gap: "18px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Administration Overview</h1>
@@ -57,13 +91,8 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="ra-page-actions">
-          <button
-            type="button"
-            className="ra-btn"
-            disabled
-            title="Demo reset is disabled — Root Admin now uses live Neon data."
-          >
-            Reset Demo Data
+          <button type="button" className="ra-btn" onClick={reload}>
+            Refresh
           </button>
           <Link to="/root-admin/users" className="ra-btn ra-btn-primary">
             Manage Users
@@ -146,7 +175,7 @@ export default function DashboardPage() {
                 <strong>{m.errorQualityIssues}</strong> critical errors · {m.importBatches} import batches
               </>
             ) : (
-              <>DQ module out of Phase 1 · {m.importBatches} import batches</>
+              <>Data quality summary unavailable · {m.importBatches} import batches</>
             )}
           </div>
         </div>
@@ -156,7 +185,7 @@ export default function DashboardPage() {
         <section className="ra-card">
           <div className="ra-card-header">
             <h2>Quick Administrative Actions</h2>
-            <StatusBadge tone="info">Phase 1</StatusBadge>
+            <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-card-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
             <Link to="/root-admin/users" className="ra-btn" style={{ justifyContent: "flex-start" }}>
@@ -172,7 +201,7 @@ export default function DashboardPage() {
               Manage Constituencies
             </Link>
             <Link to="/root-admin/data-quality" className="ra-btn" style={{ justifyContent: "flex-start" }}>
-              Data Quality (out of scope)
+              Review Data Quality
             </Link>
             <Link to="/root-admin/audit-logs" className="ra-btn" style={{ justifyContent: "flex-start" }}>
               Inspect Audit Trail
@@ -183,17 +212,83 @@ export default function DashboardPage() {
         <section className="ra-card">
           <div className="ra-card-header">
             <h2>Priority Data Quality Queue</h2>
-            <StatusBadge tone="warning">Unavailable</StatusBadge>
+            {qualityAvailable ? (
+              <StatusBadge tone={m.errorQualityIssues > 0 ? "danger" : "success"}>
+                {m.errorQualityIssues > 0 ? `${m.errorQualityIssues} ERRORS` : "CLEAR"}
+              </StatusBadge>
+            ) : (
+              <StatusBadge tone="warning">Unavailable</StatusBadge>
+            )}
           </div>
           <div className="ra-card-body" style={{ padding: "0" }}>
-            <div className="ra-state-box" style={{ padding: "24px" }}>
-              <p>
-                Data quality findings are not available in Phase 1.
-                {data?.availability?.reason?.dataQuality
-                  ? ` ${data.availability.reason.dataQuality}.`
-                  : " DQ module is out of scope."}
-              </p>
-            </div>
+            {!qualityAvailable ? (
+              <div className="ra-state-box" style={{ padding: "24px" }}>
+                <p>Data quality findings are unavailable from the live summary API.</p>
+              </div>
+            ) : topIssuesLoading && topIssues.length === 0 ? (
+              <div className="ra-state-box" style={{ padding: "24px" }}>
+                <p>Loading critical findings…</p>
+              </div>
+            ) : topIssuesError ? (
+              <div className="ra-state-box" style={{ padding: "24px" }}>
+                <p>{topIssuesError}</p>
+                <Link to="/root-admin/data-quality" className="ra-btn ra-btn-sm" style={{ marginTop: "12px" }}>
+                  Open Data Quality
+                </Link>
+              </div>
+            ) : topIssues.length === 0 ? (
+              <div className="ra-state-box" style={{ padding: "24px" }}>
+                <p>
+                  No critical ERROR findings in the current sample.
+                  {m.openQualityIssues > 0
+                    ? ` ${m.openQualityIssues} open issues remain across all severities.`
+                    : " Queue is clear."}
+                </p>
+                <Link to="/root-admin/data-quality" className="ra-btn ra-btn-sm" style={{ marginTop: "12px" }}>
+                  Open Data Quality
+                </Link>
+              </div>
+            ) : (
+              <div className="ra-table-scroll">
+                <table className="ra-table">
+                  <thead>
+                    <tr>
+                      <th>Finding</th>
+                      <th>Entity</th>
+                      <th>Severity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topIssues.map((issue) => (
+                      <tr key={issue.id}>
+                        <td>
+                          <strong>{issue.category || issue.check_id}</strong>
+                          <div style={{ color: "var(--ra-text-muted)", fontSize: "12px" }}>
+                            {issue.description}
+                          </div>
+                        </td>
+                        <td>
+                          <Link
+                            to={issue.target_route || "/root-admin/data-quality"}
+                            className="ra-link"
+                          >
+                            {issue.entity_label || issue.entity_type || "—"}
+                          </Link>
+                        </td>
+                        <td>
+                          <StatusBadge tone="danger">{issue.severity || "ERROR"}</StatusBadge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div style={{ padding: "12px 16px", borderTop: "1px solid var(--ra-border)" }}>
+                  <Link to="/root-admin/data-quality" className="ra-btn ra-btn-sm">
+                    View all {m.openQualityIssues} findings
+                  </Link>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </div>

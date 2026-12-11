@@ -176,7 +176,7 @@ export default function ConstituenciesPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Assembly Constituencies</h1>

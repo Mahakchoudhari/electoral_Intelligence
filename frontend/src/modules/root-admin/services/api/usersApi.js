@@ -10,7 +10,7 @@ export async function listUsers(params = {}) {
   if (params.sort) search.set("sort", params.sort);
   if (params.sort_dir) search.set("sort_dir", params.sort_dir);
   search.set("page", String(params.page || 1));
-  search.set("page_size", String(params.page_size || 200));
+  search.set("page_size", String(params.page_size || 100));
   const query = search.toString();
   return rootAdminRequest(`/api/root-admin/users?${query}`);
 }

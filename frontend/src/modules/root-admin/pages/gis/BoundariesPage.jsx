@@ -124,7 +124,7 @@ export default function BoundariesPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>GIS Boundaries</h1>

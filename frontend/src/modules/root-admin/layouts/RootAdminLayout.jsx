@@ -34,12 +34,18 @@ function RootAdminShell() {
   useEffect(() => {
     const previousTitle = document.title;
     document.title = "Root Admin Console | Electoral Intelligence";
-    return () => { document.title = previousTitle; };
+    return () => {
+      document.title = previousTitle;
+    };
   }, []);
 
   useEffect(() => {
     syncRootAdminActor(user?.username);
   }, [user?.username]);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
 
   const handleToggleSidebar = () => {
     if (window.innerWidth <= 860) {
@@ -77,27 +83,6 @@ function RootAdminShell() {
             <div className="ra-alert ra-alert-warning" role="status">
               Password change required before using Root Admin APIs.{" "}
               <Link to="/root-admin/settings">Open Settings</Link> and rotate your password.
-            </div>
-          )}
-
-          {location.pathname.startsWith("/root-admin/users") ? (
-            <div className="ra-notice-banner" role="note">
-              <div>
-                <strong>Live User & Access Management:</strong> This module reads and writes real accounts on the Neon development database through{" "}
-                <span className="ra-code">/api/root-admin/users</span>. Other Root Admin modules below remain on synthetic demonstration data.
-              </div>
-              <Link to="/root-admin/settings" className="ra-btn ra-btn-sm">
-                Demo Settings
-              </Link>
-            </div>
-          ) : (
-            <div className="ra-notice-banner" role="note">
-              <div>
-                <strong>Demonstration Mode (Synthetic Data):</strong> Records, CRUD edits, GIS geometry changes, and imports on this page use local browser mock state. User & Access Management is live against Neon.
-              </div>
-              <Link to="/root-admin/settings" className="ra-btn ra-btn-sm">
-                Manage / Reset Demo Data
-              </Link>
             </div>
           )}
 

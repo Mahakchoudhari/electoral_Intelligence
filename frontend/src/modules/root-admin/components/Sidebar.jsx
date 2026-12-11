@@ -3,11 +3,7 @@ import { NavLink } from "react-router-dom";
 import { ROOT_ADMIN_NAV_GROUPS } from "../routes/navigationConfig.js";
 import { IconChevronDown, NavIcon } from "./RootAdminIcons.jsx";
 
-export default function Sidebar({
-  collapsed,
-  mobileOpen,
-  onCloseMobile,
-}) {
+export default function Sidebar({ collapsed, mobileOpen, onCloseMobile }) {
   const [openGroups, setOpenGroups] = useState(() => {
     const initial = {};
     ROOT_ADMIN_NAV_GROUPS.forEach((group) => {
@@ -33,7 +29,9 @@ export default function Sidebar({
       >
         <div className="ra-sidebar-brand">
           <NavLink to="/root-admin" className="ra-brand-mark" onClick={onCloseMobile}>
-            <div className="ra-brand-badge">RA</div>
+            <div className="ra-brand-badge" aria-hidden="true">
+              EI
+            </div>
             <div className="ra-brand-title">
               <strong>Electoral Intel</strong>
               <span>Root Admin Console</span>
@@ -53,7 +51,7 @@ export default function Sidebar({
                   aria-expanded={isOpen}
                 >
                   <span className="ra-nav-group-label">{group.label}</span>
-                  <span className={`ra-nav-chevron ${isOpen ? "is-open" : ""}`}>
+                  <span className={`ra-nav-chevron ${isOpen ? "is-open" : ""}`} aria-hidden="true">
                     <IconChevronDown size={13} />
                   </span>
                 </button>
@@ -66,11 +64,9 @@ export default function Sidebar({
                         end={Boolean(item.end)}
                         title={collapsed ? item.label : undefined}
                         onClick={onCloseMobile}
-                        className={({ isActive }) =>
-                          `ra-nav-link ${isActive ? "is-active" : ""}`
-                        }
+                        className={({ isActive }) => `ra-nav-link ${isActive ? "is-active" : ""}`}
                       >
-                        <span className="ra-nav-icon">
+                        <span className="ra-nav-icon" aria-hidden="true">
                           <NavIcon name={item.icon} size={16} />
                         </span>
                         <span className="ra-nav-item-text">{item.label}</span>
@@ -83,11 +79,8 @@ export default function Sidebar({
           })}
         </nav>
 
-        <div className="ra-sidebar-footer" title="Demonstration mode using synthetic data">
-          <span className="ra-demo-dot" />
-          <span className="ra-sidebar-footer-text">
-            Demo Repository Active
-          </span>
+        <div className="ra-sidebar-footer">
+          <span className="ra-sidebar-footer-text">Live database · Root Admin</span>
         </div>
       </aside>
     </>

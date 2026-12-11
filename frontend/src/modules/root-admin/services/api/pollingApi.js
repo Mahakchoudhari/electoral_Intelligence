@@ -146,7 +146,7 @@ export async function saveElectionBooth(payload, isEdit = false) {
  */
 export async function listPollingData(params = {}) {
   const page = params.page || 1;
-  const pageSize = params.page_size || 50;
+  const pageSize = params.page_size || 25;
   const [stations, booths, elections] = await Promise.all([
     listPollingStations({
       q: params.q,

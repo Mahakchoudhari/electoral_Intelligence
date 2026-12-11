@@ -8,7 +8,7 @@ export function useTableState(
   {
     initialSortKey = null,
     initialSortDir = "asc",
-    initialPageSize = 10,
+    initialPageSize = 25,
     searchFields = [],
     getRowId = (row) => row.id,
     filterPredicate = null,

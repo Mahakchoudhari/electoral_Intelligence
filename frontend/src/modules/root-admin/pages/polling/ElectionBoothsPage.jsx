@@ -30,7 +30,7 @@ export default function ElectionBoothsPage() {
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(25);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -249,7 +249,7 @@ export default function ElectionBoothsPage() {
   ];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Election Booths</h1>

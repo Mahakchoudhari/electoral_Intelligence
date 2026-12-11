@@ -29,7 +29,7 @@ import { getBoundaryById, saveBoundary } from "../../services/rootAdminApi.js";
 
 const SAMPLE_UPLOAD_GEOJSON = {
   type: "Feature",
-  properties: { source: "Sample Survey Upload (Demo)" },
+  properties: { source: "Sample geometry template" },
   geometry: {
     type: "MultiPolygon",
     coordinates: [
@@ -387,7 +387,7 @@ function BoundaryEditor({ id, data }) {
   const acs = data?.acs || [];
 
   return (
-    <div style={{ display: "grid", gap: "16px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>

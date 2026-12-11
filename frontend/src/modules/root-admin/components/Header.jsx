@@ -9,12 +9,7 @@ import {
   IconShieldCheck,
 } from "./RootAdminIcons.jsx";
 
-export default function Header({
-  breadcrumbs,
-  user,
-  onToggleSidebar,
-  onSignOut,
-}) {
+export default function Header({ breadcrumbs, user, onToggleSidebar, onSignOut }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
 
@@ -24,8 +19,15 @@ export default function Header({
         setMenuOpen(false);
       }
     };
+    const onKey = (event) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   const initials = String(user?.username || "RA")
@@ -48,11 +50,6 @@ export default function Header({
       </div>
 
       <div className="ra-header-right">
-        <span className="ra-demo-pill" title="All CRUD edits stay in browser mock state">
-          <span className="ra-demo-dot" />
-          <span className="ra-demo-pill-text">DEMO DATA MODE</span>
-        </span>
-
         <div className="ra-account-wrap" ref={menuRef}>
           <button
             type="button"
@@ -61,7 +58,9 @@ export default function Header({
             aria-expanded={menuOpen}
             aria-haspopup="menu"
           >
-            <span className="ra-account-avatar">{initials}</span>
+            <span className="ra-account-avatar" aria-hidden="true">
+              {initials}
+            </span>
             <span>{user?.username || "root_admin"}</span>
             <IconChevronDown size={14} />
           </button>
@@ -70,7 +69,7 @@ export default function Header({
             <div className="ra-account-menu" role="menu">
               <div className="ra-account-menu-header">
                 <strong>{user?.username || "root_admin"}</strong>
-                <span>Session: root_admin (isolated)</span>
+                <span>Root Admin session</span>
               </div>
               <Link
                 to="/root-admin/audit-logs"
@@ -88,7 +87,7 @@ export default function Header({
                 onClick={() => setMenuOpen(false)}
               >
                 <IconSettings size={15} />
-                <span>Console Settings & Reset</span>
+                <span>Settings</span>
               </Link>
               <button
                 type="button"

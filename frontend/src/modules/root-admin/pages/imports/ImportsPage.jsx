@@ -84,7 +84,7 @@ export default function ImportsPage() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(25);
   const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
@@ -408,7 +408,7 @@ export default function ImportsPage() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
-    <div style={{ display: "grid", gap: "18px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Bulk Imports (Staging)</h1>
@@ -655,36 +655,18 @@ export default function ImportsPage() {
         loading={loading}
         error={error}
         onRetry={() => setReloadKey((k) => k + 1)}
+        emptyTitle="No import batches"
+        emptyDescription="Upload a CSV to create a staging batch."
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
       />
-
-      <div style={{ display: "flex", gap: "10px", alignItems: "center", justifyContent: "flex-end" }}>
-        <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
-          {total} batch{total === 1 ? "" : "es"} · page {page}/{totalPages}
-        </span>
-        <select
-          className="ra-select"
-          value={pageSize}
-          onChange={(e) => {
-            setPageSize(Number(e.target.value));
-            setPage(1);
-          }}
-        >
-          {[25, 50, 100].map((n) => (
-            <option key={n} value={n}>{n}/page</option>
-          ))}
-        </select>
-        <button type="button" className="ra-btn ra-btn-sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-          Prev
-        </button>
-        <button
-          type="button"
-          className="ra-btn ra-btn-sm"
-          disabled={page >= totalPages}
-          onClick={() => setPage((p) => p + 1)}
-        >
-          Next
-        </button>
-      </div>
 
       <FormDrawer
         open={Boolean(inspectBatch)}

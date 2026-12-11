@@ -122,13 +122,12 @@ export default function SettingsPage() {
   const dqCaps = modules.data_quality || {};
 
   return (
-    <div style={{ display: "grid", gap: "18px" }}>
+    <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Console Settings</h1>
           <p>
-            Browser-local UI preferences and safe application capability information.
-            Demo latency, mock audit toggles, and demo reset controls have been removed.
+            Browser-local UI preferences and live application capability information from the Root Admin API.
           </p>
         </div>
       </div>
@@ -150,12 +149,12 @@ export default function SettingsPage() {
               <select
                 id="ra-set-page"
                 className="ra-select"
-                value={form.default_page_size ?? 50}
+                value={form.default_page_size ?? 25}
                 onChange={(e) =>
                   setEdits((p) => ({ ...p, default_page_size: Number(e.target.value) }))
                 }
               >
-                {[25, 50, 100].map((n) => (
+                {[10, 25, 50, 100].map((n) => (
                   <option key={n} value={n}>{n} rows</option>
                 ))}
               </select>
@@ -224,7 +223,7 @@ export default function SettingsPage() {
             <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "grid", gap: "8px" }}>
               <Flag ok={security.credentials_exposed === false} label="Credentials never exposed in Settings" />
               <Flag ok={security.jwt_secrets_exposed === false} label="JWT secrets never exposed" />
-              <Flag ok={security.demo_reset_available === false} label="Demo reset disabled" />
+              <Flag ok={security.demo_reset_available === false} label="Synthetic data reset unavailable" />
               <Flag ok={security.simulated_latency_available === false} label="Simulated latency removed" />
               <Flag ok={security.mock_audit_toggle_available === false} label="Mock audit toggle removed" />
             </ul>

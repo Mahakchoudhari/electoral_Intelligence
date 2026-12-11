@@ -1,4 +1,14 @@
+import { useEffect, useId, useRef } from "react";
 import { IconX } from "./RootAdminIcons.jsx";
+
+function getFocusable(container) {
+  if (!container) return [];
+  return [
+    ...container.querySelectorAll(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ),
+  ];
+}
 
 export default function FormDrawer({
   open,
@@ -9,24 +19,84 @@ export default function FormDrawer({
   onSubmit,
   submitLabel = "Save",
   submitting = false,
+  dirty = false,
   error = "",
   footerExtra,
   children,
 }) {
+  const titleId = useId();
+  const panelRef = useRef(null);
+  const previouslyFocused = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    previouslyFocused.current = document.activeElement;
+    const panel = panelRef.current;
+    const focusables = getFocusable(panel);
+    (focusables[0] || panel)?.focus?.();
+
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        if (submitting) return;
+        if (dirty) {
+          const confirmed = window.confirm("You have unsaved changes. Discard them?");
+          if (!confirmed) return;
+        }
+        onClose?.();
+        return;
+      }
+
+      if (event.key !== "Tab" || !panel) return;
+      const nodes = getFocusable(panel);
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused.current?.focus?.();
+    };
+  }, [open, onClose, submitting, dirty]);
+
   if (!open) return null;
+
+  const handleClose = () => {
+    if (submitting) return;
+    if (dirty) {
+      const confirmed = window.confirm("You have unsaved changes. Discard them?");
+      if (!confirmed) return;
+    }
+    onClose?.();
+  };
 
   const content = (
     <>
       <div className="ra-drawer-header">
         <div>
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
         <button
           type="button"
           className="ra-icon-btn"
-          onClick={onClose}
+          onClick={handleClose}
           aria-label="Close drawer"
+          disabled={submitting}
         >
           <IconX size={16} />
         </button>
@@ -43,7 +113,7 @@ export default function FormDrawer({
 
       <div className="ra-drawer-footer">
         {footerExtra}
-        <button type="button" className="ra-btn" onClick={onClose} disabled={submitting}>
+        <button type="button" className="ra-btn" onClick={handleClose} disabled={submitting}>
           Cancel
         </button>
         {onSubmit && (
@@ -56,19 +126,33 @@ export default function FormDrawer({
   );
 
   return (
-    <div className="ra-overlay" role="dialog" aria-modal="true" aria-label={title}>
+    <div
+      className="ra-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose();
+      }}
+    >
       {onSubmit ? (
         <form
+          ref={panelRef}
+          tabIndex={-1}
           className={`ra-drawer ${size === "lg" ? "ra-drawer-lg" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
-            onSubmit(e);
+            if (!submitting) onSubmit(e);
           }}
         >
           {content}
         </form>
       ) : (
-        <div className={`ra-drawer ${size === "lg" ? "ra-drawer-lg" : ""}`}>
+        <div
+          ref={panelRef}
+          tabIndex={-1}
+          className={`ra-drawer ${size === "lg" ? "ra-drawer-lg" : ""}`}
+        >
           {content}
         </div>
       )}

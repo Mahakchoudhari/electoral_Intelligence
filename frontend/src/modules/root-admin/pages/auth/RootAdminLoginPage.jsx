@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ROUTES } from "../../../../app/router/routes.js";
 import { useAuth } from "../../../../shared/auth/authContextStore.js";
 import { sanitizeNextPath } from "../../../../shared/auth/sessionKeys.js";
+import "../../styles/RootAdmin.css";
 
 export default function RootAdminLoginPage() {
   const location = useLocation();
@@ -46,57 +47,19 @@ export default function RootAdminLoginPage() {
   };
 
   return (
-    <main
-      style={{
-        minHeight: "100dvh",
-        display: "grid",
-        placeItems: "center",
-        padding: "24px",
-        background: "linear-gradient(155deg, #0b1623 0%, #15283d 100%)",
-        fontFamily: "Inter, system-ui, -apple-system, sans-serif",
-        color: "#f8fafc",
-      }}
-    >
-      <section
-        style={{
-          width: "100%",
-          maxWidth: "430px",
-          padding: "36px 34px",
-          borderRadius: "16px",
-          background: "#0f1e30",
-          border: "1px solid #263f5b",
-          boxShadow: "0 20px 50px rgba(0, 0, 0, 0.35)",
-        }}
-      >
-        <div
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            padding: "4px 10px",
-            borderRadius: "999px",
-            background: "rgba(239, 68, 68, 0.14)",
-            border: "1px solid rgba(248, 113, 113, 0.35)",
-            color: "#fca5a5",
-            fontSize: "11px",
-            fontWeight: 700,
-            letterSpacing: "0.1em",
-            textTransform: "uppercase",
-          }}
-        >
-          Restricted Console
-        </div>
-        <h1 style={{ margin: "14px 0 6px", fontSize: "24px", fontWeight: 700, color: "#ffffff" }}>
-          Root Admin Sign In
-        </h1>
-        <p style={{ margin: "0 0 22px", fontSize: "13px", color: "#94a3b8", lineHeight: 1.55 }}>
-          Isolated administrative gateway. Regular user credentials are rejected here.
+    <main className="ra-login">
+      <section className="ra-login-card" aria-labelledby="ra-login-title">
+        <div className="ra-login-badge">Restricted Console</div>
+        <h1 id="ra-login-title">Root Admin Sign In</h1>
+        <p className="ra-login-lead">
+          Isolated administrative gateway for Electoral Intelligence. Regular user credentials are rejected here.
         </p>
 
-        <form onSubmit={handleSubmit} style={{ display: "grid", gap: "15px" }}>
-          <label style={{ display: "grid", gap: "6px", fontSize: "13px", fontWeight: 600, color: "#e2e8f0" }}>
-            <span>Root Admin Username</span>
+        <form onSubmit={handleSubmit} className="ra-login-form">
+          <label className="ra-form-field">
+            <span className="ra-form-label">Root Admin Username</span>
             <input
+              className="ra-input"
               type="text"
               name="username"
               autoComplete="username"
@@ -106,20 +69,13 @@ export default function RootAdminLoginPage() {
               disabled={submitting}
               autoFocus
               required
-              style={{
-                padding: "10px 12px",
-                borderRadius: "8px",
-                border: "1px solid #334e6e",
-                fontSize: "14px",
-                color: "#ffffff",
-                background: "#09131f",
-              }}
             />
           </label>
 
-          <label style={{ display: "grid", gap: "6px", fontSize: "13px", fontWeight: 600, color: "#e2e8f0" }}>
-            <span>Password</span>
+          <label className="ra-form-field">
+            <span className="ra-form-label">Password</span>
             <input
+              className="ra-input"
               type="password"
               name="password"
               autoComplete="current-password"
@@ -128,64 +84,22 @@ export default function RootAdminLoginPage() {
               onChange={(e) => setPassword(e.target.value)}
               disabled={submitting}
               required
-              style={{
-                padding: "10px 12px",
-                borderRadius: "8px",
-                border: "1px solid #334e6e",
-                fontSize: "14px",
-                color: "#ffffff",
-                background: "#09131f",
-              }}
             />
           </label>
 
-          {error && (
-            <div
-              role="alert"
-              style={{
-                padding: "10px 12px",
-                borderRadius: "8px",
-                background: "rgba(185, 28, 28, 0.25)",
-                border: "1px solid rgba(248, 113, 113, 0.45)",
-                color: "#fecaca",
-                fontSize: "13px",
-              }}
-            >
+          {error ? (
+            <div className="ra-alert ra-alert-error" role="alert">
               {error}
             </div>
-          )}
+          ) : null}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            style={{
-              marginTop: "4px",
-              padding: "11px 16px",
-              borderRadius: "9px",
-              border: "none",
-              background: "#dc2626",
-              color: "#ffffff",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: submitting ? "not-allowed" : "pointer",
-              opacity: submitting ? 0.72 : 1,
-            }}
-          >
-            {submitting ? "Verifying..." : "Authenticate Root Admin"}
+          <button type="submit" className="ra-btn ra-btn-primary ra-login-submit" disabled={submitting}>
+            {submitting ? "Verifying…" : "Authenticate Root Admin"}
           </button>
         </form>
 
-        <div
-          style={{
-            marginTop: "22px",
-            paddingTop: "16px",
-            borderTop: "1px solid #1e3550",
-            fontSize: "12px",
-          }}
-        >
-          <Link to={ROUTES.login} style={{ color: "#93c5fd", textDecoration: "none", fontWeight: 600 }}>
-            ← Standard User Sign In
-          </Link>
+        <div className="ra-login-footer">
+          <Link to={ROUTES.login}>← Standard User Sign In</Link>
         </div>
       </section>
     </main>
