@@ -168,9 +168,17 @@ export default function DistrictsPage() {
       key: "actions",
       label: "Actions",
       render: (r) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(r)}>
-          Edit
-        </button>
+        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(r)}>
+            Edit
+          </button>
+          <Link
+            to={`/root-admin/geography/districts/${encodeURIComponent(r.district_code)}/boundary`}
+            className="ra-btn ra-btn-sm"
+          >
+            Edit boundary
+          </Link>
+        </div>
       ),
     },
   ];
@@ -182,8 +190,9 @@ export default function DistrictsPage() {
           <h1>Districts</h1>
           <p>
             Manage administrative districts mapped to <span className="ra-code">districts</span>. Create requires a
-            valid MultiPolygon <span className="ra-code">gis_boundary</span> (GeoJSON paste). Village boundary parcels
-            use the GIS Boundaries studio for interactive editing.
+            valid MultiPolygon <span className="ra-code">gis_boundary</span>. Use{" "}
+            <strong>Edit boundary</strong> for map draw/upload on the district polygon. Village parcels stay in GIS
+            Boundaries.
           </p>
         </div>
         <div className="ra-page-actions">

@@ -13,12 +13,38 @@ from pydantic import (
 )
 
 
+def _require_gis_boundary_geojson(value: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError("gis_boundary must be a non-empty GeoJSON object")
+    return value
+
+
 class DistrictUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     district_lgd: int | None = None
     state_code: str | None = Field(default=None, max_length=32)
     state_name: str | None = Field(default=None, max_length=200)
     clear_district_lgd: bool = False
+    gis_boundary: dict[str, Any] | None = Field(
+        default=None,
+        description="GeoJSON MultiPolygon (or Polygon) — set/replace only; districts.gis_boundary is NOT NULL.",
+    )
+    reason: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("gis_boundary")
+    @classmethod
+    def require_geojson_object(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return _require_gis_boundary_geojson(value)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class DistrictCreateIn(BaseModel):
@@ -46,9 +72,7 @@ class DistrictCreateIn(BaseModel):
     @field_validator("gis_boundary")
     @classmethod
     def require_geojson_object(cls, value: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(value, dict) or not value:
-            raise ValueError("gis_boundary must be a non-empty GeoJSON object")
-        return value
+        return _require_gis_boundary_geojson(value)
 
 
 class ConstituencyCreateIn(BaseModel):
@@ -76,6 +100,12 @@ class ConstituencyUpdateIn(BaseModel):
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
     clear_location: bool = False
+    gis_boundary: dict[str, Any] | None = Field(
+        default=None,
+        description="GeoJSON MultiPolygon (or Polygon) — set/replace AC gis_boundary.",
+    )
+    clear_gis_boundary: bool = False
+    reason: str | None = Field(default=None, max_length=2000)
 
     @field_validator("name")
     @classmethod
@@ -86,6 +116,27 @@ class ConstituencyUpdateIn(BaseModel):
         if not cleaned:
             raise ValueError("Constituency name is required")
         return cleaned
+
+    @field_validator("gis_boundary")
+    @classmethod
+    def require_geojson_object(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return _require_gis_boundary_geojson(value)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def reject_clear_and_set_geometry(self) -> ConstituencyUpdateIn:
+        if self.clear_gis_boundary and self.gis_boundary is not None:
+            raise ValueError("Provide either gis_boundary or clear_gis_boundary, not both")
+        return self
 
 
 class VillageCreateIn(BaseModel):

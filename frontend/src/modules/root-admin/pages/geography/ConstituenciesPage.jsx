@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
@@ -171,9 +172,17 @@ export default function ConstituenciesPage() {
       key: "actions",
       label: "Actions",
       render: (row) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(row)}>
-          Edit
-        </button>
+        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(row)}>
+            Edit
+          </button>
+          <Link
+            to={`/root-admin/geography/constituencies/${encodeURIComponent(row.ac_no)}/boundary`}
+            className="ra-btn ra-btn-sm"
+          >
+            Edit boundary
+          </Link>
+        </div>
       ),
     },
   ];
@@ -185,7 +194,8 @@ export default function ConstituenciesPage() {
           <h1>Assembly Constituencies</h1>
           <p>
             Manage <span className="ra-code">ac</span> records linked to{" "}
-            <span className="ra-code">districts.district_code</span>.
+            <span className="ra-code">districts.district_code</span>. Use{" "}
+            <strong>Edit boundary</strong> to set or replace the AC MultiPolygon.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -236,7 +246,7 @@ export default function ConstituenciesPage() {
       <FormDrawer
         open={drawerOpen}
         title={isEdit ? `Edit AC #${form.ac_no}` : "Create Assembly Constituency"}
-        subtitle="Aligned to SQLAlchemy Ac table. Boundary geometry is edited in GIS Boundaries, not here."
+        subtitle="Aligned to SQLAlchemy Ac table. Metadata edits here; map geometry via Edit boundary."
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}

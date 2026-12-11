@@ -8,6 +8,9 @@ const UserDetailPage = lazy(() => import("../pages/users/UserDetailPage.jsx"));
 const DistrictsPage = lazy(() => import("../pages/geography/DistrictsPage.jsx"));
 const ConstituenciesPage = lazy(() => import("../pages/geography/ConstituenciesPage.jsx"));
 const LocalitiesPage = lazy(() => import("../pages/geography/LocalitiesPage.jsx"));
+const AdminEntityBoundaryEditorPage = lazy(
+  () => import("../pages/geography/AdminEntityBoundaryEditorPage.jsx")
+);
 const BoundariesPage = lazy(() => import("../pages/gis/BoundariesPage.jsx"));
 const BoundaryEditorPage = lazy(() => import("../pages/gis/BoundaryEditorPage.jsx"));
 const PollingStationsPage = lazy(() => import("../pages/polling/PollingStationsPage.jsx"));
@@ -31,7 +34,15 @@ export default function RootAdminRoutes() {
         <Route path="users" element={<UsersPage />} />
         <Route path="users/:id" element={<UserDetailPage />} />
         <Route path="geography/districts" element={<DistrictsPage />} />
+        <Route
+          path="geography/districts/:code/boundary"
+          element={<AdminEntityBoundaryEditorPage entityType="district" />}
+        />
         <Route path="geography/constituencies" element={<ConstituenciesPage />} />
+        <Route
+          path="geography/constituencies/:acNo/boundary"
+          element={<AdminEntityBoundaryEditorPage entityType="ac" />}
+        />
         <Route path="geography/localities" element={<LocalitiesPage />} />
         <Route path="geography/boundaries" element={<BoundariesPage />} />
         <Route path="geography/boundaries/:id/edit" element={<BoundaryEditorPage />} />

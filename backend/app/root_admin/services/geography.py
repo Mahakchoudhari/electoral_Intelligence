@@ -247,7 +247,21 @@ async def list_districts(
     }
 
 
-async def get_district(session: AsyncSession, district_code: int) -> dict[str, Any] | None:
+def _parse_geojson_column(raw: Any) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+
+async def get_district(
+    session: AsyncSession,
+    district_code: int,
+    *,
+    include_geojson: str = "none",
+) -> dict[str, Any] | None:
     ac_count = await _scalar_count(
         session, select(func.count()).select_from(Ac).where(Ac.district_code == district_code)
     )
@@ -258,20 +272,26 @@ async def get_district(session: AsyncSession, district_code: int) -> dict[str, A
         .join(Ac, Villages.ac_no == Ac.ac_no)
         .where(Ac.district_code == district_code),
     )
+    cols = [
+        Districts.district_code,
+        Districts.district_lgd,
+        Districts.name,
+        Districts.state_code,
+        Districts.state_name,
+        _has_geometry_expr(Districts.gis_boundary).label("has_geometry"),
+    ]
+    if include_geojson == "full":
+        cols.append(ST_AsGeoJSON(Districts.gis_boundary).label("gis_boundary_geojson"))
     row = (
         await session.execute(
-            select(
-                Districts.district_code,
-                Districts.district_lgd,
-                Districts.name,
-                Districts.state_code,
-                Districts.state_name,
-                _has_geometry_expr(Districts.gis_boundary).label("has_geometry"),
-            ).where(Districts.district_code == district_code)
+            select(*cols).where(Districts.district_code == district_code)
         )
     ).mappings().first()
     if row is None:
         return None
+    gis_boundary = None
+    if include_geojson == "full":
+        gis_boundary = _parse_geojson_column(row.get("gis_boundary_geojson"))
     return {
         "district_code": int(row["district_code"]),
         "district_lgd": int(row["district_lgd"]) if row["district_lgd"] is not None else None,
@@ -281,7 +301,7 @@ async def get_district(session: AsyncSession, district_code: int) -> dict[str, A
         "has_geometry": bool(row["has_geometry"]),
         "ac_count": ac_count,
         "locality_count": locality_count,
-        "gis_boundary": None,
+        "gis_boundary": gis_boundary,
     }
 
 
@@ -295,6 +315,8 @@ async def update_district(
     state_code: str | None = None,
     state_name: str | None = None,
     clear_district_lgd: bool = False,
+    gis_boundary: dict[str, Any] | None = None,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     district = (
         await session.execute(select(Districts).where(Districts.district_code == district_code))
@@ -302,12 +324,19 @@ async def update_district(
     if district is None:
         raise LookupError(f"District district_code={district_code} was not found.")
 
+    geometry_changed = gis_boundary is not None
+    if geometry_changed:
+        cleaned_reason = (reason or "").strip()
+        if not cleaned_reason:
+            raise ValueError("reason is required when updating gis_boundary.")
+
     before = {
         "district_code": int(district.district_code),
         "name": district.name,
         "district_lgd": int(district.district_lgd) if district.district_lgd is not None else None,
         "state_code": district.state_code,
         "state_name": district.state_name,
+        "has_geometry": district.gis_boundary is not None,
     }
 
     if name is not None:
@@ -333,10 +362,21 @@ async def update_district(
         district.state_code = str(state_code).strip() or None
     if state_name is not None:
         district.state_name = state_name.strip() or None
+    if gis_boundary is not None:
+        district.gis_boundary = await _wkt_from_multipolygon_geojson(
+            session, gis_boundary, field_name="gis_boundary"
+        )
 
     await session.flush()
-    after = await get_district(session, district_code)
+    after = await get_district(
+        session, district_code, include_geojson="full" if geometry_changed else "none"
+    )
     assert after is not None
+    audit_reason = (
+        (reason or "").strip()
+        if geometry_changed
+        else "Updated district metadata"
+    )
     await record_admin_audit(
         session,
         acting_root_admin=acting_root_admin,
@@ -350,9 +390,11 @@ async def update_district(
             "district_lgd": after["district_lgd"],
             "state_code": after["state_code"],
             "state_name": after["state_name"],
+            "has_geometry": after["has_geometry"],
+            "geometry_changed": geometry_changed,
             "entity_label": f"{after['name']} ({district_code})",
         },
-        reason="Updated district metadata",
+        reason=audit_reason,
     )
     await session.commit()
     return after
@@ -533,7 +575,12 @@ async def list_constituencies(
     return {"items": items, "page": page, "page_size": page_size, "total": total}
 
 
-async def get_constituency(session: AsyncSession, ac_no: int) -> dict[str, Any] | None:
+async def get_constituency(
+    session: AsyncSession,
+    ac_no: int,
+    *,
+    include_geojson: str = "none",
+) -> dict[str, Any] | None:
     village_count = await _scalar_count(
         session, select(func.count()).select_from(Villages).where(Villages.ac_no == ac_no)
     )
@@ -546,29 +593,31 @@ async def get_constituency(session: AsyncSession, ac_no: int) -> dict[str, Any] 
         .select_from(UrbanWards)
         .where(UrbanWards.ac_no == ac_no, UrbanWards.is_active.is_(True)),
     )
+    cols = [
+        Ac.ac_no,
+        Ac.name,
+        Ac.district_code,
+        Ac.geojson_name,
+        Districts.name.label("district_name"),
+        _has_geometry_expr(Ac.gis_boundary).label("has_geometry"),
+        ST_AsGeoJSON(Ac.location).label("location_geojson"),
+    ]
+    if include_geojson == "full":
+        cols.append(ST_AsGeoJSON(Ac.gis_boundary).label("gis_boundary_geojson"))
     row = (
         await session.execute(
-            select(
-                Ac.ac_no,
-                Ac.name,
-                Ac.district_code,
-                Ac.geojson_name,
-                Districts.name.label("district_name"),
-                _has_geometry_expr(Ac.gis_boundary).label("has_geometry"),
-                ST_AsGeoJSON(Ac.location).label("location_geojson"),
-            )
+            select(*cols)
             .outerjoin(Districts, Districts.district_code == Ac.district_code)
             .where(Ac.ac_no == ac_no)
         )
     ).mappings().first()
     if row is None:
         return None
-    location = None
-    if row["location_geojson"]:
-        try:
-            location = json.loads(row["location_geojson"])
-        except (TypeError, json.JSONDecodeError):
-            location = None
+    location = _parse_geojson_column(row["location_geojson"])
+    if include_geojson == "full":
+        gis_boundary = _parse_geojson_column(row.get("gis_boundary_geojson"))
+    else:
+        gis_boundary = {"type": "MultiPolygon"} if row["has_geometry"] else None
     return {
         "ac_no": int(row["ac_no"]),
         "name": row["name"],
@@ -576,7 +625,7 @@ async def get_constituency(session: AsyncSession, ac_no: int) -> dict[str, Any] 
         "district_name": row["district_name"],
         "geojson_name": row["geojson_name"],
         "has_geometry": bool(row["has_geometry"]),
-        "gis_boundary": {"type": "MultiPolygon"} if row["has_geometry"] else None,
+        "gis_boundary": gis_boundary,
         "location": location,
         "village_count": village_count,
         "booth_count": booth_count,
@@ -670,16 +719,28 @@ async def update_constituency(
     lng: float | None = None,
     clear_location: bool = False,
     set_district: bool = False,
+    gis_boundary: dict[str, Any] | None = None,
+    clear_gis_boundary: bool = False,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     record = (await session.execute(select(Ac).where(Ac.ac_no == ac_no))).scalars().first()
     if record is None:
         raise LookupError(f"Constituency ac_no={ac_no} was not found.")
+
+    if clear_gis_boundary and gis_boundary is not None:
+        raise ValueError("Provide either gis_boundary or clear_gis_boundary, not both.")
+    geometry_changed = clear_gis_boundary or gis_boundary is not None
+    if geometry_changed:
+        cleaned_reason = (reason or "").strip()
+        if not cleaned_reason:
+            raise ValueError("reason is required when updating gis_boundary.")
 
     before = {
         "ac_no": int(record.ac_no),
         "name": record.name,
         "district_code": int(record.district_code) if record.district_code is not None else None,
         "geojson_name": record.geojson_name,
+        "has_geometry": record.gis_boundary is not None,
     }
 
     if name is not None:
@@ -703,10 +764,23 @@ async def update_constituency(
         record.location = None
     elif lat is not None and lng is not None:
         record.location = _point_wkt(lat, lng)
+    if clear_gis_boundary:
+        record.gis_boundary = None
+    elif gis_boundary is not None:
+        record.gis_boundary = await _wkt_from_multipolygon_geojson(
+            session, gis_boundary, field_name="gis_boundary"
+        )
 
     await session.flush()
-    after = await get_constituency(session, ac_no)
+    after = await get_constituency(
+        session, ac_no, include_geojson="full" if geometry_changed else "none"
+    )
     assert after is not None
+    audit_reason = (
+        (reason or "").strip()
+        if geometry_changed
+        else "Updated assembly constituency"
+    )
     await record_admin_audit(
         session,
         acting_root_admin=acting_root_admin,
@@ -719,9 +793,11 @@ async def update_constituency(
             "name": after["name"],
             "district_code": after["district_code"],
             "geojson_name": after["geojson_name"],
+            "has_geometry": after["has_geometry"],
+            "geometry_changed": geometry_changed,
             "entity_label": f"AC {ac_no} · {after['name']}",
         },
-        reason="Updated assembly constituency",
+        reason=audit_reason,
     )
     await session.commit()
     return after

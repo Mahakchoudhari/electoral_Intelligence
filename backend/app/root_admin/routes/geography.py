@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,8 +42,11 @@ async def get_district(
     district_code: int,
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
+    include_geojson: Literal["none", "full"] = Query(default="none"),
 ) -> dict[str, Any]:
-    detail = await geography_service.get_district(session, district_code)
+    detail = await geography_service.get_district(
+        session, district_code, include_geojson=include_geojson
+    )
     if detail is None:
         raise HTTPException(status_code=404, detail=f"District district_code={district_code} was not found.")
     return detail
@@ -88,11 +91,14 @@ async def patch_district(
             state_code=payload.state_code,
             state_name=payload.state_name,
             clear_district_lgd=payload.clear_district_lgd,
+            gis_boundary=payload.gis_boundary,
+            reason=payload.reason,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        status = 422 if payload.gis_boundary is not None else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @router.get("/constituencies")
@@ -114,8 +120,11 @@ async def get_constituency(
     ac_no: int,
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
+    include_geojson: Literal["none", "full"] = Query(default="none"),
 ) -> dict[str, Any]:
-    detail = await geography_service.get_constituency(session, ac_no)
+    detail = await geography_service.get_constituency(
+        session, ac_no, include_geojson=include_geojson
+    )
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Constituency ac_no={ac_no} was not found.")
     return detail
@@ -161,11 +170,16 @@ async def patch_constituency(
             lat=payload.lat,
             lng=payload.lng,
             clear_location=payload.clear_location,
+            gis_boundary=payload.gis_boundary,
+            clear_gis_boundary=payload.clear_gis_boundary,
+            reason=payload.reason,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        geometry_touch = payload.gis_boundary is not None or payload.clear_gis_boundary
+        status = 422 if geometry_touch else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @router.get("/localities")

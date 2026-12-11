@@ -38,6 +38,7 @@ export {
   saveDistrict,
   listConstituencies,
   getConstituency,
+  updateConstituency,
   saveConstituency,
   listLocalities,
   getLocality,

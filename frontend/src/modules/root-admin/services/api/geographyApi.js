@@ -5,8 +5,30 @@ export async function listDistricts(params = {}) {
   return rootAdminRequest(`/api/root-admin/districts?${query}`);
 }
 
-export async function getDistrict(districtCode) {
-  return rootAdminRequest(`/api/root-admin/districts/${encodeURIComponent(districtCode)}`);
+export async function getDistrict(districtCode, params = {}) {
+  const search = new URLSearchParams();
+  if (params.include_geojson) search.set("include_geojson", params.include_geojson);
+  const qs = search.toString();
+  return rootAdminRequest(
+    `/api/root-admin/districts/${encodeURIComponent(districtCode)}${qs ? `?${qs}` : ""}`
+  );
+}
+
+function parseOptionalGisBoundary(value) {
+  if (value == null || value === "") return undefined;
+  if (typeof value === "string") {
+    const raw = value.trim();
+    if (!raw) return undefined;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error("gis_boundary must be valid GeoJSON JSON.");
+    }
+  }
+  if (typeof value !== "object") {
+    throw new Error("gis_boundary must be a GeoJSON object.");
+  }
+  return value;
 }
 
 export async function createDistrict(payload) {
@@ -52,15 +74,29 @@ export async function createDistrict(payload) {
 }
 
 export async function updateDistrict(districtCode, payload) {
-  const body = {
-    name: payload.name,
-    state_code: payload.state_code != null && payload.state_code !== "" ? String(payload.state_code) : undefined,
-    state_name: payload.state_name || undefined,
-  };
-  if (payload.district_lgd === "" || payload.district_lgd == null) {
-    body.clear_district_lgd = true;
-  } else {
-    body.district_lgd = Number(payload.district_lgd);
+  const body = {};
+  if (payload.name != null) body.name = payload.name;
+  if (Object.prototype.hasOwnProperty.call(payload, "state_code")) {
+    body.state_code =
+      payload.state_code != null && payload.state_code !== "" ? String(payload.state_code) : undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "state_name")) {
+    body.state_name = payload.state_name || undefined;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(payload, "district_lgd") ||
+    payload.clear_district_lgd
+  ) {
+    if (payload.clear_district_lgd || payload.district_lgd === "" || payload.district_lgd == null) {
+      body.clear_district_lgd = true;
+    } else {
+      body.district_lgd = Number(payload.district_lgd);
+    }
+  }
+  const gisBoundary = parseOptionalGisBoundary(payload.gis_boundary);
+  if (gisBoundary) body.gis_boundary = gisBoundary;
+  if (payload.reason != null && String(payload.reason).trim()) {
+    body.reason = String(payload.reason).trim();
   }
   return rootAdminRequest(`/api/root-admin/districts/${encodeURIComponent(districtCode)}`, {
     method: "PATCH",
@@ -80,8 +116,48 @@ export async function listConstituencies(params = {}) {
   return rootAdminRequest(`/api/root-admin/constituencies?${query}`);
 }
 
-export async function getConstituency(acNo) {
-  return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(acNo)}`);
+export async function getConstituency(acNo, params = {}) {
+  const search = new URLSearchParams();
+  if (params.include_geojson) search.set("include_geojson", params.include_geojson);
+  const qs = search.toString();
+  return rootAdminRequest(
+    `/api/root-admin/constituencies/${encodeURIComponent(acNo)}${qs ? `?${qs}` : ""}`
+  );
+}
+
+export async function updateConstituency(acNo, payload) {
+  const body = {};
+  if (payload.name != null) body.name = payload.name;
+  if (Object.prototype.hasOwnProperty.call(payload, "district_code") || payload.set_district) {
+    body.district_code =
+      payload.district_code === "" || payload.district_code == null
+        ? null
+        : Number(payload.district_code);
+    body.set_district = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "geojson_name")) {
+    body.geojson_name = String(payload.geojson_name || "").trim() || undefined;
+  }
+  if (payload.clear_location) {
+    body.clear_location = true;
+  } else {
+    const lat = payload.lat !== undefined && payload.lat !== "" ? Number(payload.lat) : null;
+    const lng = payload.lng !== undefined && payload.lng !== "" ? Number(payload.lng) : null;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      body.lat = lat;
+      body.lng = lng;
+    }
+  }
+  const gisBoundary = parseOptionalGisBoundary(payload.gis_boundary);
+  if (gisBoundary) body.gis_boundary = gisBoundary;
+  if (payload.clear_gis_boundary) body.clear_gis_boundary = true;
+  if (payload.reason != null && String(payload.reason).trim()) {
+    body.reason = String(payload.reason).trim();
+  }
+  return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(acNo)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
 }
 
 export async function saveConstituency(payload, isEdit = false) {
@@ -101,10 +177,7 @@ export async function saveConstituency(payload, isEdit = false) {
   };
 
   if (isEdit) {
-    return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(payload.ac_no)}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    });
+    return updateConstituency(payload.ac_no, body);
   }
 
   const acNo = Number(payload.ac_no);
