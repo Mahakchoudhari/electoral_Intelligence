@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportRowsAsCsv } from "../../hooks/exportUtils.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import {
   CORRECTABLE_FIELDS,
   correctBoothResult,
@@ -59,19 +60,12 @@ function buildExpectedSnapshot(detail) {
 
 export default function ResultsPage() {
   const { pushToast } = useRootAdminToast();
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
+  const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
   const [inspectOpen, setInspectOpen] = useState(false);
@@ -100,32 +94,9 @@ export default function ResultsPage() {
         elections: data?.elections || [],
         constituencies: data?.constituencies || [],
       });
-      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+      if (data?.schema_notes) setSchemaNotesFromFilters(data.schema_notes);
     } catch {
       // Filter dropdowns are secondary; list error surfaces separately.
-    }
-  });
-
-  const loadResults = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listBoothResults({
-        q: debouncedSearch || undefined,
-        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
-        ac_no: acFilter !== "ALL" ? acFilter : undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load booth results.");
-    } finally {
-      setLoading(false);
     }
   });
 
@@ -133,12 +104,32 @@ export default function ResultsPage() {
     loadFilterOptions();
   }, []);
 
-  useEffect(() => {
-    loadResults();
-  }, [debouncedSearch, electionFilter, acFilter, page, pageSize, reloadKey]);
+  const filterKey = `${debouncedSearch}|${electionFilter}|${acFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listBoothResults({
+        q: debouncedSearch || undefined,
+        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        page: p,
+        page_size,
+      }),
+  });
 
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? schemaNotesFromFilters;
   const correctionsAllowed = schemaNotes?.corrections_allowed !== false;
 
   const resetCorrectionUi = () => {
@@ -477,10 +468,7 @@ export default function ResultsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
         emptyTitle="No booth results found"
         emptyDescription="No matching booth_results rows for the current filters."
       />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
@@ -6,9 +6,8 @@ import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { listElections, saveElection } from "../../services/rootAdminApi.js";
-
-const EMPTY_ROWS = [];
 
 const ELECTION_TYPES = [
   { value: "assembly", label: "assembly" },
@@ -18,18 +17,10 @@ const ELECTION_TYPES = [
 
 export default function ElectionsPage() {
   const { pushToast } = useRootAdminToast();
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [yearFilter, setYearFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -48,35 +39,32 @@ export default function ElectionsPage() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const loadElections = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listElections({
+  const filterKey = `${debouncedSearch}|${typeFilter}|${yearFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listElections({
         q: debouncedSearch || undefined,
         election_type: typeFilter !== "ALL" ? typeFilter : undefined,
         election_year: yearFilter !== "ALL" ? yearFilter : undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load elections.");
-    } finally {
-      setLoading(false);
-    }
+        page: p,
+        page_size,
+      }),
   });
 
-  useEffect(() => {
-    loadElections();
-  }, [debouncedSearch, typeFilter, yearFilter, page, pageSize, reloadKey]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? null;
 
   const yearOptions = Array.from(
     new Set(rows.map((r) => r.election_year).filter(Boolean))
@@ -265,10 +253,7 @@ export default function ElectionsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

@@ -1,26 +1,17 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { listParties, saveParty } from "../../services/rootAdminApi.js";
-
-const EMPTY_ROWS = [];
 
 export default function PartiesPage() {
   const { pushToast } = useRootAdminToast();
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -33,33 +24,30 @@ export default function PartiesPage() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const loadParties = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listParties({
+  const filterKey = debouncedSearch;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listParties({
         q: debouncedSearch || undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load parties.");
-    } finally {
-      setLoading(false);
-    }
+        page: p,
+        page_size,
+      }),
   });
 
-  useEffect(() => {
-    loadParties();
-  }, [debouncedSearch, page, pageSize, reloadKey]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? null;
 
   const openCreate = () => {
     setIsEdit(false);
@@ -200,10 +188,7 @@ export default function PartiesPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

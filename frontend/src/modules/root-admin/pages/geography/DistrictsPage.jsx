@@ -1,13 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { createDistrict, listDistricts, updateDistrict } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
@@ -26,47 +25,12 @@ const SAMPLE_MULTIPOLYGON = `{
   ]
 }`;
 
-async function fetchDistrictsPage() {
-  return listDistricts({ page: 1, page_size: 100 });
-}
-
 export default function DistrictsPage() {
-  const { data, loading, error, reload } = useRootAdminResource(
-    fetchDistrictsPage,
-    "districts"
-  );
   const { pushToast } = useRootAdminToast();
 
-  const districts = data?.items ?? EMPTY_ROWS;
-  const states = data?.states ?? EMPTY_ROWS;
-
-  const enriched = useMemo(
-    () =>
-      districts.map((d) => ({
-        ...d,
-        state_name: d.state_name || `State #${d.state_code}`,
-        has_geometry: Boolean(d.has_geometry),
-      })),
-    [districts]
-  );
-
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.state && filters.state !== "ALL" && String(row.state_code) !== filters.state) {
-        return false;
-      }
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(enriched, {
-    initialSortKey: "district_code",
-    initialSortDir: "asc",
-    searchFields: ["name", "district_code", "district_lgd", "state_name"],
-    getRowId: (r) => r.district_code,
-    filterPredicate,
-  });
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isCreate, setIsCreate] = useState(false);
@@ -79,6 +43,43 @@ export default function DistrictsPage() {
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const filterKey = `${debouncedSearch}|${stateFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listDistricts({
+        q: debouncedSearch || undefined,
+        state_code: stateFilter !== "ALL" ? stateFilter : undefined,
+        page: p,
+        page_size,
+      }),
+  });
+
+  const states = Array.isArray(extra?.states) ? extra.states : EMPTY_ROWS;
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setStateFilter("ALL");
+  };
 
   const openCreate = () => {
     setIsCreate(true);
@@ -130,30 +131,31 @@ export default function DistrictsPage() {
     {
       key: "district_code",
       label: "district_code",
-      sortable: true,
+      sortable: false,
       render: (r) => <span className="ra-code">{r.district_code}</span>,
     },
     {
       key: "name",
       label: "District Name",
-      sortable: true,
+      sortable: false,
       render: (r) => <strong>{r.name}</strong>,
     },
     {
       key: "district_lgd",
       label: "district_lgd",
-      sortable: true,
+      sortable: false,
       render: (r) => (r.district_lgd ? <span className="ra-code">{r.district_lgd}</span> : "—"),
     },
     {
       key: "state_name",
       label: "State (state_code)",
-      sortable: true,
+      sortable: false,
+      render: (r) => r.state_name || `State #${r.state_code}`,
     },
     {
       key: "ac_count",
       label: "ACs",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <Link to="/root-admin/geography/constituencies" className="ra-badge ra-badge-info" style={{ textDecoration: "none" }}>
           {r.ac_count} constituencies
@@ -200,16 +202,16 @@ export default function DistrictsPage() {
       </div>
 
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
+        search={search}
+        onSearchChange={setSearch}
         searchPlaceholder="Search district name, district_code, or LGD..."
-        onReset={table.resetFilters}
+        onReset={resetFilters}
         filters={[
           {
             key: "state",
             label: "Filter by state",
-            value: table.filters.state || "ALL",
-            onChange: (v) => table.setFilter("state", v),
+            value: stateFilter,
+            onChange: setStateFilter,
             options: [
               { value: "ALL", label: "All States" },
               ...states.map((s) => ({ value: String(s.state_code), label: s.state_name })),
@@ -220,20 +222,17 @@ export default function DistrictsPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.district_code}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

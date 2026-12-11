@@ -79,11 +79,12 @@ export async function saveElection(payload, isEdit = false) {
 
 /** @deprecated Prefer listElections / listParties / listCandidates. Kept for transitional callers. */
 export async function listElectoralData() {
+  // page_size=1 meta probes — never hydrate large electoral tables for summary callers.
   const [elections, parties, candidates, nominations] = await Promise.all([
-    listElections({ page: 1, page_size: 100 }),
-    rootAdminRequest(`/api/root-admin/parties?${geographySearchParams({ page: 1, page_size: 100 })}`),
-    rootAdminRequest(`/api/root-admin/candidates?${geographySearchParams({ page: 1, page_size: 100 })}`),
-    rootAdminRequest(`/api/root-admin/nominations?${geographySearchParams({ page: 1, page_size: 100 })}`),
+    listElections({ page: 1, page_size: 1 }),
+    rootAdminRequest(`/api/root-admin/parties?${geographySearchParams({ page: 1, page_size: 1 })}`),
+    rootAdminRequest(`/api/root-admin/candidates?${geographySearchParams({ page: 1, page_size: 1 })}`),
+    rootAdminRequest(`/api/root-admin/nominations?${geographySearchParams({ page: 1, page_size: 1 })}`),
   ]);
   return {
     elections: elections.items || [],
@@ -96,6 +97,12 @@ export async function listElectoralData() {
     pollingStations: [],
     acs: [],
     importBatches: [],
+    totals: {
+      elections: Number(elections.total || 0),
+      parties: Number(parties.total || 0),
+      candidates: Number(candidates.total || 0),
+      nominations: Number(nominations.total || 0),
+    },
     schema_notes: {
       parties_empty_is_valid: true,
       candidates_empty_is_valid: true,

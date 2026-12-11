@@ -349,6 +349,7 @@ async def list_boundaries(
     q: str | None = None,
     ac_no: int | None = None,
     district_code: int | None = None,
+    linked: bool | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
@@ -369,6 +370,10 @@ async def list_boundaries(
         filters.append(VillageBoundaries.ac_no == ac_no)
     if district_code is not None:
         filters.append(VillageBoundaries.district_code == district_code)
+    if linked is True:
+        filters.append(VillageBoundaries.village_id.is_not(None))
+    elif linked is False:
+        filters.append(VillageBoundaries.village_id.is_(None))
 
     has_geometry_expr = VillageBoundaries.gis_object.is_not(None)
     version_sq = (

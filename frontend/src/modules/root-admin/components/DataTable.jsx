@@ -135,7 +135,11 @@ export default function DataTable({
                 const rowId = getRowId(row);
                 const isSelected = Boolean(selectedIds?.has(rowId));
                 return (
-                  <tr key={rowId} className={isSelected ? "is-selected" : ""}>
+                  <tr
+                    key={rowId}
+                    data-row-id={rowId == null ? undefined : String(rowId)}
+                    className={isSelected ? "is-selected" : ""}
+                  >
                     {selectable && (
                       <td>
                         <input

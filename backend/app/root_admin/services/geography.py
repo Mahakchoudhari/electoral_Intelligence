@@ -471,6 +471,12 @@ async def list_constituencies(
         .group_by(ElectionBooths.ac_no)
         .subquery()
     )
+    ward_count_sq = (
+        select(UrbanWards.ac_no, func.count().label("ward_count"))
+        .where(UrbanWards.is_active.is_(True), UrbanWards.ac_no.is_not(None))
+        .group_by(UrbanWards.ac_no)
+        .subquery()
+    )
 
     base = (
         select(
@@ -484,11 +490,13 @@ async def list_constituencies(
             # List path skips ST_AsGeoJSON(location); detail endpoint still returns it.
             func.coalesce(village_count_sq.c.village_count, 0).label("village_count"),
             func.coalesce(booth_count_sq.c.booth_count, 0).label("booth_count"),
+            func.coalesce(ward_count_sq.c.ward_count, 0).label("ward_count"),
         )
         .select_from(Ac)
         .outerjoin(Districts, Districts.district_code == Ac.district_code)
         .outerjoin(village_count_sq, village_count_sq.c.ac_no == Ac.ac_no)
         .outerjoin(booth_count_sq, booth_count_sq.c.ac_no == Ac.ac_no)
+        .outerjoin(ward_count_sq, ward_count_sq.c.ac_no == Ac.ac_no)
     )
     if filters:
         base = base.where(and_(*filters))
@@ -517,8 +525,8 @@ async def list_constituencies(
                 "location": None,
                 "village_count": int(row["village_count"] or 0),
                 "booth_count": int(row["booth_count"] or 0),
-                "ward_count": None,
-                "ward_count_available": False,
+                "ward_count": int(row["ward_count"] or 0),
+                "ward_count_available": True,
             }
         )
 
@@ -531,6 +539,12 @@ async def get_constituency(session: AsyncSession, ac_no: int) -> dict[str, Any] 
     )
     booth_count = await _scalar_count(
         session, select(func.count()).select_from(ElectionBooths).where(ElectionBooths.ac_no == ac_no)
+    )
+    ward_count = await _scalar_count(
+        session,
+        select(func.count())
+        .select_from(UrbanWards)
+        .where(UrbanWards.ac_no == ac_no, UrbanWards.is_active.is_(True)),
     )
     row = (
         await session.execute(
@@ -566,8 +580,8 @@ async def get_constituency(session: AsyncSession, ac_no: int) -> dict[str, Any] 
         "location": location,
         "village_count": village_count,
         "booth_count": booth_count,
-        "ward_count": None,
-        "ward_count_available": False,
+        "ward_count": ward_count,
+        "ward_count_available": True,
     }
 
 

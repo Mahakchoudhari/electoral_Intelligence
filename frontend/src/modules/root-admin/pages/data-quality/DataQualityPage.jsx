@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
@@ -26,21 +27,14 @@ const EMPTY_OPTIONS = {
 
 export default function DataQualityPage() {
   const { pushToast } = useRootAdminToast();
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
   const [summary, setSummary] = useState(null);
-  const [schemaNotes, setSchemaNotes] = useState(null);
+  const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [severityFilter, setSeverityFilter] = useState("ALL");
   const [checkIdFilter, setCheckIdFilter] = useState("ALL");
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
   const [resolveOpen, setResolveOpen] = useState(false);
@@ -68,7 +62,7 @@ export default function DataQualityPage() {
         resolution_statuses: data?.resolution_statuses || EMPTY_OPTIONS.resolution_statuses,
         unsupported_checks: data?.unsupported_checks || [],
       });
-      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+      if (data?.schema_notes) setSchemaNotesFromFilters(data.schema_notes);
     } catch {
       // Filter dropdowns are secondary; list error surfaces separately.
     }
@@ -80,30 +74,6 @@ export default function DataQualityPage() {
       setSummary(data);
     } catch {
       setSummary(null);
-    }
-  });
-
-  const loadIssues = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listDataQualityIssues({
-        q: debouncedSearch || undefined,
-        severity: severityFilter !== "ALL" ? severityFilter : undefined,
-        check_id: checkIdFilter !== "ALL" ? checkIdFilter : undefined,
-        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load data quality issues.");
-    } finally {
-      setLoading(false);
     }
   });
 
@@ -124,25 +94,39 @@ export default function DataQualityPage() {
     loadResolutions();
   }, []);
 
-  useEffect(() => {
-    loadIssues();
-  }, [
-    debouncedSearch,
-    severityFilter,
-    checkIdFilter,
-    entityTypeFilter,
+  const filterKey = `${debouncedSearch}|${severityFilter}|${checkIdFilter}|${entityTypeFilter}`;
+  const {
+    rows,
+    total,
     page,
+    setPage,
     pageSize,
-    reloadKey,
-  ]);
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload: reloadIssues,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listDataQualityIssues({
+        q: debouncedSearch || undefined,
+        severity: severityFilter !== "ALL" ? severityFilter : undefined,
+        check_id: checkIdFilter !== "ALL" ? checkIdFilter : undefined,
+        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        page: p,
+        page_size,
+      }),
+  });
+
+  const schemaNotes = extra?.schema_notes ?? schemaNotesFromFilters;
 
   const reload = useCallback(() => {
-    setReloadKey((k) => k + 1);
+    reloadIssues();
     loadSummary();
     loadResolutions();
-  }, []);
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  }, [reloadIssues]);
   const metrics = summary?.metrics || {};
   const openCount = Number(metrics.open_quality_issues || total || 0);
   const errorCount = Number(metrics.error_quality_issues || 0);
@@ -394,10 +378,7 @@ export default function DataQualityPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       {resolutionsTotal > 0 && (

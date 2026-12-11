@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportJsonFile } from "../../hooks/exportUtils.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import {
   exportAuditLogs,
   getAuditLog,
@@ -17,12 +18,8 @@ const EMPTY_OPTIONS = { actors: [], actions: [], outcomes: ["SUCCESS", "REJECTED
 
 export default function AuditLogsPage() {
   const { pushToast } = useRootAdminToast();
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
+  const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [actorFilter, setActorFilter] = useState("ALL");
@@ -31,9 +28,6 @@ export default function AuditLogsPage() {
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
   const [entityIdFilter, setEntityIdFilter] = useState("");
   const [debouncedEntityId, setDebouncedEntityId] = useState("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
   const [inspectOpen, setInspectOpen] = useState(false);
@@ -59,35 +53,9 @@ export default function AuditLogsPage() {
         actions: data?.actions || [],
         outcomes: data?.outcomes || ["SUCCESS", "REJECTED"],
       });
-      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+      if (data?.schema_notes) setSchemaNotesFromFilters(data.schema_notes);
     } catch {
       // Filter dropdowns are secondary; list error surfaces separately.
-    }
-  });
-
-  const loadLogs = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listAuditLogs({
-        q: debouncedSearch || undefined,
-        acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
-        action: actionFilter !== "ALL" ? actionFilter : undefined,
-        outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
-        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
-        entity_id: debouncedEntityId || undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load audit logs.");
-    } finally {
-      setLoading(false);
     }
   });
 
@@ -95,22 +63,35 @@ export default function AuditLogsPage() {
     loadFilterOptions();
   }, []);
 
-  useEffect(() => {
-    loadLogs();
-  }, [
-    debouncedSearch,
-    actorFilter,
-    actionFilter,
-    outcomeFilter,
-    entityTypeFilter,
-    debouncedEntityId,
+  const filterKey = `${debouncedSearch}|${actorFilter}|${actionFilter}|${outcomeFilter}|${entityTypeFilter}|${debouncedEntityId}`;
+  const {
+    rows,
+    total,
     page,
+    setPage,
     pageSize,
-    reloadKey,
-  ]);
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listAuditLogs({
+        q: debouncedSearch || undefined,
+        acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
+        action: actionFilter !== "ALL" ? actionFilter : undefined,
+        outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
+        entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        entity_id: debouncedEntityId || undefined,
+        page: p,
+        page_size,
+      }),
+  });
 
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? schemaNotesFromFilters;
 
   const openInspect = async (row) => {
     setInspectOpen(true);
@@ -349,10 +330,7 @@ export default function AuditLogsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
         emptyTitle="No audit events"
         emptyDescription="No administrative audit events match the current filters."
       />

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   listCandidates,
   listConstituencies,
@@ -23,19 +25,11 @@ export default function CandidatesPage() {
   const [elections, setElections] = useState(EMPTY_ROWS);
   const [parties, setParties] = useState(EMPTY_ROWS);
   const [acs, setAcs] = useState(EMPTY_ROWS);
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [partyFilter, setPartyFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState("nomination");
@@ -60,15 +54,15 @@ export default function CandidatesPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      listElections({ page: 1, page_size: 100 }),
-      listParties({ page: 1, page_size: 100 }),
-      listConstituencies({ page: 1, page_size: 100 }),
+      fetchCatalogPages(listElections, {}),
+      fetchCatalogPages(listParties, {}),
+      fetchCatalogPages(listConstituencies, {}),
     ])
       .then(([elData, partyData, acData]) => {
         if (!active) return;
-        setElections(elData?.items || []);
-        setParties(partyData?.items || []);
-        setAcs(acData?.items || []);
+        setElections(elData.items || []);
+        setParties(partyData.items || []);
+        setAcs(acData.items || []);
       })
       .catch(() => {
         if (!active) return;
@@ -81,57 +75,42 @@ export default function CandidatesPage() {
     };
   }, []);
 
-  const loadRows = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
+  const filterKey = `${view}|${debouncedSearch}|${electionFilter}|${partyFilter}|${acFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) => {
       if (view === "candidates") {
-        const data = await listCandidates({
+        return listCandidates({
           q: debouncedSearch || undefined,
           party_id: partyFilter !== "ALL" ? partyFilter : undefined,
-          page,
-          page_size: pageSize,
+          page: p,
+          page_size,
         });
-        setRows(data?.items || []);
-        setTotal(Number(data?.total || 0));
-        setSchemaNotes(data?.schema_notes || null);
-      } else {
-        const data = await listNominations({
-          q: debouncedSearch || undefined,
-          election_id: electionFilter !== "ALL" ? electionFilter : undefined,
-          party_id: partyFilter !== "ALL" ? partyFilter : undefined,
-          ac_no: acFilter !== "ALL" ? acFilter : undefined,
-          page,
-          page_size: pageSize,
-        });
-        setRows(data?.items || []);
-        setTotal(Number(data?.total || 0));
-        setSchemaNotes(data?.schema_notes || null);
       }
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load candidates.");
-    } finally {
-      setLoading(false);
-    }
+      return listNominations({
+        q: debouncedSearch || undefined,
+        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
+        party_id: partyFilter !== "ALL" ? partyFilter : undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        page: p,
+        page_size,
+      });
+    },
   });
 
-  useEffect(() => {
-    loadRows();
-  }, [
-    view,
-    debouncedSearch,
-    electionFilter,
-    partyFilter,
-    acFilter,
-    page,
-    pageSize,
-    reloadKey,
-  ]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? null;
 
   const openCreateNomination = () => {
     setDrawerMode("nomination");
@@ -477,10 +456,7 @@ export default function CandidatesPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

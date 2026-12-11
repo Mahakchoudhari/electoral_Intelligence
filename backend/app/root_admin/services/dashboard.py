@@ -19,6 +19,7 @@ from electoral_db.models import (
     Parties,
     PollingStations,
     RootAdminAuditLogs,
+    UrbanWards,
     VillageBoundaries,
     Villages,
 )
@@ -62,6 +63,7 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
     districts = await _count(session, Districts)
     constituencies = await _count(session, Ac)
     villages = await _count(session, Villages)
+    urban_wards = await _count(session, UrbanWards)
     boundaries = await _count(session, VillageBoundaries)
     polling_stations = await _count(session, PollingStations)
     election_booths = await _count(session, ElectionBooths)
@@ -120,8 +122,8 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
             "districts": districts,
             "constituencies": constituencies,
             "villages": villages,
-            "urbanWards": None,
-            "urbanWardsAvailable": False,
+            "urbanWards": urban_wards,
+            "urbanWardsAvailable": True,
             "boundaries": boundaries,
             "pollingStations": polling_stations,
             "electionBooths": election_booths,
@@ -138,10 +140,8 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
         "recentBatches": [],
         "topIssues": [],
         "availability": {
-            "urbanWards": False,
+            "urbanWards": True,
             "dataQuality": True,
-            "reason": {
-                "urbanWards": "urban_wards table not in active schema",
-            },
+            "reason": {},
         },
     }

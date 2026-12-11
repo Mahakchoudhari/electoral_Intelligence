@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   listConstituencies,
   listPollingStations,
@@ -16,17 +18,10 @@ const EMPTY_ROWS = [];
 export default function PollingStationsPage() {
   const { pushToast } = useRootAdminToast();
   const [acs, setAcs] = useState(EMPTY_ROWS);
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [coordsFilter, setCoordsFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -47,9 +42,9 @@ export default function PollingStationsPage() {
 
   useEffect(() => {
     let active = true;
-    listConstituencies({ page: 1, page_size: 100 })
+    fetchCatalogPages(listConstituencies, {})
       .then((data) => {
-        if (active) setAcs(data?.items || []);
+        if (active) setAcs(data.items || []);
       })
       .catch(() => {
         if (active) setAcs([]);
@@ -59,35 +54,29 @@ export default function PollingStationsPage() {
     };
   }, []);
 
-  const loadStations = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listPollingStations({
+  const filterKey = `${debouncedSearch}|${acFilter}|${coordsFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listPollingStations({
         q: debouncedSearch || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         has_coords: coordsFilter,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load polling stations.");
-    } finally {
-      setLoading(false);
-    }
+        page: p,
+        page_size,
+      }),
   });
-
-  useEffect(() => {
-    loadStations();
-  }, [debouncedSearch, acFilter, coordsFilter, page, pageSize, reloadKey]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
 
   const openCreate = () => {
     setIsEdit(false);
@@ -213,26 +202,20 @@ export default function PollingStationsPage() {
 
       <FilterBar
         search={search}
-        onSearchChange={(v) => {
-          setSearch(v);
-          setPage(1);
-        }}
+        onSearchChange={setSearch}
         searchPlaceholder="Search station name, ps_id, or AC..."
         onReset={() => {
           setSearch("");
+          setDebouncedSearch("");
           setAcFilter("ALL");
           setCoordsFilter("ALL");
-          setPage(1);
         }}
         filters={[
           {
             key: "ac_no",
             label: "Filter by AC",
             value: acFilter,
-            onChange: (v) => {
-              setAcFilter(v);
-              setPage(1);
-            },
+            onChange: setAcFilter,
             options: [
               { value: "ALL", label: "All Constituencies" },
               ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
@@ -242,10 +225,7 @@ export default function PollingStationsPage() {
             key: "coords",
             label: "Filter by coordinates",
             value: coordsFilter,
-            onChange: (v) => {
-              setCoordsFilter(v);
-              setPage(1);
-            },
+            onChange: setCoordsFilter,
             options: [
               { value: "ALL", label: "All Coordinates" },
               { value: "MAPPED", label: "Mapped Coordinates" },
@@ -267,10 +247,7 @@ export default function PollingStationsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

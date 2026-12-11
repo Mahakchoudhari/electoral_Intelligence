@@ -935,6 +935,93 @@ def _keep_open_issue(
     return _annotate_issue(issue, res)
 
 
+async def _fetch_matching_slice(
+    session: AsyncSession,
+    sample_fn: Callable[..., Awaitable[list[dict]]],
+    *,
+    match_offset: int,
+    limit: int,
+    suppressed: dict[str, DataQualityResolutions],
+    resolutions: dict[str, DataQualityResolutions],
+    include_resolved: bool,
+    q: str | None,
+    severity: str | None,
+    entity_type: str | None,
+) -> list[dict[str, Any]]:
+    """Return up to `limit` matching issues starting at match_offset within one check."""
+    if limit <= 0:
+        return []
+
+    out: list[dict[str, Any]] = []
+    raw_offset = 0
+    matched_seen = 0
+    batch = max(limit * 4, 100)
+    # Allow deep pages; suppressions/filters may require scanning past the open offset.
+    max_scan = max(match_offset + limit * 8, ISSUE_SAMPLE_CAP * 40)
+
+    while len(out) < limit and raw_offset < max_scan:
+        raw = await sample_fn(session, limit=batch, offset=raw_offset)
+        if not raw:
+            break
+        raw_offset += len(raw)
+        for issue in raw:
+            if not _filter_issue(issue, q=q, severity=severity, entity_type=entity_type):
+                continue
+            annotated = _keep_open_issue(
+                issue,
+                suppressed=suppressed,
+                resolutions=resolutions,
+                include_resolved=include_resolved,
+            )
+            if annotated is None:
+                continue
+            if matched_seen < match_offset:
+                matched_seen += 1
+                continue
+            out.append(annotated)
+            if len(out) >= limit:
+                break
+        if len(raw) < batch:
+            break
+    return out
+
+
+async def _count_matching_in_check(
+    session: AsyncSession,
+    sample_fn: Callable[..., Awaitable[list[dict]]],
+    *,
+    suppressed: dict[str, DataQualityResolutions],
+    resolutions: dict[str, DataQualityResolutions],
+    include_resolved: bool,
+    q: str | None,
+    severity: str | None,
+    entity_type: str | None,
+) -> int:
+    """Count matching open issues in one check by scanning SQL pages."""
+    total = 0
+    raw_offset = 0
+    batch = 500
+    while True:
+        raw = await sample_fn(session, limit=batch, offset=raw_offset)
+        if not raw:
+            break
+        raw_offset += len(raw)
+        for issue in raw:
+            if not _filter_issue(issue, q=q, severity=severity, entity_type=entity_type):
+                continue
+            annotated = _keep_open_issue(
+                issue,
+                suppressed=suppressed,
+                resolutions=resolutions,
+                include_resolved=include_resolved,
+            )
+            if annotated is not None:
+                total += 1
+        if len(raw) < batch:
+            break
+    return total
+
+
 async def list_data_quality_issues(
     session: AsyncSession,
     *,
@@ -946,14 +1033,31 @@ async def list_data_quality_issues(
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
+    """List DQ findings with true server-side pagination.
+
+    Checks are merged in severity order (ERROR → WARNING → INFO). Totals always
+    reflect the full matching open set; each page is fetched via SQL offset/limit
+    (with overscan only to honor suppressions and text filters).
+    """
     page, page_size = _clamp_page(page, page_size)
+    if check_id and check_id not in _CATALOG_BY_ID and check_id != "ALL":
+        raise ValueError(f"Unknown check_id: {check_id}")
+
     selected = [
         c
         for c in CHECK_CATALOG
-        if not check_id or check_id == "ALL" or c["check_id"] == check_id
+        if (not check_id or check_id == "ALL" or c["check_id"] == check_id)
+        and c["check_id"] in _CHECK_FNS
     ]
-    if check_id and check_id not in _CATALOG_BY_ID and check_id != "ALL":
-        raise ValueError(f"Unknown check_id: {check_id}")
+    # Catalog-level narrowing when filters map cleanly onto check metadata.
+    if severity and severity.upper() != "ALL":
+        selected = [c for c in selected if c["severity"] == severity.upper()]
+    if entity_type and entity_type != "ALL" and not (q and q.strip()):
+        selected = [c for c in selected if c["entity_type"] == entity_type]
+
+    selected_sorted = sorted(
+        selected, key=lambda c: (_severity_rank(c["severity"]), c["check_id"])
+    )
 
     resolutions = await _load_resolutions_by_key(session)
     suppressed = {
@@ -962,85 +1066,74 @@ async def list_data_quality_issues(
         if str(v.status or "").lower() in SUPPRESSED_RESOLUTION_STATUSES
     }
 
-    # When a single check is selected, paginate in SQL then suppress.
-    if check_id and check_id in _CHECK_FNS:
-        count_fn, sample_fn = _CHECK_FNS[check_id]
-        raw_total = await count_fn(session)
-        suppressed_n = await _count_suppressed_for_check(session, check_id)
-        total = raw_total if include_resolved else max(0, raw_total - suppressed_n)
-        # Oversample so suppression still fills the page.
-        fetch_limit = min(ISSUE_SAMPLE_CAP, max(page_size * 5, page_size))
-        raw = await sample_fn(session, limit=fetch_limit, offset=0)
-        kept: list[dict[str, Any]] = []
-        for i in raw:
-            if not _filter_issue(i, q=q, severity=severity, entity_type=entity_type):
-                continue
-            annotated = _keep_open_issue(
-                i,
-                suppressed=suppressed,
-                resolutions=resolutions,
-                include_resolved=include_resolved,
-            )
-            if annotated is not None:
-                kept.append(annotated)
-        if q or (severity and severity != "ALL") or (entity_type and entity_type != "ALL"):
-            total = len(kept)
-        start = (page - 1) * page_size
-        items = kept[start : start + page_size]
-        return {
-            "items": items,
-            "page": page,
-            "page_size": page_size,
-            "total": total,
-            "schema_notes": SCHEMA_NOTES,
-            "computed_at": _iso_now(),
-        }
+    # Text search still needs post-filter scanning; severity/entity are catalog-narrowed above.
+    needs_scan_total = bool(q and q.strip())
 
-    # Multi-check: severity-ordered merge with per-check sample caps.
-    selected_sorted = sorted(selected, key=lambda c: (_severity_rank(c["severity"]), c["check_id"]))
-    merged: list[dict[str, Any]] = []
+    check_open_counts: list[tuple[dict[str, Any], int, Callable[..., Awaitable[list[dict]]]]] = []
     total = 0
     for meta in selected_sorted:
         count_fn, sample_fn = _CHECK_FNS[meta["check_id"]]
-        raw_count = await count_fn(session)
-        suppressed_n = 0 if include_resolved else await _count_suppressed_for_check(
-            session, meta["check_id"]
-        )
-        count = raw_count if include_resolved else max(0, raw_count - suppressed_n)
-        samples = await sample_fn(
-            session, limit=min(ISSUE_SAMPLE_CAP, max(page_size * 2, 50)), offset=0
-        )
-        filtered: list[dict[str, Any]] = []
-        for i in samples:
-            if not _filter_issue(i, q=q, severity=severity, entity_type=entity_type):
-                continue
-            annotated = _keep_open_issue(
-                i,
+        if needs_scan_total:
+            count = await _count_matching_in_check(
+                session,
+                sample_fn,
                 suppressed=suppressed,
                 resolutions=resolutions,
                 include_resolved=include_resolved,
+                q=q,
+                severity=None,  # already narrowed
+                entity_type=entity_type if (q and q.strip()) else None,
             )
-            if annotated is not None:
-                filtered.append(annotated)
-        if q or (severity and severity != "ALL") or (entity_type and entity_type != "ALL"):
-            total += len(filtered)
         else:
-            total += count
-        merged.extend(filtered)
+            raw_count = await count_fn(session)
+            suppressed_n = (
+                0
+                if include_resolved
+                else await _count_suppressed_for_check(session, meta["check_id"])
+            )
+            count = raw_count if include_resolved else max(0, raw_count - suppressed_n)
+        check_open_counts.append((meta, count, sample_fn))
+        total += count
 
-    start = (page - 1) * page_size
-    items = merged[start : start + page_size]
+    skip = (page - 1) * page_size
+    need = page_size
+    items: list[dict[str, Any]] = []
+    for _meta, count, sample_fn in check_open_counts:
+        if need <= 0:
+            break
+        if count <= 0:
+            continue
+        if skip >= count:
+            skip -= count
+            continue
+        chunk = await _fetch_matching_slice(
+            session,
+            sample_fn,
+            match_offset=skip,
+            limit=need,
+            suppressed=suppressed,
+            resolutions=resolutions,
+            include_resolved=include_resolved,
+            q=q,
+            severity=None,
+            entity_type=entity_type if (q and q.strip()) else None,
+        )
+        skip = 0
+        items.extend(chunk)
+        need = page_size - len(items)
+
+    total_pages = max(1, (total + page_size - 1) // page_size) if total else 1
     return {
         "items": items,
         "page": page,
         "page_size": page_size,
         "total": total,
+        "total_pages": total_pages,
         "schema_notes": {
             **SCHEMA_NOTES,
-            "multi_check_sample_cap_per_check": ISSUE_SAMPLE_CAP,
             "note": (
                 "Open totals subtract persisted resolved/wont_fix resolutions; "
-                "merged item pages are sampled per check for performance."
+                "list pages use severity-ordered SQL pagination across checks."
             ),
         },
         "computed_at": _iso_now(),

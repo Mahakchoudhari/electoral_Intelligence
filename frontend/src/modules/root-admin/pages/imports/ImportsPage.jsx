@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
@@ -83,19 +84,12 @@ const COMMITTABLE = new Set([
 export default function ImportsPage() {
   const { pushToast } = useRootAdminToast();
 
-  const [batches, setBatches] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
-  const [schemaNotes, setSchemaNotes] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [electionFilter, setElectionFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState(false);
 
   const [step, setStep] = useState(1);
@@ -144,7 +138,7 @@ export default function ImportsPage() {
         allowed_statuses: data?.allowed_statuses || EMPTY_OPTIONS.allowed_statuses,
         elections: data?.elections || [],
       });
-      if (data?.schema_notes) setSchemaNotes(data.schema_notes);
+      if (data?.schema_notes) setSchemaNotesFromFilters(data.schema_notes);
       if (!electionId && data?.elections?.length) {
         setElectionId(String(data.elections[0].election_id));
       }
@@ -153,36 +147,36 @@ export default function ImportsPage() {
     }
   });
 
-  const loadBatches = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listImportBatches({
-        q: debouncedSearch || undefined,
-        status: statusFilter !== "ALL" ? statusFilter : undefined,
-        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
-        page,
-        page_size: pageSize,
-      });
-      setBatches(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setBatches([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load import batches.");
-    } finally {
-      setLoading(false);
-    }
-  });
-
   useEffect(() => {
     loadFilterOptions();
   }, []);
 
-  useEffect(() => {
-    loadBatches();
-  }, [debouncedSearch, statusFilter, electionFilter, page, pageSize, reloadKey]);
+  const filterKey = `${debouncedSearch}|${statusFilter}|${electionFilter}`;
+  const {
+    rows: batches,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listImportBatches({
+        q: debouncedSearch || undefined,
+        status: statusFilter !== "ALL" ? statusFilter : undefined,
+        election_id: electionFilter !== "ALL" ? electionFilter : undefined,
+        page: p,
+        page_size,
+      }),
+  });
+
+  const schemaNotes = extra?.schema_notes ?? schemaNotesFromFilters;
 
   const loadCsvContent = (name, text) => {
     const parsed = parseCsvLines(text);
@@ -262,7 +256,7 @@ export default function ImportsPage() {
       setLastValidation(null);
       pushToast(`Staged batch #${batch.batch_id} (${batch.total_rows} rows, status=${batch.status}).`);
       setStep(3);
-      setReloadKey((k) => k + 1);
+      reload();
     } catch (err) {
       pushToast(err?.message || "Upload to staging failed.", { type: "error" });
     } finally {
@@ -280,7 +274,7 @@ export default function ImportsPage() {
       pushToast(
         `Validation: ${s?.valid ?? 0} valid · ${s?.failed ?? 0} failed → ${s?.status || "done"}`
       );
-      setReloadKey((k) => k + 1);
+      reload();
       if (inspectBatch?.batch_id === batchId) {
         setInspectBatch(result.batch);
       }
@@ -300,7 +294,7 @@ export default function ImportsPage() {
           ? `Aborted batch #${batchId} and deleted staging rows.`
           : `Aborted batch #${batchId}.`
       );
-      setReloadKey((k) => k + 1);
+      reload();
       if (inspectBatch?.batch_id === batchId) setInspectBatch(null);
       if (lastBatch?.batch_id === batchId) {
         setLastBatch((prev) => (prev ? { ...prev, status: "aborted" } : prev));
@@ -350,10 +344,10 @@ export default function ImportsPage() {
       }
       setCommitOpen(false);
       setCommitTarget(null);
-      setReloadKey((k) => k + 1);
+      reload();
     } catch (err) {
       pushToast(err?.message || "Commit failed.", { type: "error" });
-      setReloadKey((k) => k + 1);
+      reload();
     } finally {
       setCommitBusy(false);
     }
@@ -484,8 +478,6 @@ export default function ImportsPage() {
     },
   ];
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
   return (
     <div className="ra-page">
       <div className="ra-page-header">
@@ -502,7 +494,7 @@ export default function ImportsPage() {
           <button type="button" className="ra-btn" disabled={exporting || loading} onClick={handleExportBatches}>
             {exporting ? "Exporting…" : "Export Batches CSV"}
           </button>
-          <button type="button" className="ra-btn" disabled={loading} onClick={() => setReloadKey((k) => k + 1)}>
+          <button type="button" className="ra-btn" disabled={loading} onClick={() => reload()}>
             Refresh
           </button>
         </div>
@@ -746,7 +738,7 @@ export default function ImportsPage() {
         getRowId={(r) => r.batch_id}
         loading={loading}
         error={error}
-        onRetry={() => setReloadKey((k) => k + 1)}
+        onRetry={() => reload()}
         emptyTitle="No import batches"
         emptyDescription="Upload a CSV to create a staging batch."
         page={page}
@@ -754,10 +746,7 @@ export default function ImportsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

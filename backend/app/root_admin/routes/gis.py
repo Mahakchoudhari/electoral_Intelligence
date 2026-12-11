@@ -43,11 +43,18 @@ async def list_boundaries(
     q: str | None = Query(default=None, max_length=100),
     ac_no: int | None = Query(default=None),
     district_code: int | None = Query(default=None),
+    linked: bool | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
     return await gis_service.list_boundaries(
-        session, q=q, ac_no=ac_no, district_code=district_code, page=page, page_size=page_size
+        session,
+        q=q,
+        ac_no=ac_no,
+        district_code=district_code,
+        linked=linked,
+        page=page,
+        page_size=page_size,
     )
 
 

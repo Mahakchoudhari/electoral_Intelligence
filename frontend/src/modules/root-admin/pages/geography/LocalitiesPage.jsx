@@ -1,12 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   listConstituencies,
   listDistricts,
@@ -16,16 +16,6 @@ import {
 } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
-
-async function fetchLocalitiesPage() {
-  const [villages, wards, acs, districts] = await Promise.all([
-    listLocalities({ type: "village", page: 1, page_size: 100 }),
-    listLocalities({ type: "ward", page: 1, page_size: 100 }),
-    listConstituencies({ page: 1, page_size: 100 }),
-    listDistricts({ page: 1, page_size: 100 }),
-  ]);
-  return { villages, wards, acs, districts };
-}
 
 const emptyVillageForm = {
   village_id: "",
@@ -47,45 +37,20 @@ const emptyWardForm = {
 };
 
 export default function LocalitiesPage() {
-  const { data, loading, error, reload } = useRootAdminResource(
-    fetchLocalitiesPage,
-    "localities"
-  );
   const { pushToast } = useRootAdminToast();
   const [activeTab, setActiveTab] = useState("villages");
 
-  const acs = data?.acs?.items ?? EMPTY_ROWS;
-  const districts = data?.districts?.items ?? EMPTY_ROWS;
-  const villages = data?.villages?.items || [];
-  const wardsAvailable = data?.wards?.available !== false;
-  const wards = data?.wards?.items || [];
-  const acMap = useMemo(() => new Map(acs.map((a) => [a.ac_no, a.name || a.ac_name])), [acs]);
+  const [acs, setAcs] = useState(EMPTY_ROWS);
+  const [districts, setDistricts] = useState(EMPTY_ROWS);
 
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.ac_no && filters.ac_no !== "ALL" && String(row.ac_no) !== filters.ac_no) {
-        return false;
-      }
-      return true;
-    },
-    []
-  );
+  const [villageTotal, setVillageTotal] = useState(0);
+  const [wardTotal, setWardTotal] = useState(0);
+  const [wardsAvailable, setWardsAvailable] = useState(true);
 
-  const villageTable = useTableState(villages, {
-    initialSortKey: "village_id",
-    initialSortDir: "asc",
-    searchFields: ["name", "village_code", "village_lgd", "identity_disambiguator", "ac_no"],
-    getRowId: (r) => r.village_id,
-    filterPredicate,
-  });
-
-  const wardTable = useTableState(wards, {
-    initialSortKey: "ward_id",
-    initialSortDir: "asc",
-    searchFields: ["ward_name", "ward_no", "ward_code", "municipality", "ac_no", "name"],
-    getRowId: (r) => r.ward_id,
-    filterPredicate,
-  });
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [acFilter, setAcFilter] = useState("ALL");
+  const [includeInactive, setIncludeInactive] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -93,6 +58,98 @@ export default function LocalitiesPage() {
   const [saving, setSaving] = useState(false);
   const [villageForm, setVillageForm] = useState(emptyVillageForm);
   const [wardForm, setWardForm] = useState(emptyWardForm);
+
+  const acMap = useMemo(
+    () => new Map(acs.map((a) => [a.ac_no, a.name || a.ac_name])),
+    [acs]
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchCatalogPages(listConstituencies, {}), fetchCatalogPages(listDistricts, {})])
+      .then(([acsPayload, districtsPayload]) => {
+        if (!active) return;
+        setAcs(acsPayload.items || []);
+        setDistricts(districtsPayload.items || []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAcs([]);
+        setDistricts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filterKey = `${activeTab}|${debouncedSearch}|${acFilter}|${includeInactive}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listLocalities({
+        type: activeTab === "wards" ? "ward" : "village",
+        q: debouncedSearch || undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        include_inactive: activeTab === "wards" && includeInactive ? true : undefined,
+        page: p,
+        page_size,
+      }),
+  });
+
+  // Keep opposite-tab totals fresh for tab badges without hydrating all rows.
+  const loadTabTotals = useEffectEvent(async () => {
+    try {
+      const [villagesMeta, wardsMeta] = await Promise.all([
+        listLocalities({ type: "village", page: 1, page_size: 1 }),
+        listLocalities({ type: "ward", page: 1, page_size: 1, include_inactive: true }),
+      ]);
+      setVillageTotal(Number(villagesMeta?.total || 0));
+      setWardTotal(Number(wardsMeta?.total || 0));
+      setWardsAvailable(wardsMeta?.available !== false);
+    } catch {
+      // Non-fatal — active tab load still owns the error surface.
+    }
+  });
+
+  useEffect(() => {
+    loadTabTotals();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "wards") {
+      setWardTotal(total);
+      if (extra?.available !== undefined) setWardsAvailable(extra.available !== false);
+    } else {
+      setVillageTotal(total);
+    }
+  }, [activeTab, total, extra]);
+
+  const villageRows = activeTab === "villages" ? rows : EMPTY_ROWS;
+  const wardRows = activeTab === "wards" ? rows : EMPTY_ROWS;
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setAcFilter("ALL");
+    setIncludeInactive(false);
+  };
 
   const openCreate = () => {
     setIsEdit(false);
@@ -186,17 +243,22 @@ export default function LocalitiesPage() {
   };
 
   const villageColumns = [
-    { key: "village_id", label: "village_id", sortable: true, render: (r) => <span className="ra-code">{r.village_id}</span> },
+    {
+      key: "village_id",
+      label: "village_id",
+      sortable: false,
+      render: (r) => <span className="ra-code">{r.village_id}</span>,
+    },
     {
       key: "name",
       label: "Village Name",
-      sortable: true,
+      sortable: false,
       render: (r) => <strong>{r.name}</strong>,
     },
     {
       key: "ac_no",
       label: "AC",
-      sortable: true,
+      sortable: false,
       render: (r) => `AC ${r.ac_no} · ${r.ac_name || acMap.get(r.ac_no) || ""}`,
     },
     {
@@ -212,7 +274,7 @@ export default function LocalitiesPage() {
     {
       key: "booth_count",
       label: "Booths",
-      sortable: true,
+      sortable: false,
       render: (r) => r.booth_count ?? 0,
     },
     {
@@ -230,25 +292,25 @@ export default function LocalitiesPage() {
     {
       key: "ward_id",
       label: "ward_id",
-      sortable: true,
+      sortable: false,
       render: (r) => <span className="ra-code">{r.ward_id}</span>,
     },
     {
       key: "ward_name",
       label: "Ward Name",
-      sortable: true,
+      sortable: false,
       render: (r) => <strong>{r.ward_name || r.name}</strong>,
     },
     {
       key: "district_code",
       label: "District",
-      sortable: true,
+      sortable: false,
       render: (r) => r.district_name || `District ${r.district_code}`,
     },
     {
       key: "ac_no",
       label: "AC",
-      sortable: true,
+      sortable: false,
       render: (r) =>
         r.ac_no != null ? `AC ${r.ac_no} · ${r.ac_name || acMap.get(r.ac_no) || ""}` : "—",
     },
@@ -325,7 +387,7 @@ export default function LocalitiesPage() {
           className={`ra-tab ${activeTab === "villages" ? "is-active" : ""}`}
           onClick={() => setActiveTab("villages")}
         >
-          Villages ({villages.length})
+          Villages ({villageTotal})
         </button>
         <button
           type="button"
@@ -334,7 +396,7 @@ export default function LocalitiesPage() {
           className={`ra-tab ${activeTab === "wards" ? "is-active" : ""}`}
           onClick={() => setActiveTab("wards")}
         >
-          Urban Wards {wardsAvailable ? `(${wards.length})` : "(unavailable)"}
+          Urban Wards {wardsAvailable ? `(${wardTotal})` : "(unavailable)"}
         </button>
       </div>
 
@@ -344,26 +406,42 @@ export default function LocalitiesPage() {
         </div>
       ) : (
         <FilterBar
-          search={activeTab === "villages" ? villageTable.search : wardTable.search}
-          onSearchChange={activeTab === "villages" ? villageTable.setSearch : wardTable.setSearch}
+          search={search}
+          onSearchChange={setSearch}
           searchPlaceholder={
             activeTab === "villages"
               ? "Search village name, village_code, or AC..."
               : "Search ward name, ward_code, or AC..."
           }
-          onReset={activeTab === "villages" ? villageTable.resetFilters : wardTable.resetFilters}
+          onReset={resetFilters}
           filters={[
             {
               key: "ac_no",
               label: "Filter by AC",
-              value: (activeTab === "villages" ? villageTable.filters.ac_no : wardTable.filters.ac_no) || "ALL",
-              onChange: (v) =>
-                (activeTab === "villages" ? villageTable : wardTable).setFilter("ac_no", v),
+              value: acFilter,
+              onChange: setAcFilter,
               options: [
                 { value: "ALL", label: "All Constituencies" },
-                ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
+                ...acs.map((a) => ({
+                  value: String(a.ac_no),
+                  label: `AC ${a.ac_no} · ${a.name}`,
+                })),
               ],
             },
+            ...(activeTab === "wards"
+              ? [
+                  {
+                    key: "inactive",
+                    label: "Inactive wards",
+                    value: includeInactive ? "INCLUDE" : "HIDE",
+                    onChange: (v) => setIncludeInactive(v === "INCLUDE"),
+                    options: [
+                      { value: "HIDE", label: "Hide inactive" },
+                      { value: "INCLUDE", label: "Include inactive" },
+                    ],
+                  },
+                ]
+              : []),
           ]}
         />
       )}
@@ -371,40 +449,34 @@ export default function LocalitiesPage() {
       {activeTab === "villages" ? (
         <DataTable
           columns={villageColumns}
-          rows={villageTable.pagedRows}
+          rows={villageRows}
           getRowId={(r) => r.village_id}
-          loading={loading && !data}
+          loading={loading}
           error={error}
           onRetry={reload}
-          sortKey={villageTable.sortKey}
-          sortDir={villageTable.sortDir}
-          onSort={villageTable.toggleSort}
-          page={villageTable.page}
-          totalPages={villageTable.totalPages}
-          pageSize={villageTable.pageSize}
-          totalItems={villageTable.sortedRows.length}
-          onPageChange={villageTable.setPage}
-          onPageSizeChange={villageTable.setPageSize}
+          page={page}
+          totalPages={totalPages}
+          pageSize={pageSize}
+          totalItems={total}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
         />
       ) : (
         <DataTable
           columns={wardColumns}
-          rows={wardTable.pagedRows}
+          rows={wardRows}
           getRowId={(r) => r.ward_id}
-          loading={loading && !data}
+          loading={loading}
           error={error}
           onRetry={reload}
-          sortKey={wardTable.sortKey}
-          sortDir={wardTable.sortDir}
-          onSort={wardTable.toggleSort}
-          page={wardTable.page}
-          totalPages={wardTable.totalPages}
-          pageSize={wardTable.pageSize}
-          totalItems={wardTable.sortedRows.length}
-          onPageChange={wardTable.setPage}
-          onPageSizeChange={wardTable.setPageSize}
+          page={page}
+          totalPages={totalPages}
+          pageSize={pageSize}
+          totalItems={total}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
           emptyTitle="No urban wards"
-          emptyDescription="Create a ward or clear filters. Inactive wards are hidden unless include_inactive is requested."
+          emptyDescription="Create a ward or clear filters. Inactive wards are hidden unless include inactive is selected."
         />
       )}
 
@@ -432,7 +504,9 @@ export default function LocalitiesPage() {
         {activeTab === "wards" ? (
           <>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-w-district">district_code</label>
+              <label className="ra-form-label" htmlFor="ra-w-district">
+                district_code
+              </label>
               <select
                 id="ra-w-district"
                 className="ra-select"
@@ -449,7 +523,9 @@ export default function LocalitiesPage() {
               </select>
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-w-name">ward_name</label>
+              <label className="ra-form-label" htmlFor="ra-w-name">
+                ward_name
+              </label>
               <input
                 id="ra-w-name"
                 className="ra-input"
@@ -459,7 +535,9 @@ export default function LocalitiesPage() {
               />
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-w-code">ward_code</label>
+              <label className="ra-form-label" htmlFor="ra-w-code">
+                ward_code
+              </label>
               <input
                 id="ra-w-code"
                 className="ra-input"
@@ -468,7 +546,9 @@ export default function LocalitiesPage() {
               />
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-w-hi">ward_name_hi</label>
+              <label className="ra-form-label" htmlFor="ra-w-hi">
+                ward_name_hi
+              </label>
               <input
                 id="ra-w-hi"
                 className="ra-input"
@@ -477,7 +557,9 @@ export default function LocalitiesPage() {
               />
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-w-ac">ac_no (optional)</label>
+              <label className="ra-form-label" htmlFor="ra-w-ac">
+                ac_no (optional)
+              </label>
               <select
                 id="ra-w-ac"
                 className="ra-select"
@@ -494,7 +576,9 @@ export default function LocalitiesPage() {
             </div>
             {isEdit && (
               <div className="ra-form-field">
-                <label className="ra-form-label" htmlFor="ra-w-active">is_active</label>
+                <label className="ra-form-label" htmlFor="ra-w-active">
+                  is_active
+                </label>
                 <select
                   id="ra-w-active"
                   className="ra-select"
@@ -527,7 +611,9 @@ export default function LocalitiesPage() {
         ) : (
           <>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-v-ac">ac_no (FK → ac)</label>
+              <label className="ra-form-label" htmlFor="ra-v-ac">
+                ac_no (FK → ac)
+              </label>
               <select
                 id="ra-v-ac"
                 className="ra-select"
@@ -544,7 +630,9 @@ export default function LocalitiesPage() {
               </select>
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-v-name">name</label>
+              <label className="ra-form-label" htmlFor="ra-v-name">
+                name
+              </label>
               <input
                 id="ra-v-name"
                 className="ra-input"
@@ -554,7 +642,9 @@ export default function LocalitiesPage() {
               />
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-v-code">village_code</label>
+              <label className="ra-form-label" htmlFor="ra-v-code">
+                village_code
+              </label>
               <input
                 id="ra-v-code"
                 className="ra-input"
@@ -563,7 +653,9 @@ export default function LocalitiesPage() {
               />
             </div>
             <div className="ra-form-field">
-              <label className="ra-form-label" htmlFor="ra-v-sent">sentiment</label>
+              <label className="ra-form-label" htmlFor="ra-v-sent">
+                sentiment
+              </label>
               <select
                 id="ra-v-sent"
                 className="ra-select"

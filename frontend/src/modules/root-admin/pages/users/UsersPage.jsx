@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import DataTable from "../../components/DataTable.jsx";
@@ -7,9 +7,8 @@ import FormDrawer from "../../components/FormDrawer.jsx";
 import IssuedCredentialDialog from "../../components/IssuedCredentialDialog.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import {
   bulkBlockUsers,
   createUser,
@@ -51,39 +50,16 @@ function formatDate(iso) {
 }
 
 export default function UsersPage() {
-  const { data, loading, error, reload } = useRootAdminResource(listUsers, "users");
   const { pushToast } = useRootAdminToast();
 
-  const users = data?.users || [];
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [portalFilter, setPortalFilter] = useState("ALL");
+  const [sortKey, setSortKey] = useState("pid");
+  const [sortDir, setSortDir] = useState("desc");
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
 
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.status === "ACTIVE" && (!row.is_active || row.is_blocked)) return false;
-      if (filters.status === "BLOCKED" && !row.is_blocked) return false;
-      if (filters.status === "ROTATE" && !row.must_change_password) return false;
-      if (filters.interface && filters.interface !== "ALL") {
-        const ifaces = effectiveInterfaces(row);
-        if (!ifaces.includes(filters.interface)) return false;
-      }
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(users, {
-    initialSortKey: "pid",
-    initialSortDir: "desc",
-    searchFields: [
-      "username",
-      "role",
-      (r) => effectiveInterfaces(r).map(interfaceLabel).join(" "),
-      "pid",
-    ],
-    getRowId: (r) => r.pid,
-    filterPredicate,
-  });
-
-  // Drawer state
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [formState, setFormState] = useState({
@@ -94,14 +70,83 @@ export default function UsersPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Issued temp credential modal
   const [issuedCredential, setIssuedCredential] = useState(null);
-
-  // Block / Unblock / Password reset confirmation
   const [blockTarget, setBlockTarget] = useState(null);
   const [blockReason, setBlockReason] = useState("");
   const [resetTarget, setResetTarget] = useState(null);
   const [actionBusy, setActionBusy] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const filterKey = `${debouncedSearch}|${statusFilter}|${portalFilter}|${sortKey}|${sortDir}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listUsers({
+        q: debouncedSearch || undefined,
+        status: statusFilter !== "ALL" ? statusFilter : undefined,
+        portal: portalFilter !== "ALL" ? portalFilter : undefined,
+        sort: sortKey,
+        sort_dir: sortDir,
+        page: p,
+        page_size,
+      }),
+  });
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [filterKey]);
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setStatusFilter("ALL");
+    setPortalFilter("ALL");
+    setSelectedIds(new Set());
+  };
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
+
+  const toggleRow = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = () => {
+    setSelectedIds((prev) => {
+      const visible = rows.map((r) => r.pid);
+      const allSelected = visible.length > 0 && visible.every((id) => prev.has(id));
+      if (allSelected) return new Set();
+      return new Set(visible);
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
 
   const openCreate = () => {
     setEditingUser(null);
@@ -213,11 +258,11 @@ export default function UsersPage() {
   };
 
   const handleBulkBlock = async (block) => {
-    const ids = Array.from(table.selectedIds);
+    const ids = Array.from(selectedIds);
     if (!ids.length) return;
     try {
       await bulkBlockUsers(ids, block);
-      table.clearSelection();
+      clearSelection();
       pushToast(`${block ? "Blocked" : "Unblocked"} ${ids.length} selected account(s).`);
       reload();
     } catch (err) {
@@ -340,16 +385,16 @@ export default function UsersPage() {
       </div>
 
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
+        search={search}
+        onSearchChange={setSearch}
         searchPlaceholder="Search by username, PID, or interface..."
-        onReset={table.resetFilters}
+        onReset={resetFilters}
         filters={[
           {
             key: "status",
             label: "Filter by account state",
-            value: table.filters.status || "ALL",
-            onChange: (v) => table.setFilter("status", v),
+            value: statusFilter,
+            onChange: setStatusFilter,
             options: [
               { value: "ALL", label: "All States" },
               { value: "ACTIVE", label: "Active Only" },
@@ -360,8 +405,8 @@ export default function UsersPage() {
           {
             key: "interface",
             label: "Filter by interface",
-            value: table.filters.interface || "ALL",
-            onChange: (v) => table.setFilter("interface", v),
+            value: portalFilter,
+            onChange: setPortalFilter,
             options: [
               { value: "ALL", label: "All Interfaces" },
               { value: "analytics", label: "Analytics" },
@@ -374,19 +419,19 @@ export default function UsersPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.pid}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
+        sortKey={sortKey}
+        sortDir={sortDir}
+        onSort={toggleSort}
         selectable
-        selectedIds={table.selectedIds}
-        onToggleRow={table.toggleRow}
-        onToggleAll={table.toggleAllVisible}
-        onClearSelection={table.clearSelection}
+        selectedIds={selectedIds}
+        onToggleRow={toggleRow}
+        onToggleAll={toggleAllVisible}
+        onClearSelection={clearSelection}
         bulkActions={
           <>
             <button type="button" className="ra-btn ra-btn-sm ra-btn-danger" onClick={() => handleBulkBlock(true)}>
@@ -397,12 +442,12 @@ export default function UsersPage() {
             </button>
           </>
         }
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

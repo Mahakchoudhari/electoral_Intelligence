@@ -1,13 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { validateGeoJsonGeometry } from "../../services/geometryValidation.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   importBoundariesGeoJson,
   listBoundaries,
@@ -28,14 +28,6 @@ const SAMPLE_POLYGON = `{
     ]
   ]
 }`;
-
-async function fetchBoundariesPage() {
-  const [boundaries, acs] = await Promise.all([
-    listBoundaries({ page: 1, page_size: 100 }),
-    listConstituencies({ page: 1, page_size: 100 }),
-  ]);
-  return { boundaries, acs };
-}
 
 function parseGeometryInput(raw) {
   const text = String(raw || "").trim();
@@ -63,51 +55,13 @@ function parseGeometryInput(raw) {
 
 export default function BoundariesPage() {
   const navigate = useNavigate();
-  const { data, loading, error, reload } = useRootAdminResource(
-    fetchBoundariesPage,
-    "boundaries"
-  );
   const { pushToast } = useRootAdminToast();
 
-  const boundaries = data?.boundaries?.items ?? EMPTY_ROWS;
-  const acs = data?.acs?.items ?? EMPTY_ROWS;
-
-  const enriched = useMemo(
-    () =>
-      boundaries.map((b) => ({
-        ...b,
-        village_name: b.village_name || (b.village_id ? `Village #${b.village_id}` : null),
-        ac_name: b.ac_name || (b.ac_no ? `AC ${b.ac_no}` : "Unassigned"),
-        geom_type: b.geom_type || "Unknown",
-        vertex_count: b.vertex_count ?? "—",
-        area_sq_km:
-          b.area_sq_km != null && Number.isFinite(Number(b.area_sq_km))
-            ? Number(b.area_sq_km).toFixed(3)
-            : "—",
-        is_valid: b.is_valid,
-      })),
-    [boundaries]
-  );
-
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.ac_no && filters.ac_no !== "ALL" && String(row.ac_no) !== filters.ac_no) {
-        return false;
-      }
-      if (filters.link === "UNLINKED" && row.village_id) return false;
-      if (filters.link === "LINKED" && !row.village_id) return false;
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(enriched, {
-    initialSortKey: "objectid",
-    initialSortDir: "asc",
-    searchFields: ["name", "alternate_name", "objectid", "v_lgd", "village_name", "ac_name"],
-    getRowId: (r) => r.objectid,
-    filterPredicate,
-  });
+  const [acs, setAcs] = useState(EMPTY_ROWS);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [acFilter, setAcFilter] = useState("ALL");
+  const [linkFilter, setLinkFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [form, setForm] = useState({
@@ -123,6 +77,72 @@ export default function BoundariesPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    fetchCatalogPages(listConstituencies, {})
+      .then((data) => {
+        if (active) setAcs(data.items || []);
+      })
+      .catch(() => {
+        if (active) setAcs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filterKey = `${debouncedSearch}|${acFilter}|${linkFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) => {
+      const linked =
+        linkFilter === "LINKED" ? true : linkFilter === "UNLINKED" ? false : undefined;
+      return listBoundaries({
+        q: debouncedSearch || undefined,
+        ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        linked,
+        page: p,
+        page_size,
+      });
+    },
+    mapItems: (items) =>
+      items.map((b) => ({
+        ...b,
+        village_name: b.village_name || (b.village_id ? `Village #${b.village_id}` : null),
+        ac_name: b.ac_name || (b.ac_no ? `AC ${b.ac_no}` : "Unassigned"),
+        geom_type: b.geom_type || "Unknown",
+        vertex_count: b.vertex_count ?? "—",
+        area_sq_km:
+          b.area_sq_km != null && Number.isFinite(Number(b.area_sq_km))
+            ? Number(b.area_sq_km).toFixed(3)
+            : "—",
+        is_valid: b.is_valid,
+      })),
+  });
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setAcFilter("ALL");
+    setLinkFilter("ALL");
+  };
 
   const openCreate = () => {
     setForm({
@@ -165,7 +185,7 @@ export default function BoundariesPage() {
       const objectid = created?.objectid;
       pushToast(`Created boundary #${objectid ?? "?"} · ${created?.name || form.name}`);
       setDrawerOpen(false);
-      await reload();
+      reload();
       if (objectid != null) {
         navigate(`/root-admin/geography/boundaries/${objectid}/edit`);
       }
@@ -197,7 +217,7 @@ export default function BoundariesPage() {
       const created = result?.created_count ?? result?.created?.length ?? 0;
       const skipped = result?.skipped_count ?? result?.skipped?.length ?? 0;
       pushToast(`Import complete: ${created} created, ${skipped} skipped.`);
-      await reload();
+      reload();
     } catch (err) {
       pushToast(err?.message || "GeoJSON import failed.", { type: "error" });
     } finally {
@@ -206,11 +226,16 @@ export default function BoundariesPage() {
   };
 
   const columns = [
-    { key: "objectid", label: "objectid", sortable: true, render: (r) => <span className="ra-code">#{r.objectid}</span> },
+    {
+      key: "objectid",
+      label: "objectid",
+      sortable: false,
+      render: (r) => <span className="ra-code">#{r.objectid}</span>,
+    },
     {
       key: "name",
       label: "Boundary Parcel",
-      sortable: true,
+      sortable: false,
       render: (r) => (
         <div>
           <strong>{r.name}</strong>
@@ -220,7 +245,7 @@ export default function BoundariesPage() {
         </div>
       ),
     },
-    { key: "ac_name", label: "AC", sortable: true },
+    { key: "ac_name", label: "AC", sortable: false },
     {
       key: "village_name",
       label: "Linked Village (village_id)",
@@ -287,7 +312,7 @@ export default function BoundariesPage() {
           <button
             type="button"
             className="ra-btn"
-            disabled={!boundaries.length}
+            disabled={!rows.length}
             title="Open a boundary editor and use Export GeoJSON for a full Feature download."
             onClick={() =>
               pushToast("Open a boundary in the editor to export its GeoJSON Feature.", {
@@ -304,16 +329,16 @@ export default function BoundariesPage() {
       </div>
 
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
+        search={search}
+        onSearchChange={setSearch}
         searchPlaceholder="Search boundary name, objectid, v_lgd, or village..."
-        onReset={table.resetFilters}
+        onReset={resetFilters}
         filters={[
           {
             key: "ac_no",
             label: "Filter by AC",
-            value: table.filters.ac_no || "ALL",
-            onChange: (v) => table.setFilter("ac_no", v),
+            value: acFilter,
+            onChange: setAcFilter,
             options: [
               { value: "ALL", label: "All Constituencies" },
               ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
@@ -322,8 +347,8 @@ export default function BoundariesPage() {
           {
             key: "link",
             label: "Filter by village link",
-            value: table.filters.link || "ALL",
-            onChange: (v) => table.setFilter("link", v),
+            value: linkFilter,
+            onChange: setLinkFilter,
             options: [
               { value: "ALL", label: "All Link States" },
               { value: "LINKED", label: "Linked to Village" },
@@ -335,20 +360,17 @@ export default function BoundariesPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
+        rows={rows}
         getRowId={(r) => r.objectid}
-        loading={loading && !data}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer
@@ -410,14 +432,26 @@ export default function BoundariesPage() {
             />
           </div>
         </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-bnd-alt">alternate_name</label>
-          <input
-            id="ra-bnd-alt"
-            className="ra-input"
-            value={form.alternate_name}
-            onChange={(e) => setForm((p) => ({ ...p, alternate_name: e.target.value }))}
-          />
+        <div className="ra-grid-2" style={{ gap: "10px" }}>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-bnd-lgd">vil_lgd (optional)</label>
+            <input
+              id="ra-bnd-lgd"
+              type="number"
+              className="ra-input"
+              value={form.vil_lgd}
+              onChange={(e) => setForm((p) => ({ ...p, vil_lgd: e.target.value }))}
+            />
+          </div>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-bnd-alt">alternate_name</label>
+            <input
+              id="ra-bnd-alt"
+              className="ra-input"
+              value={form.alternate_name}
+              onChange={(e) => setForm((p) => ({ ...p, alternate_name: e.target.value }))}
+            />
+          </div>
         </div>
         <div className="ra-form-field">
           <label className="ra-form-label" htmlFor="ra-bnd-reason">reason</label>
@@ -429,9 +463,7 @@ export default function BoundariesPage() {
           />
         </div>
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-bnd-geom">
-            geometry (GeoJSON Polygon or MultiPolygon)
-          </label>
+          <label className="ra-form-label" htmlFor="ra-bnd-geom">geometry (GeoJSON Polygon/MultiPolygon)</label>
           <textarea
             id="ra-bnd-geom"
             className="ra-input"
@@ -442,9 +474,6 @@ export default function BoundariesPage() {
             spellCheck={false}
             style={{ fontFamily: "ui-monospace, monospace", fontSize: "12px" }}
           />
-          <p style={{ margin: "6px 0 0", fontSize: "12px", color: "var(--ra-text-muted)" }}>
-            Feature / FeatureCollection wrappers are accepted; the first geometry is used. Invalid rings are rejected by PostGIS.
-          </p>
         </div>
       </FormDrawer>
     </div>

@@ -214,8 +214,8 @@ class RootAdminPhase1Tests(unittest.TestCase):
                 "districts": 10,
                 "constituencies": 20,
                 "villages": 100,
-                "urbanWards": None,
-                "urbanWardsAvailable": False,
+                "urbanWards": 0,
+                "urbanWardsAvailable": True,
                 "boundaries": 50,
                 "pollingStations": 1,
                 "electionBooths": 2,
@@ -232,11 +232,9 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "recentBatches": [],
             "topIssues": [],
             "availability": {
-                "urbanWards": False,
+                "urbanWards": True,
                 "dataQuality": True,
-                "reason": {
-                    "urbanWards": "urban_wards table not in active schema",
-                },
+                "reason": {},
             },
         }
         with patch.object(
@@ -246,10 +244,11 @@ class RootAdminPhase1Tests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertIn("metrics", body)
-        self.assertFalse(body["metrics"]["urbanWardsAvailable"])
+        self.assertTrue(body["metrics"]["urbanWardsAvailable"])
+        self.assertEqual(body["metrics"]["urbanWards"], 0)
         self.assertTrue(body["metrics"]["qualityAvailable"])
         self.assertEqual(body["topIssues"], [])
-        self.assertFalse(body["availability"]["urbanWards"])
+        self.assertTrue(body["availability"]["urbanWards"])
         self.assertTrue(body["availability"]["dataQuality"])
 
     # ------------------------------------------------------------------

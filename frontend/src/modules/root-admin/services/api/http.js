@@ -76,7 +76,11 @@ export function geographySearchParams(params = {}) {
     search.set("ac_no", String(params.ac_no));
   }
   if (params.type) search.set("type", params.type);
+  if (params.include_inactive) search.set("include_inactive", "true");
+  if (params.linked === true) search.set("linked", "true");
+  if (params.linked === false) search.set("linked", "false");
   search.set("page", String(params.page || 1));
-  search.set("page_size", String(params.page_size || 100));
+  // Default 25 — never silently request the 100-row max; callers must opt in.
+  search.set("page_size", String(params.page_size || 25));
   return search.toString();
 }

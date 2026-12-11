@@ -21,6 +21,41 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # Candidate-normalized compatibility remains separate; no candidate rows are inferred.
 PARTY_ABBREVS = ("BJP", "RLD", "SP", "BSP", "INC", "AAP", "AIMIM", "ASP", "IND")
 
+# GIS suffix variants that should merge with the settlement name in villages().
+# Requires a stem before the suffix so pure "RF" / "R F" stay their own group.
+_VB_STEM_SUFFIX_RE = re.compile(
+    r"\s+(r\.?\s*f\.?|reserved\s+forest)\s*$",
+    re.IGNORECASE,
+)
+_VB_SUFFIX_ONLY_RE = re.compile(
+    r"^(r\.?\s*f\.?|reserved\s+forest)$",
+    re.IGNORECASE,
+)
+
+
+def _village_name_stem(name: str | None) -> str:
+    """Normalize village_boundaries.name for API feature grouping (Python mirror of SQL)."""
+    raw = (name or "").strip().lower()
+    if not raw:
+        return ""
+    if _VB_SUFFIX_ONLY_RE.match(raw):
+        return re.sub(r"[^a-z0-9]", "", raw)
+    stemmed = _VB_STEM_SUFFIX_RE.sub("", raw)
+    return re.sub(r"[^a-z0-9]", "", stemmed)
+
+
+def _village_boundary_stem_sql(name_expr: str = "vb.name") -> str:
+    """SQL expression matching `_village_name_stem` for GROUP BY / join keys."""
+    return f"""regexp_replace(
+                      regexp_replace(
+                          lower(trim(coalesce({name_expr}, ''))),
+                          '\\s+(r\\.?\\s*f\\.?|reserved\\s+forest)\\s*$',
+                          '',
+                          'gi'
+                      ),
+                      '[^a-z0-9]', '', 'g'
+                  )"""
+
 
 def _empty_party_map() -> dict[str, int]:
     return {party: 0 for party in PARTY_ABBREVS}
@@ -452,8 +487,17 @@ async def assemblies(
 async def villages(session: Any, ac_no: str, election_year: int | None = None) -> dict[str, Any]:
     if session is None:
         raise RuntimeError("DATABASE_URL is required for village data")
+    stem_sql = _village_boundary_stem_sql("vb.name")
+    # Prefer settlement label over RF / Reserved Forest suffix variants when merging.
+    preferred_name_sql = """COALESCE(
+                      MIN(vb.name) FILTER (
+                          WHERE NULLIF(TRIM(vb.name), '') IS NOT NULL
+                            AND lower(trim(vb.name)) !~* '(^|[[:space:]])(r\\.?[[:space:]]*f\\.?|reserved[[:space:]]+forest)[[:space:]]*$'
+                      ),
+                      MIN(vb.name)
+                  )"""
     rows = await fetch_all(session,
-        """WITH latest_elec AS (
+        f"""WITH latest_elec AS (
                SELECT e.election_id
                FROM elections e
                JOIN election_booths eb ON eb.election_id = e.election_id
@@ -463,9 +507,9 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                LIMIT 1
            ), vb_grouped AS (
                SELECT MIN(vb.objectid) AS objectid,
-                      regexp_replace(lower(vb.name), '[^a-z0-9]', '', 'g') AS norm_name,
+                      {stem_sql} AS norm_name,
                       vb.ac_no,
-                      MIN(vb.name) AS name,
+                      {preferred_name_sql} AS name,
                       MIN(vb.alternate_name) AS alternate_name,
                       MIN(vb.vil_lgd) AS vil_lgd,
                       array_agg(DISTINCT vb.district_code) AS district_codes,
@@ -477,10 +521,10 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                JOIN districts d USING (district_code)
                LEFT JOIN villages v ON v.village_id = vb.village_id
                WHERE vb.ac_no::text = $1
-               GROUP BY vb.ac_no, regexp_replace(lower(vb.name), '[^a-z0-9]', '', 'g')
+               GROUP BY vb.ac_no, {stem_sql}
            ), v_distinct_links AS (
                SELECT DISTINCT
-                      regexp_replace(lower(vb.name), '[^a-z0-9]', '', 'g') AS norm_name,
+                      {stem_sql} AS norm_name,
                       COALESCE(l.village_id, vb.village_id) AS village_id
                FROM village_boundaries vb
                LEFT JOIN village_boundary_village_links l ON l.boundary_objectid = vb.objectid

@@ -241,12 +241,13 @@ export async function saveUrbanWard(payload, isEdit = false) {
 
 /** @deprecated Prefer listDistricts / listConstituencies / listLocalities / listBoundaries */
 export async function listGeographyData() {
-  const boundariesQuery = geographySearchParams({ page_size: 100 });
+  // Meta-only page_size=1 requests expose server totals without hydrating large tables.
+  const boundariesQuery = geographySearchParams({ page: 1, page_size: 1 });
   const [districts, constituencies, localities, wards, boundaries] = await Promise.all([
-    listDistricts({ page_size: 100 }),
-    listConstituencies({ page_size: 100 }),
-    listLocalities({ type: "village", page_size: 100 }),
-    listLocalities({ type: "ward", page_size: 100 }),
+    listDistricts({ page: 1, page_size: 1 }),
+    listConstituencies({ page: 1, page_size: 1 }),
+    listLocalities({ type: "village", page: 1, page_size: 1 }),
+    listLocalities({ type: "ward", page: 1, page_size: 1 }),
     rootAdminRequest(`/api/root-admin/boundaries?${boundariesQuery}`),
   ]);
   return {
@@ -257,6 +258,13 @@ export async function listGeographyData() {
     urbanWards: wards.items || [],
     urbanWardsAvailable: wards.available !== false,
     villageBoundaries: boundaries.items || [],
+    totals: {
+      districts: Number(districts.total || 0),
+      constituencies: Number(constituencies.total || 0),
+      villages: Number(localities.total || 0),
+      urbanWards: Number(wards.total || 0),
+      boundaries: Number(boundaries.total || 0),
+    },
     boundaryCsvMatches: [],
   };
 }

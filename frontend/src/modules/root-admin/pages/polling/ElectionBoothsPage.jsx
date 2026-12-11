@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   listConstituencies,
   listElectionBooths,
@@ -20,18 +22,10 @@ export default function ElectionBoothsPage() {
   const { pushToast } = useRootAdminToast();
   const [acs, setAcs] = useState(EMPTY_ROWS);
   const [elections, setElections] = useState(EMPTY_ROWS);
-  const [rows, setRows] = useState(EMPTY_ROWS);
-  const [total, setTotal] = useState(0);
-  const [schemaNotes, setSchemaNotes] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [reloadKey, setReloadKey] = useState(0);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -56,12 +50,12 @@ export default function ElectionBoothsPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      listConstituencies({ page: 1, page_size: 100 }),
+      fetchCatalogPages(listConstituencies, {}),
       listElectionOptions(),
     ])
       .then(([acsData, electionsData]) => {
         if (!active) return;
-        setAcs(acsData?.items || []);
+        setAcs(acsData.items || []);
         setElections(electionsData?.items || []);
       })
       .catch(() => {
@@ -74,35 +68,32 @@ export default function ElectionBoothsPage() {
     };
   }, []);
 
-  const loadBooths = useEffectEvent(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await listElectionBooths({
+  const filterKey = `${debouncedSearch}|${electionFilter}|${acFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+    extra,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listElectionBooths({
         q: debouncedSearch || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
-        page,
-        page_size: pageSize,
-      });
-      setRows(data?.items || []);
-      setTotal(Number(data?.total || 0));
-      setSchemaNotes(data?.schema_notes || null);
-    } catch (err) {
-      setRows([]);
-      setTotal(0);
-      setError(err?.message || "Failed to load election booths.");
-    } finally {
-      setLoading(false);
-    }
+        page: p,
+        page_size,
+      }),
   });
 
-  useEffect(() => {
-    loadBooths();
-  }, [debouncedSearch, electionFilter, acFilter, page, pageSize, reloadKey]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const schemaNotes = extra?.schema_notes ?? null;
 
   const loadFormLookups = useCallback(async (acNo) => {
     if (!acNo) {
@@ -112,11 +103,15 @@ export default function ElectionBoothsPage() {
     }
     try {
       const [stations, villages] = await Promise.all([
-        listPollingStations({ ac_no: acNo, page: 1, page_size: 100 }),
-        listLocalities({ type: "village", ac_no: acNo, page: 1, page_size: 100 }),
+        fetchCatalogPages(listPollingStations, { ac_no: acNo }, { maxItems: 500, maxPages: 5 }),
+        fetchCatalogPages(
+          listLocalities,
+          { type: "village", ac_no: acNo },
+          { maxItems: 500, maxPages: 5 }
+        ),
       ]);
-      setFormStations(stations?.items || []);
-      setFormVillages(villages?.items || []);
+      setFormStations(stations.items || []);
+      setFormVillages(villages.items || []);
     } catch {
       setFormStations([]);
       setFormVillages([]);
@@ -336,10 +331,7 @@ export default function ElectionBoothsPage() {
         pageSize={pageSize}
         totalItems={total}
         onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size);
-          setPage(1);
-        }}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer

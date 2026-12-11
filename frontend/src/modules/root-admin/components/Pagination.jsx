@@ -1,4 +1,6 @@
-const PAGE_SIZES = [10, 25, 50, 100];
+import { PAGE_SIZE_OPTIONS } from "../services/api/pagination.js";
+
+const PAGE_SIZES = PAGE_SIZE_OPTIONS;
 
 function buildPageList(page, totalPages) {
   if (totalPages <= 7) {

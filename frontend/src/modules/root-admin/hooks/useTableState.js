@@ -1,7 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
 
 /**
- * Reusable search, filter, sort, selection, and pagination state for DataTable views.
+ * CLIENT-SIDE table helpers only.
+ *
+ * Do NOT use this for Root Admin API list pages. Passing a single API page
+ * (e.g. page_size=100) into this hook and reading `sortedRows.length` as the
+ * total recreates the systemic "Showing 1–25 of 100" defect.
+ *
+ * For live Root Admin modules use `useServerPagination` + server `total`.
  */
 export function useTableState(
   rows = [],

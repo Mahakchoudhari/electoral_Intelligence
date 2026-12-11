@@ -1,62 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
-import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
-import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { useServerPagination } from "../../hooks/useServerPagination.js";
+import { fetchCatalogPages } from "../../services/api/pagination.js";
 import { listConstituencies, listDistricts, saveConstituency } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
 
-async function fetchConstituenciesPage() {
-  const [acs, districts] = await Promise.all([
-    listConstituencies({ page: 1, page_size: 100 }),
-    listDistricts({ page: 1, page_size: 100 }),
-  ]);
-  return { acs, districts };
-}
-
 export default function ConstituenciesPage() {
-  const { data, loading, error, reload } = useRootAdminResource(
-    fetchConstituenciesPage,
-    "constituencies"
-  );
   const { pushToast } = useRootAdminToast();
 
-  const acs = data?.acs?.items ?? EMPTY_ROWS;
-  const districts = data?.districts?.items ?? EMPTY_ROWS;
-
-  const enriched = useMemo(
-    () =>
-      acs.map((a) => ({
-        ...a,
-        district_name: a.district_name || `District #${a.district_code}`,
-        village_count: a.village_count ?? 0,
-        ward_count: a.ward_count_available === false ? null : a.ward_count,
-      })),
-    [acs]
-  );
-
-  const filterPredicate = useMemo(
-    () => (row, filters) => {
-      if (filters.district && filters.district !== "ALL" && String(row.district_code) !== filters.district) {
-        return false;
-      }
-      return true;
-    },
-    []
-  );
-
-  const table = useTableState(enriched, {
-    initialSortKey: "ac_no",
-    initialSortDir: "asc",
-    searchFields: ["name", "ac_no", "geojson_name", "district_name"],
-    getRowId: (r) => r.ac_no,
-    filterPredicate,
-  });
+  const [districts, setDistricts] = useState(EMPTY_ROWS);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [districtFilter, setDistrictFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -72,10 +33,59 @@ export default function ConstituenciesPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!form.district_code && districts[0]?.district_code) {
-      setForm((p) => ({ ...p, district_code: String(districts[0].district_code) }));
-    }
-  }, [districts, form.district_code]);
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    fetchCatalogPages(listDistricts, {})
+      .then((data) => {
+        if (active) setDistricts(data.items || []);
+      })
+      .catch(() => {
+        if (active) setDistricts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filterKey = `${debouncedSearch}|${districtFilter}`;
+  const {
+    rows,
+    total,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalPages,
+    loading,
+    error,
+    reload,
+  } = useServerPagination({
+    filterKey,
+    fetcher: ({ page: p, page_size }) =>
+      listConstituencies({
+        q: debouncedSearch || undefined,
+        district_code: districtFilter !== "ALL" ? districtFilter : undefined,
+        page: p,
+        page_size,
+      }),
+    mapItems: (items) =>
+      items.map((a) => ({
+        ...a,
+        district_name: a.district_name || `District #${a.district_code}`,
+        village_count: a.village_count ?? 0,
+        ward_count: a.ward_count_available === false ? null : a.ward_count,
+      })),
+  });
+
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setDistrictFilter("ALL");
+  };
 
   const openCreate = () => {
     setIsEdit(false);
@@ -125,50 +135,50 @@ export default function ConstituenciesPage() {
     {
       key: "ac_no",
       label: "ac_no",
-      sortable: true,
-      render: (r) => <span className="ra-code">AC {r.ac_no}</span>,
+      sortable: false,
+      render: (row) => (
+        <span className="ra-code">
+          AC {row.ac_no}
+        </span>
+      ),
     },
     {
       key: "name",
       label: "Constituency Name",
-      sortable: true,
-      render: (r) => (
+      sortable: false,
+      render: (row) => (
         <div>
-          <strong>{r.name}</strong>
+          <strong>{row.name}</strong>
           <div style={{ fontSize: "11px", color: "var(--ra-text-muted)" }}>
-            geojson_name: {r.geojson_name || "—"}
+            geojson_name: {row.geojson_name || "—"}
           </div>
         </div>
       ),
     },
-    {
-      key: "district_name",
-      label: "District (district_code)",
-      sortable: true,
-    },
+    { key: "district_name", label: "District (district_code)", sortable: false },
     {
       key: "localities",
       label: "Mapped Localities",
-      render: (r) => (
+      render: (row) => (
         <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
-          {r.village_count} villages · {r.ward_count == null ? "—" : r.ward_count} wards
+          {row.village_count} villages · {row.ward_count == null ? "—" : row.ward_count} wards
         </span>
       ),
     },
     {
       key: "gis_boundary",
       label: "Boundary",
-      render: (r) => (
-        <StatusBadge tone={r.has_geometry || r.gis_boundary ? "success" : "warning"}>
-          {r.gis_boundary?.type || (r.has_geometry ? "Present" : "None")}
+      render: (row) => (
+        <StatusBadge tone={row.has_geometry || row.gis_boundary ? "success" : "warning"}>
+          {row.gis_boundary?.type || (row.has_geometry ? "Present" : "None")}
         </StatusBadge>
       ),
     },
     {
       key: "actions",
       label: "Actions",
-      render: (r) => (
-        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(r)}>
+      render: (row) => (
+        <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEdit(row)}>
           Edit
         </button>
       ),
@@ -181,7 +191,8 @@ export default function ConstituenciesPage() {
         <div>
           <h1>Assembly Constituencies</h1>
           <p>
-            Manage <span className="ra-code">ac</span> records linked to <span className="ra-code">districts.district_code</span>.
+            Manage <span className="ra-code">ac</span> records linked to{" "}
+            <span className="ra-code">districts.district_code</span>.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -193,19 +204,22 @@ export default function ConstituenciesPage() {
       </div>
 
       <FilterBar
-        search={table.search}
-        onSearchChange={table.setSearch}
+        search={search}
+        onSearchChange={setSearch}
         searchPlaceholder="Search ac_no, name, geojson_name, or district..."
-        onReset={table.resetFilters}
+        onReset={resetFilters}
         filters={[
           {
             key: "district",
             label: "Filter by district",
-            value: table.filters.district || "ALL",
-            onChange: (v) => table.setFilter("district", v),
+            value: districtFilter,
+            onChange: setDistrictFilter,
             options: [
               { value: "ALL", label: "All Districts" },
-              ...districts.map((d) => ({ value: String(d.district_code), label: d.name })),
+              ...districts.map((d) => ({
+                value: String(d.district_code),
+                label: d.name,
+              })),
             ],
           },
         ]}
@@ -213,20 +227,17 @@ export default function ConstituenciesPage() {
 
       <DataTable
         columns={columns}
-        rows={table.pagedRows}
-        getRowId={(r) => r.ac_no}
-        loading={loading && !data}
+        rows={rows}
+        getRowId={(row) => row.ac_no}
+        loading={loading}
         error={error}
         onRetry={reload}
-        sortKey={table.sortKey}
-        sortDir={table.sortDir}
-        onSort={table.toggleSort}
-        page={table.page}
-        totalPages={table.totalPages}
-        pageSize={table.pageSize}
-        totalItems={table.sortedRows.length}
-        onPageChange={table.setPage}
-        onPageSizeChange={table.setPageSize}
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalItems={total}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
       />
 
       <FormDrawer
@@ -239,34 +250,40 @@ export default function ConstituenciesPage() {
         error={formError}
       >
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ac-no">ac_no (PK)</label>
+          <label className="ra-form-label" htmlFor="ra-ac-no">
+            ac_no (PK)
+          </label>
           <input
             id="ra-ac-no"
             type="number"
             className="ra-input"
             value={form.ac_no}
             disabled={isEdit}
-            onChange={(e) => setForm((p) => ({ ...p, ac_no: e.target.value }))}
+            onChange={(e) => setForm((f) => ({ ...f, ac_no: e.target.value }))}
             required
           />
         </div>
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ac-name">name</label>
+          <label className="ra-form-label" htmlFor="ra-ac-name">
+            name
+          </label>
           <input
             id="ra-ac-name"
             className="ra-input"
             value={form.name}
-            onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
             required
           />
         </div>
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ac-dist">district_code (FK → districts)</label>
+          <label className="ra-form-label" htmlFor="ra-ac-dist">
+            district_code (FK → districts)
+          </label>
           <select
             id="ra-ac-dist"
             className="ra-select"
             value={form.district_code}
-            onChange={(e) => setForm((p) => ({ ...p, district_code: e.target.value }))}
+            onChange={(e) => setForm((f) => ({ ...f, district_code: e.target.value }))}
             required
           >
             {districts.map((d) => (
@@ -277,36 +294,42 @@ export default function ConstituenciesPage() {
           </select>
         </div>
         <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-ac-geojson">geojson_name</label>
+          <label className="ra-form-label" htmlFor="ra-ac-geojson">
+            geojson_name
+          </label>
           <input
             id="ra-ac-geojson"
             className="ra-input"
             value={form.geojson_name}
-            onChange={(e) => setForm((p) => ({ ...p, geojson_name: e.target.value }))}
+            onChange={(e) => setForm((f) => ({ ...f, geojson_name: e.target.value }))}
             placeholder="e.g. CHHAPRAULI"
           />
         </div>
         <div className="ra-grid-2">
           <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ac-lat">Centroid Latitude</label>
+            <label className="ra-form-label" htmlFor="ra-ac-lat">
+              Centroid Latitude
+            </label>
             <input
               id="ra-ac-lat"
               type="number"
               step="0.0001"
               className="ra-input"
               value={form.lat}
-              onChange={(e) => setForm((p) => ({ ...p, lat: e.target.value }))}
+              onChange={(e) => setForm((f) => ({ ...f, lat: e.target.value }))}
             />
           </div>
           <div className="ra-form-field">
-            <label className="ra-form-label" htmlFor="ra-ac-lng">Centroid Longitude</label>
+            <label className="ra-form-label" htmlFor="ra-ac-lng">
+              Centroid Longitude
+            </label>
             <input
               id="ra-ac-lng"
               type="number"
               step="0.0001"
               className="ra-input"
               value={form.lng}
-              onChange={(e) => setForm((p) => ({ ...p, lng: e.target.value }))}
+              onChange={(e) => setForm((f) => ({ ...f, lng: e.target.value }))}
             />
           </div>
         </div>
