@@ -208,7 +208,7 @@ def main() -> int:
                 ("roles", "/api/root-admin/roles"),
                 ("districts", "/api/root-admin/districts?page=1&page_size=10"),
                 ("constituencies", "/api/root-admin/constituencies?page=1&page_size=10"),
-                ("localities", "/api/root-admin/localities?page=1&page_size=10"),
+                ("villages", "/api/root-admin/villages?page=1&page_size=10"),
                 ("boundaries", "/api/root-admin/boundaries?page=1&page_size=10"),
                 ("polling_stations", "/api/root-admin/polling-stations?page=1&page_size=10"),
                 ("election_booths", "/api/root-admin/election-booths?page=1&page_size=10"),
@@ -370,12 +370,6 @@ def main() -> int:
                     district_create.status_code == 422,
                     f"status={district_create.status_code}",
                 )
-
-            wards = client.get(
-                "/api/root-admin/urban-wards?page=1&page_size=5",
-                headers=headers,
-            )
-            _probe("urban_wards_list", wards, ok_statuses={200})
 
             booth_patch = client.patch(
                 "/api/root-admin/booth-results/1",

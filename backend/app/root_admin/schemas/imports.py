@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field, field_validator
 
 
 class StagingRowIn(BaseModel):
+    source_metadata: dict[str, Any] = Field(default_factory=dict)
     ac_no: str | None = Field(default=None, max_length=40)
     ac_name: str | None = Field(default=None, max_length=200)
     booth_no: str | None = Field(default=None, max_length=40)

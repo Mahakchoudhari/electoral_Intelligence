@@ -23,8 +23,6 @@ from .geography import (
     ConstituencyUpdateIn,
     DistrictCreateIn,
     DistrictUpdateIn,
-    UrbanWardCreateIn,
-    UrbanWardUpdateIn,
     VillageCreateIn,
     VillageUpdateIn,
 )
@@ -98,8 +96,6 @@ __all__ = [
     "SortKey",
     "StagingRowIn",
     "UnblockUserIn",
-    "UrbanWardCreateIn",
-    "UrbanWardUpdateIn",
     "UserCreateIn",
     "UserListQuery",
     "UserOut",

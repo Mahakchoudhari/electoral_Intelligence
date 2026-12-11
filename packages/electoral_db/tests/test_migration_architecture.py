@@ -43,11 +43,12 @@ class ConsolidatedMigrationArchitectureTests(unittest.TestCase):
 
     def test_single_head_and_preserved_parent_lineage(self) -> None:
         script = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-        self.assertEqual(script.get_heads(), ["legacy_20261210_05"])
+        self.assertEqual(script.get_heads(), ["legacy_20261211_06"])
         revs = list(script.walk_revisions())
         self.assertEqual(
             [r.revision for r in revs],
             [
+                "legacy_20261211_06",
                 "legacy_20261210_05",
                 "legacy_20261210_04",
                 "legacy_20261210_03",
@@ -56,6 +57,7 @@ class ConsolidatedMigrationArchitectureTests(unittest.TestCase):
             ],
         )
         expected_parents = {
+            "legacy_20261211_06": "legacy_20261210_05",
             "legacy_20261210_01": None,
             "legacy_20261210_02": "legacy_20261210_01",
             "legacy_20261210_03": "legacy_20261210_02",
@@ -97,8 +99,8 @@ class ConsolidatedMigrationArchitectureTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         lineage = mod.assert_legacy_lineage()
         self.assertEqual(lineage["baseline"], "legacy_20261210_01")
-        self.assertEqual(lineage["head"], "legacy_20261210_05")
-        self.assertEqual(lineage["heads"], ["legacy_20261210_05"])
+        self.assertEqual(lineage["head"], "legacy_20261211_06")
+        self.assertEqual(lineage["heads"], ["legacy_20261211_06"])
 
 
 if __name__ == "__main__":

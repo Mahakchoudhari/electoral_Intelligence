@@ -88,7 +88,7 @@ Neither backend runs Alembic or schema DDL during startup. Schema migrations are
 ## 4. Deployment Order
 
 1. Merge approved Root Admin work into `development` only after review (work may land first on feature branches such as `mayank`). Do **not** point Railway at unreviewed personal branches for NEW_PRE_PROD.
-2. Confirm `NEW_PRE_PROD` Alembic head matches code (`legacy_20261210_05` or newer approved revision). Run guarded Alembic from a full checkout — **never** from service startup.
+2. Confirm `NEW_PRE_PROD` Alembic head matches code (`legacy_20261211_06` after explicit migration approval). Run guarded Alembic from a full checkout — **never** from service startup.
 3. Deploy **Analytics Backend** and **Caller Service** from the `development` branch pointing to `NEW_PRE_PROD`.
 4. Verify `/health` returns `200` on both backend services and inspect `database_pool` keys (`pool_size`, `checked_out`, etc.).
 5. Set `VITE_API_URL`, `VITE_GRAPHQL_API`, and `VITE_CALLER_API_URL` on **Frontend** using the generated Railway backend URLs, then build/deploy **Frontend**.

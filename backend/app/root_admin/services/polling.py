@@ -4,7 +4,7 @@ Schema constraints (no invented columns):
 - polling_stations: ps_id, ac_no, name, location; UNIQUE (ac_no, name)
 - election_booths: booth_id, election_id, ac_no, booth_no(TEXT), ps_id, village_id,
   source_file, source_line
-- No station_code, address, area_type, ward_id, booth_history
+- No station_code, address,  booth_history
 - Constituency reassignment and destructive deletion are disabled
 """
 
@@ -30,7 +30,6 @@ from electoral_db.models import (
 from .audit import record_admin_audit
 
 MAX_PAGE_SIZE = 100
-WARD_UNAVAILABLE_REASON = "urban_wards table not in active schema"
 BOOTH_HISTORY_UNAVAILABLE_REASON = "booth_history table not in active schema"
 
 
@@ -407,7 +406,6 @@ def _booth_item(row: Any) -> dict[str, Any]:
         "station_name": row["station_name"],
         "village_id": village_id,
         "village_name": row["village_name"],
-        "locality_name": row["village_name"] or ("Unmapped locality" if village_id is None else None),
         "source_file": row["source_file"],
         "source_line": int(row["source_line"]) if row["source_line"] is not None else None,
         "has_station_coords": station_location is not None,
@@ -416,10 +414,8 @@ def _booth_item(row: Any) -> dict[str, Any]:
         "lng": lng,
         # Explicitly unavailable
         "area_type": None,
-        "ward_id": None,
         "station_name_override": None,
         "area_type_available": False,
-        "ward_id_available": False,
         "booth_history_available": False,
     }
 
@@ -506,9 +502,7 @@ async def list_election_booths(
         "total": total,
         "schema_notes": {
             "area_type_available": False,
-            "ward_id_available": False,
             "booth_history_available": False,
-            "ward_unavailable_reason": WARD_UNAVAILABLE_REASON,
             "booth_history_unavailable_reason": BOOTH_HISTORY_UNAVAILABLE_REASON,
             "booth_no_type": "TEXT",
         },

@@ -1106,7 +1106,7 @@ async def execute_analytical_sql(db: Any, sql_query: str) -> dict[str, Any]:
         "ac", "booth_results", "candidates", "districts", "election_booths",
         "election_candidates", "elections", "parties", "polling_stations",
         "village_boundaries", "village_boundary_village_links", "villages",
-        "states", "urban_wards", "booth_history", "booth_votes",
+        "states", "booth_history", "booth_votes",
     }
     ctes = set(re.findall(r"(?:WITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][\w]*)\s+AS\s*\(", clean, re.I))
     referenced = re.findall(r"\b(?:FROM|JOIN)\s+(?:([A-Za-z_][\w]*)\.)?\"?([A-Za-z_][\w]*)\"?", clean, re.I)
@@ -1604,7 +1604,7 @@ def _generate_fallback_response(
             f"- **Districts**: **{m.get('total_districts', 0):,}** districts (with deep booth analytics across 16 focus districts)\n"
             f"- **Polling Booths Recorded**: **{m.get('total_booths', 0):,}** booths\n"
             f"- **Telephony Call Feedback**: **{m.get('total_calls', 0):,}** ground verification calls logged\n"
-            f"- **Sampark Sutra Ground Contacts**: **{m.get('total_sampark_sutra_contacts', 0):,}** registered village/ward leads\n\n"
+            f"- **Sampark Sutra Ground Contacts**: **{m.get('total_sampark_sutra_contacts', 0):,}** registered village leads\n\n"
             f"> *The database contains comprehensive booth-level election returns, voter turnout ratios, margins, and real-time caller problem tracking.*"
         )
 

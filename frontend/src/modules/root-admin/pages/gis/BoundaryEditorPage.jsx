@@ -641,7 +641,7 @@ function BoundaryEditor({ id, data }) {
         );
       }
       setMergePreviewGeom(geom);
-      pushToast(`Loaded merge preview for #${sourceId}. Source locality links are preserved.`);
+      pushToast(`Loaded merge preview for #${sourceId}. Source village links are preserved.`);
     } catch (err) {
       pushToast(err?.message || `Failed to load boundary #${sourceId}.`, { type: "error" });
     }
@@ -728,7 +728,7 @@ function BoundaryEditor({ id, data }) {
         });
         applyBoundaryResult(
           result,
-          `Merged #${mergeSourceId} into #${id}. Source preserved; locality links unchanged.`
+          `Merged #${mergeSourceId} into #${id}. Source preserved; village links unchanged.`
         );
       }
     } catch (err) {
@@ -822,7 +822,7 @@ function BoundaryEditor({ id, data }) {
         <div className="ra-alert ra-alert-info" role="status">
           Draw, vertex edit, snap, split, merge, validate, export, history, and rollback are live.
           Advanced ops require a reason and confirmation; they use the saved server geometry and
-          concurrency version (save or discard draft edits first). Split/merge preserve locality
+          concurrency version (save or discard draft edits first). Split/merge preserve village
           identities — merge never deletes the source parcel.
         </div>
       )}
@@ -1159,7 +1159,7 @@ function BoundaryEditor({ id, data }) {
                 {toolMode === "split" && (
                   <>
                     <div className="ra-alert ra-alert-info">
-                      Draw a cutting LineString on the map (2+ points). New parcels keep AC/locality
+                      Draw a cutting LineString on the map (2+ points). New parcels keep AC/village
                       provenance; the original boundary identity is retained with a split change_type.
                     </div>
                     <div style={{ fontSize: "12.5px", color: "var(--ra-text-secondary)" }}>
@@ -1180,7 +1180,7 @@ function BoundaryEditor({ id, data }) {
                   <>
                     <div className="ra-alert ra-alert-warning">
                       Merge unions geometry into this target. The source objectid is never retired;
-                      locality and booth associations on both sides are preserved. Same-AC required.
+                      village and booth associations on both sides are preserved. Same-AC required.
                     </div>
                     <div className="ra-form-field">
                       <label className="ra-form-label" htmlFor="ra-gis-merge-src">
@@ -1562,7 +1562,7 @@ function BoundaryEditor({ id, data }) {
             : confirmAdvanced === "split"
               ? `Split boundary #${id} with a ${bladePoints.length}-point cutting line. New parcels are created; original identity retained. Reason: ${advancedReason.trim()}`
               : confirmAdvanced === "merge"
-                ? `Merge source #${mergeSourceId} into target #${id}. Source is not retired; locality links preserved. Reason: ${advancedReason.trim()}`
+                ? `Merge source #${mergeSourceId} into target #${id}. Source is not retired; village links preserved. Reason: ${advancedReason.trim()}`
                 : ""
         }
         confirmLabel={

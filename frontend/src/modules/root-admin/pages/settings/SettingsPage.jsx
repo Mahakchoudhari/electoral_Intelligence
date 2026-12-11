@@ -313,7 +313,6 @@ export default function SettingsPage() {
                 <Flag ok={!!modules.elections?.write} label="Elections / parties / candidates write" />
                 <Flag ok={!!modules.booth_results?.corrections} label="Booth result corrections enabled" />
                 <Flag ok={!!modules.geography?.districts?.create} label="District create (geometry required)" />
-                <Flag ok={!!modules.geography?.urban_wards?.available} label="Urban wards available" />
                 <Flag ok={!!modules.gis_boundaries?.write} label="GIS boundaries writable" />
                 <Flag ok={!!modules.gis_boundaries?.advanced_editing} label="GIS snap / split / merge" />
                 <Flag ok={!!modules.gis_boundaries?.versioning && !!modules.gis_boundaries?.rollback} label="GIS versioning & rollback" />

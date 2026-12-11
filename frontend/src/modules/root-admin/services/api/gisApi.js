@@ -1,5 +1,5 @@
 import { geographySearchParams, rootAdminRequest } from "./http.js";
-import { listConstituencies, listLocalities } from "./geographyApi.js";
+import { listConstituencies, listVillages } from "./geographyApi.js";
 import { fetchCatalogPages } from "./pagination.js";
 
 export async function listBoundaries(params = {}) {
@@ -15,14 +15,14 @@ export async function getBoundaryById(objectid, { include_geojson = "full" } = {
   const acNo = detail?.boundary?.ac_no ?? detail?.ac_no;
   // Companion catalogs for editor dropdowns — page through small AC set; scope
   // same-AC boundaries/villages so we never hydrate the full 15k/36k tables.
-  const [boundaries, localities, constituencies] = await Promise.all([
+  const [boundaries, villages, constituencies] = await Promise.all([
     fetchCatalogPages(listBoundaries, acNo != null ? { ac_no: acNo } : {}, {
       maxItems: 500,
       maxPages: 5,
     }),
     fetchCatalogPages(
-      listLocalities,
-      { type: "village", ...(acNo != null ? { ac_no: acNo } : {}) },
+      listVillages,
+      { ...(acNo != null ? { ac_no: acNo } : {}) },
       { maxItems: 500, maxPages: 5 }
     ),
     fetchCatalogPages(listConstituencies, {}),
@@ -31,7 +31,7 @@ export async function getBoundaryById(objectid, { include_geojson = "full" } = {
   return {
     ...detail,
     allBoundaries: boundaries.items || [],
-    villages: localities.items || [],
+    villages: villages.items || [],
     acs: constituencies.items || [],
     read_only: readOnly,
     writable: !readOnly,

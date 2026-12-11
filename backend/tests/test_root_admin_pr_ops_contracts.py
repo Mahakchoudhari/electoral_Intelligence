@@ -474,80 +474,9 @@ class RootAdminPrOpsContractTests(unittest.TestCase):
         self.assertIn(res.status_code, (200, 201))
         mocked.assert_awaited()
 
-    def test_urban_wards_crud_when_live(self) -> None:
-        probe = self.client.get(
-            "/api/root-admin/urban-wards?page=1&page_size=10",
-            headers=self._root_headers(),
-        )
-        _skip_if_not_landed(probe, workstream="B", feature="GET /urban-wards")
-
-        list_fn = getattr(self.geography_svc, "list_urban_wards", None) or getattr(
-            self.geography_svc, "list_wards", None
-        )
-        if list_fn is None:
-            raise unittest.SkipTest(
-                "GAP [B]: urban-wards route responded but list service missing"
-            )
-        with patch.object(
-            self.geography_svc,
-            list_fn.__name__,
-            AsyncMock(
-                return_value={
-                    "items": [
-                        {
-                            "ward_id": 1,
-                            "ward_name": "Ward 1",
-                            "district_code": 1,
-                            "is_active": True,
-                        }
-                    ],
-                    "page": 1,
-                    "page_size": 10,
-                    "total": 1,
-                }
-            ),
-        ):
-            res = self.client.get(
-                "/api/root-admin/urban-wards?page=1&page_size=10",
-                headers=self._root_headers(),
-            )
-        self.assertEqual(res.status_code, 200)
-        self.assertTrue(res.json().get("items"))
-
-        create = self.client.post(
-            "/api/root-admin/urban-wards",
-            headers=self._root_headers(),
-            json={"district_code": 1, "ward_name": "New Ward"},
-        )
-        if create.status_code == 501 or _is_missing_route(create):
-            raise unittest.SkipTest(
-                f"GAP [B]: urban-wards create not landed (status={create.status_code})"
-            )
-        create_fn = getattr(self.geography_svc, "create_urban_ward", None) or getattr(
-            self.geography_svc, "create_ward", None
-        )
-        if create_fn is None:
-            raise unittest.SkipTest(
-                "GAP [B]: urban-wards create route live but service missing"
-            )
-        with patch.object(
-            self.geography_svc,
-            create_fn.__name__,
-            AsyncMock(
-                return_value={
-                    "ward_id": 2,
-                    "ward_name": "New Ward",
-                    "district_code": 1,
-                    "is_active": True,
-                }
-            ),
-        ):
-            res = self.client.post(
-                "/api/root-admin/urban-wards",
-                headers=self._root_headers(),
-                json={"district_code": 1, "ward_name": "New Ward", "reason": "create"},
-            )
-        self.assertIn(res.status_code, (200, 201))
+    def test_retired_ward_crud_when_live (self) -> None:
+        response = self.client.get("/api/root-admin/urban-wards")
+        self.assertEqual(response.status_code, 404)
 
     def test_booth_correction_reason_gate_when_live(self) -> None:
         probe = self.client.patch(

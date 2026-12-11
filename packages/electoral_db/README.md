@@ -33,7 +33,7 @@ imports. Neither service runs schema DDL or migrations at startup.
 ## Active models
 
 `application_models.py` (re-exported via `models/__init__.py`) owns the active
-23-table `Base` registry:
+26-table `Base` registry:
 
 - **19 legacy baseline tables** (`legacy_catalog.py` / `legacy_models.py`):
   `ac`, `districts`, `villages`, `polling_stations`, `elections`, `election_booths`,
@@ -45,6 +45,14 @@ imports. Neither service runs schema DDL or migrations at startup.
   `auth_roles`, `user_role_assignments`, `root_admins`, `root_admin_audit_logs`,
   plus the 10 additive lifecycle columns on `call_centre_user`.
 
+- **3 operational tables** (`admin_ops_catalog.py`): `village_boundary_versions`,
+  `booth_result_corrections`, `data_quality_resolutions`.
+
+Village is the sole geographic entity below AC; `village_id` is canonical.
+Revision `legacy_20261211_06` removes only the empty `urban_wards` table with
+transactional locking, dependency guards and a reversible downgrade. Historical
+migrations remain unchanged.
+
 All domain modules under `models/` (`auth`, `caller`, `elections`, `geography`,
 `imports`, `polling`) re-export from `application_models.py` on one shared `Base`.
 
@@ -55,8 +63,8 @@ Install migration tools with `python -m pip install './packages/electoral_db[mig
 - **Single Alembic config**: `packages/electoral_db/alembic.ini`
 - **Single script directory**: `packages/electoral_db/migrations`
 - **Baseline revision**: `legacy_20261210_01` (reconstructs from frozen `migrations/baseline.sql`)
-- **Current head**: `legacy_20261210_05`
-- **Lineage**: `legacy_20261210_01 -> legacy_20261210_02 -> legacy_20261210_03 -> legacy_20261210_04 -> legacy_20261210_05`
+- **Current head**: `legacy_20261211_06`
+- **Lineage**: `legacy_20261210_01 -> legacy_20261210_02 -> legacy_20261210_03 -> legacy_20261210_04 -> legacy_20261210_05 -> legacy_20261211_06`
 
 `migrations/env.py` requires an explicit guarded connection and operation via
 `electoral_db.baseline` (or `scripts/database/refresh_database.py`).

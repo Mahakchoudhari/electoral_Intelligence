@@ -122,7 +122,8 @@ INDIA/*
 
 # Testing, QA, and development evidence artifacts
 /.phase*-private/
-reports/
+/reports/*
+!/reports/village-consolidation/
 artifacts/
 test-artifacts/
 playwright-report/
@@ -169,3 +170,6 @@ logs/
 **/.pytest_cache/
 audits
 *.zip
+
+# Keep the approved consolidation report and its validation evidence reviewable.
+reports/village-consolidation/**

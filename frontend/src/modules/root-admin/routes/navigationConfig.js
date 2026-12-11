@@ -21,12 +21,12 @@ export const ROOT_ADMIN_NAV_GROUPS = [
   },
   {
     id: "geography",
-    label: "Geography & GIS",
+    label: "Geographic Management",
     defaultOpen: true,
     items: [
       { to: "/root-admin/geography/districts", label: "Districts", icon: "building" },
-      { to: "/root-admin/geography/constituencies", label: "Constituencies", icon: "assembly" },
-      { to: "/root-admin/geography/localities", label: "Villages & Wards", icon: "village" },
+      { to: "/root-admin/geography/constituencies", label: "Assembly Constituencies", icon: "assembly" },
+      { to: "/root-admin/geography/villages", label: "Villages", icon: "village" },
       { to: "/root-admin/geography/boundaries", label: "GIS Boundaries", icon: "map" },
     ],
   },

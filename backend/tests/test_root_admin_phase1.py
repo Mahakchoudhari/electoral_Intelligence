@@ -175,7 +175,7 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "/api/root-admin/dashboard/summary",
             "/api/root-admin/districts",
             "/api/root-admin/constituencies",
-            "/api/root-admin/localities",
+            "/api/root-admin/villages",
             "/api/root-admin/boundaries",
         ]
         for path in paths:
@@ -214,8 +214,6 @@ class RootAdminPhase1Tests(unittest.TestCase):
                 "districts": 10,
                 "constituencies": 20,
                 "villages": 100,
-                "urbanWards": 0,
-                "urbanWardsAvailable": True,
                 "boundaries": 50,
                 "pollingStations": 1,
                 "electionBooths": 2,
@@ -232,7 +230,6 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "recentBatches": [],
             "topIssues": [],
             "availability": {
-                "urbanWards": True,
                 "dataQuality": True,
                 "reason": {},
             },
@@ -244,11 +241,8 @@ class RootAdminPhase1Tests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertIn("metrics", body)
-        self.assertTrue(body["metrics"]["urbanWardsAvailable"])
-        self.assertEqual(body["metrics"]["urbanWards"], 0)
         self.assertTrue(body["metrics"]["qualityAvailable"])
         self.assertEqual(body["topIssues"], [])
-        self.assertTrue(body["availability"]["urbanWards"])
         self.assertTrue(body["availability"]["dataQuality"])
 
     # ------------------------------------------------------------------
@@ -265,7 +259,7 @@ class RootAdminPhase1Tests(unittest.TestCase):
                     "state_code": "27",
                     "state_name": "Maharashtra",
                     "ac_count": 2,
-                    "locality_count": 5,
+                    "village_count": 5,
                     "has_geometry": True,
                 }
             ],
@@ -295,7 +289,7 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "state_code": "27",
             "state_name": "Maharashtra",
             "ac_count": 2,
-            "locality_count": 5,
+            "village_count": 5,
             "has_geometry": True,
         }
         with patch.object(
@@ -335,8 +329,6 @@ class RootAdminPhase1Tests(unittest.TestCase):
                     "district_code": 1,
                     "village_count": 3,
                     "booth_count": 1,
-                    "ward_count": None,
-                    "ward_count_available": False,
                 }
             ],
             "page": 1,
@@ -352,8 +344,6 @@ class RootAdminPhase1Tests(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 200)
         item = res.json()["items"][0]
-        self.assertIsNone(item["ward_count"])
-        self.assertFalse(item["ward_count_available"])
 
     def test_create_constituency_happy_path(self) -> None:
         fake = {
@@ -362,8 +352,6 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "district_code": 1,
             "village_count": 0,
             "booth_count": 0,
-            "ward_count": None,
-            "ward_count_available": False,
         }
         with patch.object(
             self.geography_svc, "create_constituency", AsyncMock(return_value=fake)
@@ -380,58 +368,13 @@ class RootAdminPhase1Tests(unittest.TestCase):
     # Localities / wards
     # ------------------------------------------------------------------
 
-    def test_wards_available_contract(self) -> None:
-        """Workstream B: urban_wards are live; localities?type=ward returns available=True."""
-        fake = {
-            "available": True,
-            "items": [
-                {
-                    "ward_id": 1,
-                    "ward_name": "Ward 1",
-                    "district_code": 1,
-                    "is_active": True,
-                    "type": "ward",
-                }
-            ],
-            "page": 1,
-            "page_size": 25,
-            "total": 1,
-            "type": "ward",
-        }
-        with patch.object(
-            self.geography_svc,
-            "list_localities",
-            AsyncMock(return_value=fake),
-        ):
-            res = self.client.get(
-                "/api/root-admin/localities?type=ward",
-                headers=self._root_headers(),
-            )
-        self.assertEqual(res.status_code, 200)
-        body = res.json()
-        self.assertTrue(body["available"])
-        self.assertEqual(len(body["items"]), 1)
+    def test_wards_available_contract (self) -> None:
+        response = self.client.get("/api/root-admin/urban-wards")
+        self.assertEqual(response.status_code, 404)
 
-    def test_ward_list_delegates_to_urban_wards(self) -> None:
-        with patch.object(
-            self.geography_svc,
-            "list_urban_wards",
-            AsyncMock(
-                return_value={
-                    "items": [],
-                    "page": 1,
-                    "page_size": 50,
-                    "total": 0,
-                    "available": True,
-                }
-            ),
-        ) as mocked:
-            result = asyncio.run(
-                self.geography_svc.list_localities(_DummySession(), type="ward")  # type: ignore[arg-type]
-            )
-        mocked.assert_awaited()
-        self.assertTrue(result["available"])
-        self.assertEqual(result["items"], [])
+    def test_ward_list_delegates_to_retired_ward (self) -> None:
+        response = self.client.get("/api/root-admin/urban-wards")
+        self.assertEqual(response.status_code, 404)
 
     def test_list_villages_shape(self) -> None:
         fake = {
@@ -451,10 +394,10 @@ class RootAdminPhase1Tests(unittest.TestCase):
             "total": 1,
         }
         with patch.object(
-            self.geography_svc, "list_localities", AsyncMock(return_value=fake)
+            self.geography_svc, "list_villages", AsyncMock(return_value=fake)
         ):
             res = self.client.get(
-                "/api/root-admin/localities?type=village",
+                "/api/root-admin/villages",
                 headers=self._root_headers(),
             )
         self.assertEqual(res.status_code, 200)

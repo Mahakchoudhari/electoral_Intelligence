@@ -48,10 +48,6 @@ UNSUPPORTED_CHECKS = [
         "reason": "polling_stations.station_code does not exist in the active schema.",
     },
     {
-        "check_id": "BOOTH_URBAN_WARD_MAPPING",
-        "reason": "urban_wards / area_type / ward_id are not available in the active schema.",
-    },
-    {
         "check_id": "BOOTH_HISTORY_LINEAGE",
         "reason": "booth_history is not registered in the active schema.",
     },
@@ -70,7 +66,7 @@ CHECK_CATALOG: list[dict[str, Any]] = [
     {
         "check_id": "BOOTH_MISSING_VILLAGE_LINK",
         "severity": "WARNING",
-        "category": "Missing Locality Mapping",
+        "category": "Missing Village Mapping",
         "entity_type": "election_booth",
         "target_route": "/root-admin/polling/booths",
         "description": "election_booths.village_id IS NULL",

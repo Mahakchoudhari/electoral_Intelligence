@@ -72,7 +72,6 @@ export default function ConstituenciesPage() {
         ...a,
         district_name: a.district_name || `District #${a.district_code}`,
         village_count: a.village_count ?? 0,
-        ward_count: a.ward_count_available === false ? null : a.ward_count,
       })),
   });
 
@@ -151,11 +150,11 @@ export default function ConstituenciesPage() {
     },
     { key: "district_name", label: "District (district_code)", sortable: false },
     {
-      key: "localities",
-      label: "Mapped Localities",
+      key: "villages",
+      label: "Villages",
       render: (row) => (
         <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
-          {row.village_count} villages · {row.ward_count == null ? "—" : row.ward_count} wards
+          {row.village_count} villages
         </span>
       ),
     },

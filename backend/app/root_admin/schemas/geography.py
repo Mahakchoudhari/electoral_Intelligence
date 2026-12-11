@@ -172,67 +172,8 @@ class VillageUpdateIn(BaseModel):
         return cleaned
 
 
-class UrbanWardCreateIn(BaseModel):
-    district_code: int = Field(gt=0)
-    ward_name: str = Field(min_length=1, max_length=200)
-    ward_code: str | None = Field(default=None, max_length=100)
-    ward_name_hi: str | None = Field(default=None, max_length=200)
-    ac_no: int | None = Field(default=None, gt=0)
-    gis_boundary: dict[str, Any] | None = None
-    is_active: bool = True
-
-    @field_validator("ward_name")
-    @classmethod
-    def strip_ward_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("ward_name is required")
-        return cleaned
 
 
-class UrbanWardUpdateIn(BaseModel):
-    ward_name: str | None = Field(default=None, min_length=1, max_length=200)
-    ward_code: str | None = Field(default=None, max_length=100)
-    ward_name_hi: str | None = Field(default=None, max_length=200)
-    ac_no: int | None = Field(default=None, gt=0)
-    clear_ac_no: bool = False
-    clear_ward_code: bool = False
-    clear_ward_name_hi: bool = False
-    clear_gis_boundary: bool = False
-    gis_boundary: dict[str, Any] | None = None
-    is_active: bool | None = None
-    set_ac_no: bool = False
-
-    @field_validator("ward_name")
-    @classmethod
-    def strip_ward_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("ward_name is required")
-        return cleaned
-
-    @model_validator(mode="after")
-    def at_least_one_field(self) -> UrbanWardUpdateIn:
-        touched = any(
-            [
-                self.ward_name is not None,
-                self.ward_code is not None,
-                self.ward_name_hi is not None,
-                self.ac_no is not None,
-                self.clear_ac_no,
-                self.clear_ward_code,
-                self.clear_ward_name_hi,
-                self.clear_gis_boundary,
-                self.gis_boundary is not None,
-                self.is_active is not None,
-                self.set_ac_no,
-            ]
-        )
-        if not touched:
-            raise ValueError("At least one urban ward field must be provided")
-        return self
 
 
 # ---------------------------------------------------------------------------

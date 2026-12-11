@@ -188,13 +188,13 @@ export async function saveConstituency(payload, isEdit = false) {
   });
 }
 
-export async function listLocalities(params = {}) {
-  const query = geographySearchParams({ ...params, type: params.type || "village" });
-  return rootAdminRequest(`/api/root-admin/localities?${query}`);
+export async function listVillages(params = {}) {
+  const query = geographySearchParams(params);
+  return rootAdminRequest(`/api/root-admin/villages?${query}`);
 }
 
-export async function getLocality(villageId) {
-  return rootAdminRequest(`/api/root-admin/localities/${encodeURIComponent(villageId)}`);
+export async function getVillage(villageId) {
+  return rootAdminRequest(`/api/root-admin/villages/${encodeURIComponent(villageId)}`);
 }
 
 export async function saveVillage(payload, isEdit = false) {
@@ -213,7 +213,7 @@ export async function saveVillage(payload, isEdit = false) {
     } else {
       body.village_code = String(payload.village_code).trim();
     }
-    return rootAdminRequest(`/api/root-admin/localities/${encodeURIComponent(villageId)}`, {
+    return rootAdminRequest(`/api/root-admin/villages/${encodeURIComponent(villageId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     });
@@ -221,7 +221,7 @@ export async function saveVillage(payload, isEdit = false) {
 
   const acNo = Number(payload.ac_no);
   if (!acNo) throw new Error("ac_no is required.");
-  return rootAdminRequest("/api/root-admin/localities", {
+  return rootAdminRequest("/api/root-admin/villages", {
     method: "POST",
     body: JSON.stringify({
       name,
@@ -232,110 +232,26 @@ export async function saveVillage(payload, isEdit = false) {
   });
 }
 
-export async function listUrbanWards(params = {}) {
-  const search = new URLSearchParams(geographySearchParams(params));
-  if (params.include_inactive) search.set("include_inactive", "true");
-  return rootAdminRequest(`/api/root-admin/urban-wards?${search.toString()}`);
-}
-
-export async function getUrbanWard(wardId) {
-  return rootAdminRequest(`/api/root-admin/urban-wards/${encodeURIComponent(wardId)}`);
-}
-
-export async function saveUrbanWard(payload, isEdit = false) {
-  const wardName = String(payload.ward_name || payload.name || "").trim();
-  if (!wardName) throw new Error("ward_name is required.");
-
-  let gisBoundary = payload.gis_boundary;
-  if (typeof gisBoundary === "string") {
-    const raw = gisBoundary.trim();
-    if (raw) {
-      try {
-        gisBoundary = JSON.parse(raw);
-      } catch {
-        throw new Error("gis_boundary must be valid GeoJSON JSON.");
-      }
-    } else {
-      gisBoundary = undefined;
-    }
-  }
-
-  if (isEdit) {
-    const wardId = Number(payload.ward_id);
-    if (!wardId) throw new Error("ward_id is required for edit.");
-    const body = {
-      ward_name: wardName,
-      is_active: payload.is_active,
-    };
-    if (payload.ward_code === "" || payload.ward_code == null) {
-      body.clear_ward_code = true;
-    } else if (payload.ward_code != null) {
-      body.ward_code = String(payload.ward_code).trim();
-    }
-    if (payload.ward_name_hi === "" || payload.ward_name_hi == null) {
-      body.clear_ward_name_hi = true;
-    } else if (payload.ward_name_hi != null) {
-      body.ward_name_hi = String(payload.ward_name_hi).trim();
-    }
-    if (payload.ac_no === "" || payload.ac_no == null) {
-      body.clear_ac_no = true;
-    } else {
-      body.ac_no = Number(payload.ac_no);
-      body.set_ac_no = true;
-    }
-    if (gisBoundary) body.gis_boundary = gisBoundary;
-    if (payload.clear_gis_boundary) body.clear_gis_boundary = true;
-
-    return rootAdminRequest(`/api/root-admin/urban-wards/${encodeURIComponent(wardId)}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    });
-  }
-
-  const districtCode = Number(payload.district_code);
-  if (!districtCode) throw new Error("district_code is required.");
-  const body = {
-    district_code: districtCode,
-    ward_name: wardName,
-    ward_code: String(payload.ward_code || "").trim() || undefined,
-    ward_name_hi: String(payload.ward_name_hi || "").trim() || undefined,
-    is_active: payload.is_active !== false,
-  };
-  if (payload.ac_no !== "" && payload.ac_no != null) {
-    body.ac_no = Number(payload.ac_no);
-  }
-  if (gisBoundary) body.gis_boundary = gisBoundary;
-
-  return rootAdminRequest("/api/root-admin/urban-wards", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
-/** @deprecated Prefer listDistricts / listConstituencies / listLocalities / listBoundaries */
+/** @deprecated Prefer listDistricts / listConstituencies / listVillages / listBoundaries */
 export async function listGeographyData() {
   // Meta-only page_size=1 requests expose server totals without hydrating large tables.
   const boundariesQuery = geographySearchParams({ page: 1, page_size: 1 });
-  const [districts, constituencies, localities, wards, boundaries] = await Promise.all([
+  const [districts, constituencies, villages, boundaries] = await Promise.all([
     listDistricts({ page: 1, page_size: 1 }),
     listConstituencies({ page: 1, page_size: 1 }),
-    listLocalities({ type: "village", page: 1, page_size: 1 }),
-    listLocalities({ type: "ward", page: 1, page_size: 1 }),
+    listVillages({ page: 1, page_size: 1 }),
     rootAdminRequest(`/api/root-admin/boundaries?${boundariesQuery}`),
   ]);
   return {
     states: districts.states || [],
     districts: districts.items || [],
     acs: constituencies.items || [],
-    villages: localities.items || [],
-    urbanWards: wards.items || [],
-    urbanWardsAvailable: wards.available !== false,
+    villages: villages.items || [],
     villageBoundaries: boundaries.items || [],
     totals: {
       districts: Number(districts.total || 0),
       constituencies: Number(constituencies.total || 0),
-      villages: Number(localities.total || 0),
-      urbanWards: Number(wards.total || 0),
+      villages: Number(villages.total || 0),
       boundaries: Number(boundaries.total || 0),
     },
     boundaryCsvMatches: [],

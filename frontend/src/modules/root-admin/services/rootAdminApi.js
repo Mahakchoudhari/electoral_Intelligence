@@ -40,12 +40,9 @@ export {
   getConstituency,
   updateConstituency,
   saveConstituency,
-  listLocalities,
-  getLocality,
+  listVillages,
+  getVillage,
   saveVillage,
-  listUrbanWards,
-  getUrbanWard,
-  saveUrbanWard,
 } from "./api/geographyApi.js";
 
 export {

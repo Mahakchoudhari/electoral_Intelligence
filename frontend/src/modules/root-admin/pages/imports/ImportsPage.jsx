@@ -183,7 +183,9 @@ export default function ImportsPage() {
       village: parsed.headers.includes("village") ? "village" : "",
       station_name: parsed.headers.includes("station_name")
         ? "station_name"
-        : parsed.headers.includes("station_name_raw")
+        : parsed.headers.includes("booth_name")
+          ? "booth_name"
+          : parsed.headers.includes("station_name_raw")
           ? "station_name_raw"
           : "",
       electors: parsed.headers.includes("electors") ? "electors" : "",
@@ -230,6 +232,13 @@ export default function ImportsPage() {
         votes_polled: String(row[columnMap.votes_polled] ?? "").trim() || null,
         valid_votes: String(row[columnMap.valid_votes] ?? "").trim() || null,
         source_line: sourceLine,
+        source_metadata: { ...row },
+        votes_bjp: row.votes_bjp ?? row.votes_BJP ?? null,
+        votes_rld: row.votes_rld ?? row.votes_RLD ?? null,
+        votes_other_nota: row.votes_other_nota ?? null,
+        votes_itemised: row.votes_itemised ?? null,
+        share_bjp: row.share_bjp ?? row.share_BJP ?? null,
+        share_rld: row.share_rld ?? row.share_RLD ?? null,
       };
     });
   }, [rawRows, columnMap]);

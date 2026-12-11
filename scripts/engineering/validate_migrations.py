@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = ROOT / "packages/electoral_db/alembic.ini"
-EXPECTED_HEAD = "legacy_20261210_05"
+EXPECTED_HEAD = "legacy_20261211_06"
 EXPECTED_BASELINE = "legacy_20261210_01"
 SYNTHETIC_URL = "postgresql://localhost/electoral_intelligence"
 

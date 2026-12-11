@@ -1,7 +1,7 @@
 /**
  * Polling stations & election booths — live Root Admin APIs.
  *
- * Schema-aligned fields only: no station_code, address, area_type, ward_id,
+ * Schema-aligned fields only: no station_code, address,
  * or booth_history. Server-side pagination is required (59k+ stations).
  */
 
@@ -175,8 +175,5 @@ export async function listPollingData(params = {}) {
     boothHistory: [],
     boothHistoryAvailable: false,
     boothHistoryReason: booths.schema_notes?.booth_history_unavailable_reason,
-    urbanWards: [],
-    urbanWardsAvailable: false,
-    urbanWardsReason: booths.schema_notes?.ward_unavailable_reason,
   };
 }

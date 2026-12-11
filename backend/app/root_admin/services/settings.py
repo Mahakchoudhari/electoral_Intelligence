@@ -13,7 +13,6 @@ from .imports import SCHEMA_NOTES as IMPORT_NOTES
 # Never include credentials, JWT secrets, connection strings, or env values.
 #
 # Workstream C owns import commit + DQ resolve flags (true when those endpoints work).
-# Workstream A (GIS write / wards) and Workstream B (results corrections) flip their
 # own flags when their endpoints land — leave comments, do not claim their scope.
 CAPABILITIES: dict[str, Any] = {
     "modules": {
@@ -23,7 +22,6 @@ CAPABILITIES: dict[str, Any] = {
             "districts": {"read": True, "create": True, "update": True},
             "constituencies": {"read": True, "create": True, "update": True},
             "villages": {"read": True, "create": True, "update": True},
-            "urban_wards": {"available": True},
         },
         # GIS Studio: create/patch/validate/versions/rollback/export/import + snap/split/merge.
         "gis_boundaries": {

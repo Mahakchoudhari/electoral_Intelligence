@@ -261,7 +261,6 @@ class RootAdminPhase3PollingTests(unittest.TestCase):
                     "village_name": None,
                     "locality_name": "Unmapped locality",
                     "area_type_available": False,
-                    "ward_id_available": False,
                     "booth_history_available": False,
                 }
             ],
@@ -270,7 +269,6 @@ class RootAdminPhase3PollingTests(unittest.TestCase):
             "total": 1,
             "schema_notes": {
                 "area_type_available": False,
-                "ward_id_available": False,
                 "booth_history_available": False,
                 "booth_no_type": "TEXT",
             },
@@ -285,7 +283,6 @@ class RootAdminPhase3PollingTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["items"][0]["booth_no"], "12A")
-        self.assertFalse(body["schema_notes"]["ward_id_available"])
         self.assertEqual(body["schema_notes"]["booth_no_type"], "TEXT")
 
     def test_update_election_booth_mapping_only(self) -> None:

@@ -23,6 +23,8 @@ from electoral_db.models import (
     ElectionBooths,
     Elections,
     ImportBatches,
+    RootAdminAuditLogs,
+    Villages,
     StagingElectionCsv,
 )
 
@@ -474,6 +476,9 @@ async def create_import_batch(
         raise ValueError(f"Upload limited to {UPLOAD_MAX_ROWS} rows per batch.")
 
     source_file = _sanitize_source_file(source_file)
+    source_lines = [int(row.get("source_line") or index + 2) for index, row in enumerate(rows)]
+    if len(source_lines) != len(set(source_lines)):
+        raise ValueError("source_line must identify a unique original row within a batch.")
 
     if election_id is not None:
         exists = (
@@ -548,6 +553,7 @@ async def create_import_batch(
         entity_type="import_batch",
         entity_id=int(batch.batch_id),
         updated_value={
+            "source_rows": rows,
             "entity_label": source_file,
             "election_id": election_id,
             "row_count": len(rows),
@@ -618,17 +624,13 @@ async def validate_import_batch(
         booth_no = (row.booth_no or "").strip()
         if not ac_no or ac_no not in known_acs:
             errors.append(f'Missing relationship: ac_no "{ac_no or "blank"}" not found')
-        booth_int = None
-        try:
-            booth_int = int(booth_no) if booth_no else None
-        except ValueError:
-            booth_int = None
-        if booth_int is None or booth_int <= 0:
-            errors.append("Invalid booth_no (must be > 0)")
+        # Booth identifiers are TEXT in the legacy schema (including suffixes).
+        if not booth_no:
+            errors.append("Invalid booth_no (required)")
         else:
-            key = f"{ac_no}:{booth_int}"
+            key = f"{ac_no}:{booth_no}"
             if key in seen_booths:
-                errors.append(f"Duplicate booth_no #{booth_int} in AC {ac_no}")
+                errors.append(f'Duplicate booth_no "{booth_no}" in AC {ac_no}')
             seen_booths.add(key)
 
         electors = _parse_nonneg_int(row.electors, "electors", errors)
@@ -919,6 +921,16 @@ async def commit_import_batch(
         if v is not None
     }
 
+    source_payload = (await session.execute(
+        select(RootAdminAuditLogs.updated_value).where(
+            RootAdminAuditLogs.action == "IMPORT_BATCH_UPLOAD",
+            RootAdminAuditLogs.entity_type == "import_batch",
+            RootAdminAuditLogs.entity_id == str(batch_id),
+        ).order_by(RootAdminAuditLogs.audit_id.desc()).limit(1)
+    )).scalar_one_or_none()
+    source_rows = (source_payload or {}).get("source_rows", [])
+    source_by_line = {int(r.get("source_line") or i + 2): r.get("source_metadata", {}) for i, r in enumerate(source_rows)}
+
     # Re-validate before writing.
     seen_booths: set[str] = set()
     prepared: list[dict[str, Any]] = []
@@ -954,6 +966,20 @@ async def commit_import_batch(
         if votes_polled is not None and valid_votes is not None and valid_votes > votes_polled:
             errors.append("valid_votes exceeds votes_polled")
 
+        extra_results = {}
+        source = source_by_line.get(int(row.source_line or 0), {})
+        for party, aliases in {
+            "samajwadi": ("samajwadi", "SP"), "bsp": ("bsp", "BSP"),
+            "inc": ("inc", "INC"), "aap": ("aap", "AAP"),
+            "aimim": ("aimim", "AIMIM"), "ind": ("ind", "IND"),
+            "nota": ("nota", "NOTA"), "asp": ("asp", "ASP"),
+        }.items():
+            for prefix in ("votes", "share"):
+                value = next((source[f"{prefix}_{alias}"] for alias in aliases if source.get(f"{prefix}_{alias}") not in (None, "")), None)
+                if value is not None:
+                    key = f"{prefix}_{party}"
+                    extra_results[key] = _parse_nonneg_int(value, key, errors) if prefix == "votes" else _parse_optional_decimal(value)
+
         if errors:
             row_errors.append(
                 {
@@ -972,6 +998,8 @@ async def commit_import_batch(
                 "booth_no": booth_raw,
                 "source_file": row.source_file,
                 "source_line": int(row.source_line) if row.source_line is not None else None,
+                "village_name": (row.village or "").strip() or None,
+                "extra_results": extra_results,
                 "electors": electors,
                 "votes_polled": votes_polled,
                 "valid_votes": valid_votes,
@@ -996,7 +1024,22 @@ async def commit_import_batch(
     results_upserted = 0
 
     try:
+        for ac_no in sorted({item["ac_no"] for item in prepared}):
+            await session.execute(select(func.pg_advisory_xact_lock(764113, ac_no)))
         for item in prepared:
+            village_id = None
+            if item["village_name"]:
+                village_id = (await session.execute(
+                    select(Villages.village_id).where(
+                        Villages.ac_no == item["ac_no"],
+                        Villages.name == item["village_name"],
+                    )
+                )).scalar_one_or_none()
+                if village_id is None:
+                    village = Villages(ac_no=item["ac_no"], name=item["village_name"])
+                    session.add(village)
+                    await session.flush()
+                    village_id = int(village.village_id)
             existing_booth = (
                 await session.execute(
                     select(ElectionBooths)
@@ -1016,6 +1059,7 @@ async def commit_import_batch(
                     booth_no=item["booth_no"],
                     source_file=item["source_file"],
                     source_line=item["source_line"],
+                    village_id=village_id,
                 )
                 session.add(booth)
                 await session.flush()
@@ -1023,6 +1067,10 @@ async def commit_import_batch(
                 booths_created += 1
             else:
                 booth_id = int(existing_booth.booth_id)
+                if existing_booth.village_id is not None and village_id is not None and existing_booth.village_id != village_id:
+                    raise ValueError("Import would change an existing village mapping; review source first.")
+                if existing_booth.village_id is None and village_id is not None:
+                    existing_booth.village_id = village_id
                 # Preserve identity; refresh provenance only when blank.
                 if existing_booth.source_file is None and item["source_file"]:
                     existing_booth.source_file = item["source_file"]
@@ -1049,19 +1097,16 @@ async def commit_import_batch(
                         votes_other_nota=item["votes_other_nota"],
                         share_bjp=item["share_bjp"],
                         share_rld=item["share_rld"],
+                        **item["extra_results"],
                     )
                 )
             else:
-                existing_result.electors = item["electors"]
-                existing_result.votes_polled = item["votes_polled"]
-                existing_result.valid_votes = item["valid_votes"]
-                existing_result.votes_bjp = item["votes_bjp"]
-                existing_result.votes_rld = item["votes_rld"]
-                existing_result.votes_other_nota = item["votes_other_nota"]
-                if item["share_bjp"] is not None:
-                    existing_result.share_bjp = item["share_bjp"]
-                if item["share_rld"] is not None:
-                    existing_result.share_rld = item["share_rld"]
+                # Historical results require the dedicated audited correction workflow.
+                values = {field: item[field] for field in ("electors", "votes_polled", "valid_votes", "votes_bjp", "votes_rld", "votes_other_nota", "share_bjp", "share_rld")}
+                values.update(item["extra_results"])
+                for field, incoming in values.items():
+                    if incoming is not None and getattr(existing_result, field) != incoming:
+                        raise ValueError("Import would change historical election results; use audited corrections.")
             results_upserted += 1
 
         now = datetime.now(timezone.utc)
@@ -1069,8 +1114,9 @@ async def commit_import_batch(
         batch_row.total_rows = len(staging)
         batch_row.valid_rows = len(prepared)
         batch_row.error_rows = 0
-        batch_row.warning_rows = 0
-        batch_row.error_summary = None
+        unmatched = [{"source_file": item["source_file"], "source_line": item["source_line"], "ac_no": item["ac_no"], "booth_no": item["booth_no"]} for item in prepared if not item["village_name"]]
+        batch_row.warning_rows = len(unmatched)
+        batch_row.error_summary = {"unmapped_villages": unmatched} if unmatched else None
         batch_row.committed_at = now
         batch_row.committed_by_root_admin_id = int(acting_root_admin["root_admin_id"])
         batch_row.updated_at = now

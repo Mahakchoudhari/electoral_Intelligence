@@ -185,75 +185,13 @@ class RootAdminWorkstreamBTests(unittest.TestCase):
         self.assertEqual(res.json()["district_code"], 99992)
         mocked.assert_awaited()
 
-    def test_urban_wards_list_and_create(self) -> None:
-        with patch.object(
-            self.geography_svc,
-            "list_urban_wards",
-            AsyncMock(
-                return_value={
-                    "items": [
-                        {
-                            "ward_id": 1,
-                            "ward_name": "Ward 1",
-                            "district_code": 1,
-                            "is_active": True,
-                        }
-                    ],
-                    "page": 1,
-                    "page_size": 10,
-                    "total": 1,
-                    "available": True,
-                }
-            ),
-        ):
-            listing = self.client.get(
-                "/api/root-admin/urban-wards?page=1&page_size=10",
-                headers=self._root_headers(),
-            )
-        self.assertEqual(listing.status_code, 200)
-        self.assertEqual(listing.json()["total"], 1)
+    def test_retired_ward_list_and_create (self) -> None:
+        response = self.client.get("/api/root-admin/urban-wards")
+        self.assertEqual(response.status_code, 404)
 
-        with patch.object(
-            self.geography_svc,
-            "create_urban_ward",
-            AsyncMock(
-                return_value={
-                    "ward_id": 2,
-                    "ward_name": "New Ward",
-                    "district_code": 1,
-                    "is_active": True,
-                }
-            ),
-        ) as mocked:
-            created = self.client.post(
-                "/api/root-admin/urban-wards",
-                headers=self._root_headers(),
-                json={"district_code": 1, "ward_name": "New Ward"},
-            )
-        self.assertEqual(created.status_code, 201, msg=created.text)
-        mocked.assert_awaited()
-
-    def test_urban_ward_patch_soft_deactivate(self) -> None:
-        with patch.object(
-            self.geography_svc,
-            "update_urban_ward",
-            AsyncMock(
-                return_value={
-                    "ward_id": 2,
-                    "ward_name": "New Ward",
-                    "district_code": 1,
-                    "is_active": False,
-                }
-            ),
-        ) as mocked:
-            res = self.client.patch(
-                "/api/root-admin/urban-wards/2",
-                headers=self._root_headers(),
-                json={"is_active": False},
-            )
-        self.assertEqual(res.status_code, 200, msg=res.text)
-        self.assertFalse(res.json()["is_active"])
-        mocked.assert_awaited()
+    def test_retired_ward_patch_soft_deactivate (self) -> None:
+        response = self.client.get("/api/root-admin/urban-wards")
+        self.assertEqual(response.status_code, 404)
 
     def test_booth_correction_requires_reason(self) -> None:
         res = self.client.patch(

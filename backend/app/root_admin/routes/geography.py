@@ -1,4 +1,4 @@
-"""Root Admin districts, constituencies, localities, and urban wards HTTP routes."""
+"""Root Admin districts, constituencies, villages HTTP routes."""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ from ..schemas import (
     ConstituencyUpdateIn,
     DistrictCreateIn,
     DistrictUpdateIn,
-    UrbanWardCreateIn,
-    UrbanWardUpdateIn,
     VillageCreateIn,
     VillageUpdateIn,
 )
@@ -182,47 +180,43 @@ async def patch_constituency(
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
-@router.get("/localities")
-async def list_localities(
+@router.get("/villages")
+async def list_villages(
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
-    type: str = Query(default="village", pattern="^(village|ward)$"),
     q: str | None = Query(default=None, max_length=100),
     ac_no: int | None = Query(default=None),
     district_code: int | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
-    include_inactive: bool = Query(default=False),
 ) -> dict[str, Any]:
     try:
-        return await geography_service.list_localities(
+        return await geography_service.list_villages(
             session,
-            type=type,
             q=q,
             ac_no=ac_no,
             district_code=district_code,
             page=page,
             page_size=page_size,
-            include_inactive=include_inactive,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/localities/{village_id}")
-async def get_locality(
+@router.get("/villages/{village_id}")
+async def get_village(
     village_id: int,
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
-    detail = await geography_service.get_locality(session, village_id)
+    detail = await geography_service.get_village(session, village_id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Village village_id={village_id} was not found.")
     return detail
 
 
-@router.post("/localities", status_code=201)
-async def create_locality(
+@router.post("/villages", status_code=201)
+async def create_village(
     payload: VillageCreateIn,
     root_admin: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
@@ -240,8 +234,8 @@ async def create_locality(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.patch("/localities/{village_id}")
-async def patch_locality(
+@router.patch("/villages/{village_id}")
+async def patch_village(
     village_id: int,
     payload: VillageUpdateIn,
     root_admin: dict[str, Any] = Depends(require_root_admin),
@@ -262,89 +256,3 @@ async def patch_locality(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/urban-wards")
-async def list_urban_wards(
-    _: dict[str, Any] = Depends(require_root_admin),
-    session: AsyncSession = Depends(get_database_session),
-    q: str | None = Query(default=None, max_length=100),
-    district_code: int | None = Query(default=None),
-    ac_no: int | None = Query(default=None),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=100),
-    include_inactive: bool = Query(default=False),
-) -> dict[str, Any]:
-    return await geography_service.list_urban_wards(
-        session,
-        q=q,
-        district_code=district_code,
-        ac_no=ac_no,
-        page=page,
-        page_size=page_size,
-        include_inactive=include_inactive,
-    )
-
-
-@router.get("/urban-wards/{ward_id}")
-async def get_urban_ward(
-    ward_id: int,
-    _: dict[str, Any] = Depends(require_root_admin),
-    session: AsyncSession = Depends(get_database_session),
-) -> dict[str, Any]:
-    detail = await geography_service.get_urban_ward(session, ward_id)
-    if detail is None:
-        raise HTTPException(status_code=404, detail=f"Urban ward ward_id={ward_id} was not found.")
-    return detail
-
-
-@router.post("/urban-wards", status_code=201)
-async def create_urban_ward(
-    payload: UrbanWardCreateIn,
-    root_admin: dict[str, Any] = Depends(require_root_admin),
-    session: AsyncSession = Depends(get_database_session),
-) -> dict[str, Any]:
-    try:
-        return await geography_service.create_urban_ward(
-            session,
-            acting_root_admin=root_admin,
-            district_code=payload.district_code,
-            ward_name=payload.ward_name,
-            ward_code=payload.ward_code,
-            ward_name_hi=payload.ward_name_hi,
-            ac_no=payload.ac_no,
-            gis_boundary=payload.gis_boundary,
-            is_active=payload.is_active,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.patch("/urban-wards/{ward_id}")
-async def patch_urban_ward(
-    ward_id: int,
-    payload: UrbanWardUpdateIn,
-    root_admin: dict[str, Any] = Depends(require_root_admin),
-    session: AsyncSession = Depends(get_database_session),
-) -> dict[str, Any]:
-    try:
-        return await geography_service.update_urban_ward(
-            session,
-            acting_root_admin=root_admin,
-            ward_id=ward_id,
-            ward_name=payload.ward_name,
-            ward_code=payload.ward_code,
-            ward_name_hi=payload.ward_name_hi,
-            ac_no=payload.ac_no,
-            clear_ac_no=payload.clear_ac_no,
-            clear_ward_code=payload.clear_ward_code,
-            clear_ward_name_hi=payload.clear_ward_name_hi,
-            clear_gis_boundary=payload.clear_gis_boundary,
-            gis_boundary=payload.gis_boundary,
-            is_active=payload.is_active,
-            set_ac_no=payload.set_ac_no or payload.ac_no is not None,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc

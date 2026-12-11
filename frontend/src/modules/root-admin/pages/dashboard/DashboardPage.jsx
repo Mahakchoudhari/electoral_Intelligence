@@ -26,7 +26,6 @@ export default function DashboardPage() {
   const [topIssuesLoading, setTopIssuesLoading] = useState(false);
 
   const m = data?.metrics || {};
-  const wardsAvailable = m.urbanWardsAvailable !== false && data?.availability?.urbanWards !== false;
   const qualityAvailable = m.qualityAvailable === true || data?.availability?.dataQuality === true;
 
   useEffect(() => {
@@ -127,13 +126,13 @@ export default function DashboardPage() {
 
         <div className="ra-stat-card">
           <div className="ra-stat-label">
-            <span>Villages & Wards</span>
+            <span>Villages</span>
             <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">{m.villages || 0}</div>
           <div className="ra-stat-meta">
             {m.villages} villages ·{" "}
-            {wardsAvailable ? `${m.urbanWards} urban wards` : "urban wards unavailable"} · {m.boundaries} GIS parcels
+            {m.boundaries} GIS parcels
           </div>
         </div>
 

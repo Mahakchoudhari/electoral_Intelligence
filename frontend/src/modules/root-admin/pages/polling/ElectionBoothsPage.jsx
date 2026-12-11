@@ -11,7 +11,7 @@ import {
   listConstituencies,
   listElectionBooths,
   listElectionOptions,
-  listLocalities,
+  listVillages,
   listPollingStations,
   saveElectionBooth,
 } from "../../services/rootAdminApi.js";
@@ -99,8 +99,8 @@ export default function ElectionBoothsPage() {
       const [stations, villages] = await Promise.all([
         fetchCatalogPages(listPollingStations, { ac_no: acNo }, { maxItems: 500, maxPages: 5 }),
         fetchCatalogPages(
-          listLocalities,
-          { type: "village", ac_no: acNo },
+          listVillages,
+          {  ac_no: acNo },
           { maxItems: 500, maxPages: 5 }
         ),
       ]);
@@ -161,7 +161,6 @@ export default function ElectionBoothsPage() {
 
   const unavailableBanner = useMemo(() => {
     const notes = [];
-    if (schemaNotes?.ward_unavailable_reason) notes.push(schemaNotes.ward_unavailable_reason);
     if (schemaNotes?.booth_history_unavailable_reason) {
       notes.push(schemaNotes.booth_history_unavailable_reason);
     }
@@ -202,12 +201,12 @@ export default function ElectionBoothsPage() {
       render: (r) => r.ac_name || `AC ${r.ac_no}`,
     },
     {
-      key: "locality_name",
-      label: "Village locality",
+      key: "village_name",
+      label: "Village",
       render: (r) =>
         r.village_id != null ? (
           <span>
-            {r.village_name || r.locality_name}{" "}
+            {r.village_name || "Unmapped village"}{" "}
             <span className="ra-code">#{r.village_id}</span>
           </span>
         ) : (
@@ -245,7 +244,7 @@ export default function ElectionBoothsPage() {
           <p>
             Election-specific booth numbers (<span className="ra-code">election_booths</span>) linked
             to elections, polling stations, and villages. <span className="ra-code">booth_no</span> is
-            TEXT; urban wards and booth lineage are unavailable in the active schema.
+            TEXT. Booth lineage is unavailable in the active schema.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -445,8 +444,7 @@ export default function ElectionBoothsPage() {
         </div>
 
         <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
-          Urban ward mapping is unavailable ({schemaNotes?.ward_unavailable_reason || "no urban_wards table"}
-          ). area_type and station_name_override are not stored in the active schema.
+          Village mappings are scoped to the booth’s constituency.
         </p>
       </FormDrawer>
     </div>

@@ -1,9 +1,9 @@
-"""Root Admin geography services — districts, constituencies, localities, urban wards.
+"""Root Admin geography services — districts, constituencies, villages.
 
 Constraints:
 - District CREATE requires a valid MultiPolygon gis_boundary (NOT NULL).
 - Village edit must not reassign ac_no.
-- Urban wards soft-deactivate via is_active (no hard delete).
+- Village identifiers and AC assignments remain stable.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from sqlalchemy import String, and_, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from electoral_db.models import Ac, Districts, ElectionBooths, UrbanWards, Villages
+from electoral_db.models import Ac, Districts, ElectionBooths, Villages
 
 from .audit import record_admin_audit
 
@@ -166,8 +166,8 @@ async def list_districts(
         .group_by(Ac.district_code)
         .subquery()
     )
-    locality_count_sq = (
-        select(Ac.district_code, func.count(Villages.village_id).label("locality_count"))
+    village_count_sq = (
+        select(Ac.district_code, func.count(Villages.village_id).label("village_count"))
         .select_from(Ac)
         .join(Villages, Villages.ac_no == Ac.ac_no, isouter=True)
         .group_by(Ac.district_code)
@@ -183,11 +183,11 @@ async def list_districts(
             Districts.state_name,
             _has_geometry_expr(Districts.gis_boundary).label("has_geometry"),
             func.coalesce(ac_count_sq.c.ac_count, 0).label("ac_count"),
-            func.coalesce(locality_count_sq.c.locality_count, 0).label("locality_count"),
+            func.coalesce(village_count_sq.c.village_count, 0).label("village_count"),
         )
         .select_from(Districts)
         .outerjoin(ac_count_sq, ac_count_sq.c.district_code == Districts.district_code)
-        .outerjoin(locality_count_sq, locality_count_sq.c.district_code == Districts.district_code)
+        .outerjoin(village_count_sq, village_count_sq.c.district_code == Districts.district_code)
     )
     if filters:
         base = base.where(and_(*filters))
@@ -232,7 +232,7 @@ async def list_districts(
             "state_name": row["state_name"] or (f"State #{row['state_code']}" if row["state_code"] else None),
             "has_geometry": bool(row["has_geometry"]),
             "ac_count": int(row["ac_count"] or 0),
-            "locality_count": int(row["locality_count"] or 0),
+            "village_count": int(row["village_count"] or 0),
             "gis_boundary": None,
         }
         for row in rows
@@ -265,7 +265,7 @@ async def get_district(
     ac_count = await _scalar_count(
         session, select(func.count()).select_from(Ac).where(Ac.district_code == district_code)
     )
-    locality_count = await _scalar_count(
+    village_count = await _scalar_count(
         session,
         select(func.count())
         .select_from(Villages)
@@ -300,7 +300,7 @@ async def get_district(
         "state_name": row["state_name"],
         "has_geometry": bool(row["has_geometry"]),
         "ac_count": ac_count,
-        "locality_count": locality_count,
+        "village_count": village_count,
         "gis_boundary": gis_boundary,
     }
 
@@ -513,12 +513,6 @@ async def list_constituencies(
         .group_by(ElectionBooths.ac_no)
         .subquery()
     )
-    ward_count_sq = (
-        select(UrbanWards.ac_no, func.count().label("ward_count"))
-        .where(UrbanWards.is_active.is_(True), UrbanWards.ac_no.is_not(None))
-        .group_by(UrbanWards.ac_no)
-        .subquery()
-    )
 
     base = (
         select(
@@ -532,13 +526,11 @@ async def list_constituencies(
             # List path skips ST_AsGeoJSON(location); detail endpoint still returns it.
             func.coalesce(village_count_sq.c.village_count, 0).label("village_count"),
             func.coalesce(booth_count_sq.c.booth_count, 0).label("booth_count"),
-            func.coalesce(ward_count_sq.c.ward_count, 0).label("ward_count"),
         )
         .select_from(Ac)
         .outerjoin(Districts, Districts.district_code == Ac.district_code)
         .outerjoin(village_count_sq, village_count_sq.c.ac_no == Ac.ac_no)
         .outerjoin(booth_count_sq, booth_count_sq.c.ac_no == Ac.ac_no)
-        .outerjoin(ward_count_sq, ward_count_sq.c.ac_no == Ac.ac_no)
     )
     if filters:
         base = base.where(and_(*filters))
@@ -567,8 +559,6 @@ async def list_constituencies(
                 "location": None,
                 "village_count": int(row["village_count"] or 0),
                 "booth_count": int(row["booth_count"] or 0),
-                "ward_count": int(row["ward_count"] or 0),
-                "ward_count_available": True,
             }
         )
 
@@ -586,12 +576,6 @@ async def get_constituency(
     )
     booth_count = await _scalar_count(
         session, select(func.count()).select_from(ElectionBooths).where(ElectionBooths.ac_no == ac_no)
-    )
-    ward_count = await _scalar_count(
-        session,
-        select(func.count())
-        .select_from(UrbanWards)
-        .where(UrbanWards.ac_no == ac_no, UrbanWards.is_active.is_(True)),
     )
     cols = [
         Ac.ac_no,
@@ -629,8 +613,6 @@ async def get_constituency(
         "location": location,
         "village_count": village_count,
         "booth_count": booth_count,
-        "ward_count": ward_count,
-        "ward_count_available": True,
     }
 
 
@@ -804,43 +786,19 @@ async def update_constituency(
 
 
 # ---------------------------------------------------------------------------
-# Localities (villages + urban wards)
+# Villages
 # ---------------------------------------------------------------------------
 
 
-async def list_localities(
+async def list_villages(
     session: AsyncSession,
     *,
-    type: str = "village",
     q: str | None = None,
     ac_no: int | None = None,
     district_code: int | None = None,
     page: int = 1,
     page_size: int = 50,
-    include_inactive: bool = False,
 ) -> dict[str, Any]:
-    locality_type = (type or "village").strip().lower()
-    if locality_type == "ward":
-        wards = await list_urban_wards(
-            session,
-            q=q,
-            ac_no=ac_no,
-            district_code=district_code,
-            page=page,
-            page_size=page_size,
-            include_inactive=include_inactive,
-        )
-        return {
-            "available": True,
-            "items": wards["items"],
-            "page": wards["page"],
-            "page_size": wards["page_size"],
-            "total": wards["total"],
-            "type": "ward",
-        }
-    if locality_type != "village":
-        raise ValueError("type must be 'village' or 'ward'")
-
     page, page_size = _clamp_page(page, page_size)
     filters = []
     if q:
@@ -912,7 +870,6 @@ async def list_localities(
             "village_lgd": None,
             "habitation_status": None,
             "identity_disambiguator": None,
-            "type": "village",
         }
         for row in rows
     ]
@@ -922,11 +879,10 @@ async def list_localities(
         "page": page,
         "page_size": page_size,
         "total": total,
-        "type": "village",
     }
 
 
-async def get_locality(session: AsyncSession, village_id: int) -> dict[str, Any] | None:
+async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] | None:
     booth_count = await _scalar_count(
         session,
         select(func.count()).select_from(ElectionBooths).where(ElectionBooths.village_id == village_id),
@@ -965,7 +921,6 @@ async def get_locality(session: AsyncSession, village_id: int) -> dict[str, Any]
         "village_lgd": None,
         "habitation_status": None,
         "identity_disambiguator": None,
-        "type": "village",
     }
 
 
@@ -1012,7 +967,7 @@ async def create_village(
     )
     session.add(record)
     await session.flush()
-    after = await get_locality(session, int(record.village_id))
+    after = await get_village(session, int(record.village_id))
     assert after is not None
     await record_admin_audit(
         session,
@@ -1028,7 +983,7 @@ async def create_village(
             "village_code": code,
             "entity_label": f"{cleaned} (AC {ac_no})",
         },
-        reason="Created village locality",
+        reason="Created village",
     )
     await session.commit()
     return after
@@ -1101,7 +1056,7 @@ async def update_village(
         record.sentiment = sentiment.strip() or None
 
     await session.flush()
-    after = await get_locality(session, village_id)
+    after = await get_village(session, village_id)
     assert after is not None
     await record_admin_audit(
         session,
@@ -1118,325 +1073,10 @@ async def update_village(
             "sentiment": after["sentiment"],
             "entity_label": f"{after['name']} (AC {after['ac_no']})",
         },
-        reason="Updated village locality",
+        reason="Updated village",
     )
     await session.commit()
     return after
 
 
 # ---------------------------------------------------------------------------
-# Urban wards
-# ---------------------------------------------------------------------------
-
-
-def _urban_ward_item(row: Any) -> dict[str, Any]:
-    return {
-        "ward_id": int(row["ward_id"]),
-        "district_code": int(row["district_code"]),
-        "district_name": row.get("district_name"),
-        "ac_no": int(row["ac_no"]) if row.get("ac_no") is not None else None,
-        "ac_name": row.get("ac_name"),
-        "ward_code": row.get("ward_code"),
-        "ward_name": row["ward_name"],
-        "ward_name_hi": row.get("ward_name_hi"),
-        "is_active": bool(row.get("is_active", True)),
-        "has_geometry": bool(row.get("has_geometry")),
-        "type": "ward",
-        # FE search aliases
-        "ward_no": row.get("ward_code"),
-        "name": row["ward_name"],
-        "municipality": row.get("district_name"),
-    }
-
-
-async def list_urban_wards(
-    session: AsyncSession,
-    *,
-    q: str | None = None,
-    district_code: int | None = None,
-    ac_no: int | None = None,
-    page: int = 1,
-    page_size: int = 50,
-    include_inactive: bool = False,
-) -> dict[str, Any]:
-    page, page_size = _clamp_page(page, page_size)
-    filters = []
-    if not include_inactive:
-        filters.append(UrbanWards.is_active.is_(True))
-    if q:
-        pattern = f"%{q.strip()}%"
-        filters.append(
-            or_(
-                UrbanWards.ward_name.ilike(pattern),
-                UrbanWards.ward_name_hi.ilike(pattern),
-                UrbanWards.ward_code.ilike(pattern),
-                _as_text(UrbanWards.ward_id).ilike(pattern),
-            )
-        )
-    if district_code is not None:
-        filters.append(UrbanWards.district_code == district_code)
-    if ac_no is not None:
-        filters.append(UrbanWards.ac_no == ac_no)
-
-    base = (
-        select(
-            UrbanWards.ward_id,
-            UrbanWards.district_code,
-            UrbanWards.ac_no,
-            UrbanWards.ward_code,
-            UrbanWards.ward_name,
-            UrbanWards.ward_name_hi,
-            UrbanWards.is_active,
-            Districts.name.label("district_name"),
-            Ac.name.label("ac_name"),
-            _has_geometry_expr(UrbanWards.gis_boundary).label("has_geometry"),
-        )
-        .select_from(UrbanWards)
-        .outerjoin(Districts, Districts.district_code == UrbanWards.district_code)
-        .outerjoin(Ac, Ac.ac_no == UrbanWards.ac_no)
-    )
-    if filters:
-        base = base.where(and_(*filters))
-
-    total = await _scalar_count(
-        session, select(func.count()).select_from(base.order_by(None).subquery())
-    )
-    rows = (
-        await session.execute(
-            base.order_by(UrbanWards.ward_id.asc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-    ).mappings().all()
-
-    return {
-        "items": [_urban_ward_item(dict(row)) for row in rows],
-        "page": page,
-        "page_size": page_size,
-        "total": total,
-        "available": True,
-    }
-
-
-async def get_urban_ward(session: AsyncSession, ward_id: int) -> dict[str, Any] | None:
-    row = (
-        await session.execute(
-            select(
-                UrbanWards.ward_id,
-                UrbanWards.district_code,
-                UrbanWards.ac_no,
-                UrbanWards.ward_code,
-                UrbanWards.ward_name,
-                UrbanWards.ward_name_hi,
-                UrbanWards.is_active,
-                Districts.name.label("district_name"),
-                Ac.name.label("ac_name"),
-                _has_geometry_expr(UrbanWards.gis_boundary).label("has_geometry"),
-            )
-            .outerjoin(Districts, Districts.district_code == UrbanWards.district_code)
-            .outerjoin(Ac, Ac.ac_no == UrbanWards.ac_no)
-            .where(UrbanWards.ward_id == ward_id)
-        )
-    ).mappings().first()
-    if row is None:
-        return None
-    return _urban_ward_item(dict(row))
-
-
-async def create_urban_ward(
-    session: AsyncSession,
-    *,
-    acting_root_admin: dict[str, Any],
-    district_code: int,
-    ward_name: str,
-    ward_code: str | None = None,
-    ward_name_hi: str | None = None,
-    ac_no: int | None = None,
-    gis_boundary: dict[str, Any] | None = None,
-    is_active: bool = True,
-) -> dict[str, Any]:
-    cleaned = (ward_name or "").strip()
-    if not cleaned:
-        raise ValueError("ward_name is required.")
-
-    district = (
-        await session.execute(
-            select(Districts.district_code).where(Districts.district_code == district_code)
-        )
-    ).first()
-    if district is None:
-        raise ValueError(f"District district_code={district_code} was not found.")
-
-    if ac_no is not None:
-        ac = (await session.execute(select(Ac.ac_no).where(Ac.ac_no == ac_no))).first()
-        if ac is None:
-            raise ValueError(f"Constituency ac_no={ac_no} was not found.")
-
-    code = (ward_code or "").strip() or None
-    if code:
-        conflict = (
-            await session.execute(
-                select(UrbanWards.ward_id).where(
-                    UrbanWards.district_code == district_code,
-                    UrbanWards.ward_code == code,
-                )
-            )
-        ).first()
-        if conflict is not None:
-            raise ValueError(
-                f'ward_code "{code}" already exists in district_code={district_code}.'
-            )
-
-    geom = None
-    if gis_boundary is not None:
-        geom = await _wkt_from_multipolygon_geojson(
-            session, gis_boundary, field_name="gis_boundary"
-        )
-
-    record = UrbanWards(
-        district_code=district_code,
-        ac_no=ac_no,
-        ward_code=code,
-        ward_name=cleaned,
-        ward_name_hi=(ward_name_hi or "").strip() or None,
-        gis_boundary=geom,
-        is_active=bool(is_active),
-        updated_at=_utc_now(),
-    )
-    session.add(record)
-    await session.flush()
-    after = await get_urban_ward(session, int(record.ward_id))
-    assert after is not None
-    await record_admin_audit(
-        session,
-        acting_root_admin=acting_root_admin,
-        action="URBAN_WARD_CREATE",
-        entity_type="urban_ward",
-        entity_id=after["ward_id"],
-        previous_value=None,
-        updated_value={
-            "ward_id": after["ward_id"],
-            "district_code": district_code,
-            "ward_name": cleaned,
-            "ward_code": code,
-            "ac_no": ac_no,
-            "is_active": after["is_active"],
-            "entity_label": f"{cleaned} (ward {after['ward_id']})",
-        },
-        reason="Created urban ward",
-    )
-    await session.commit()
-    return after
-
-
-async def update_urban_ward(
-    session: AsyncSession,
-    *,
-    acting_root_admin: dict[str, Any],
-    ward_id: int,
-    ward_name: str | None = None,
-    ward_code: str | None = None,
-    ward_name_hi: str | None = None,
-    ac_no: int | None = None,
-    clear_ac_no: bool = False,
-    clear_ward_code: bool = False,
-    clear_ward_name_hi: bool = False,
-    clear_gis_boundary: bool = False,
-    gis_boundary: dict[str, Any] | None = None,
-    is_active: bool | None = None,
-    set_ac_no: bool = False,
-) -> dict[str, Any]:
-    record = (
-        await session.execute(
-            select(UrbanWards).where(UrbanWards.ward_id == ward_id).with_for_update()
-        )
-    ).scalars().first()
-    if record is None:
-        raise LookupError(f"Urban ward ward_id={ward_id} was not found.")
-
-    before = {
-        "ward_id": int(record.ward_id),
-        "district_code": int(record.district_code),
-        "ward_name": record.ward_name,
-        "ward_code": record.ward_code,
-        "ward_name_hi": record.ward_name_hi,
-        "ac_no": int(record.ac_no) if record.ac_no is not None else None,
-        "is_active": bool(record.is_active),
-        "has_geometry": record.gis_boundary is not None,
-    }
-
-    if ward_name is not None:
-        cleaned = ward_name.strip()
-        if not cleaned:
-            raise ValueError("ward_name is required.")
-        record.ward_name = cleaned
-
-    if clear_ward_code:
-        record.ward_code = None
-    elif ward_code is not None:
-        code = ward_code.strip() or None
-        if code:
-            conflict = (
-                await session.execute(
-                    select(UrbanWards.ward_id).where(
-                        UrbanWards.district_code == record.district_code,
-                        UrbanWards.ward_code == code,
-                        UrbanWards.ward_id != ward_id,
-                    )
-                )
-            ).first()
-            if conflict is not None:
-                raise ValueError(
-                    f'ward_code "{code}" already exists in district_code={record.district_code}.'
-                )
-        record.ward_code = code
-
-    if clear_ward_name_hi:
-        record.ward_name_hi = None
-    elif ward_name_hi is not None:
-        record.ward_name_hi = ward_name_hi.strip() or None
-
-    if clear_ac_no:
-        record.ac_no = None
-    elif set_ac_no or ac_no is not None:
-        if ac_no is not None:
-            ac = (await session.execute(select(Ac.ac_no).where(Ac.ac_no == ac_no))).first()
-            if ac is None:
-                raise ValueError(f"Constituency ac_no={ac_no} was not found.")
-        record.ac_no = ac_no
-
-    if clear_gis_boundary:
-        record.gis_boundary = None
-    elif gis_boundary is not None:
-        record.gis_boundary = await _wkt_from_multipolygon_geojson(
-            session, gis_boundary, field_name="gis_boundary"
-        )
-
-    if is_active is not None:
-        record.is_active = bool(is_active)
-
-    record.updated_at = _utc_now()
-    await session.flush()
-    after = await get_urban_ward(session, ward_id)
-    assert after is not None
-    await record_admin_audit(
-        session,
-        acting_root_admin=acting_root_admin,
-        action="URBAN_WARD_UPDATE",
-        entity_type="urban_ward",
-        entity_id=ward_id,
-        previous_value=before,
-        updated_value={
-            "ward_id": after["ward_id"],
-            "district_code": after["district_code"],
-            "ward_name": after["ward_name"],
-            "ward_code": after["ward_code"],
-            "ac_no": after["ac_no"],
-            "is_active": after["is_active"],
-            "has_geometry": after["has_geometry"],
-            "entity_label": f"{after['ward_name']} (ward {ward_id})",
-        },
-        reason="Updated urban ward" if is_active is not False else "Soft-deactivated urban ward",
-    )
-    await session.commit()
-    return after

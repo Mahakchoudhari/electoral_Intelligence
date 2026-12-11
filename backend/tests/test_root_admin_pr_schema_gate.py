@@ -12,7 +12,6 @@ import unittest
 DEFAULT_DB = "postgresql://postgres:postgres@127.0.0.1:55434/legacy_p2_api"
 REQUIRED_TABLES = (
     "village_boundary_versions",
-    "urban_wards",
     "booth_result_corrections",
     "data_quality_resolutions",
 )
@@ -73,14 +72,14 @@ class RootAdminPrSchemaGateTests(unittest.IsolatedAsyncioTestCase):
         if getattr(self, "runtime", None) is not None:
             await self.runtime.dispose()
 
-    async def test_alembic_head_is_legacy_20261210_05(self) -> None:
+    async def test_alembic_head_is_legacy_20261211_06(self) -> None:
         from sqlalchemy import text
 
         async with self.runtime.session() as session:
             row = (
                 await session.execute(text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-        self.assertEqual(row, "legacy_20261210_05")
+        self.assertEqual(row, "legacy_20261211_06")
 
     async def test_ops_tables_and_columns_exist(self) -> None:
         from sqlalchemy import text

@@ -75,7 +75,6 @@ export function geographySearchParams(params = {}) {
   if (params.ac_no != null && params.ac_no !== "" && params.ac_no !== "ALL") {
     search.set("ac_no", String(params.ac_no));
   }
-  if (params.type) search.set("type", params.type);
   if (params.include_inactive) search.set("include_inactive", "true");
   if (params.linked === true) search.set("linked", "true");
   if (params.linked === false) search.set("linked", "false");

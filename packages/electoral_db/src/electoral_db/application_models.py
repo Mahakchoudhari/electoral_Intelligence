@@ -96,7 +96,6 @@ _audit.append_constraint(
 
 for name in (
     "village_boundary_versions",
-    "urban_wards",
     "booth_result_corrections",
     "data_quality_resolutions",
 ):
@@ -109,7 +108,6 @@ NAMES = {
     "root_admins": "RootAdmins",
     "root_admin_audit_logs": "RootAdminAuditLogs",
     "village_boundary_versions": "VillageBoundaryVersions",
-    "urban_wards": "UrbanWards",
     "booth_result_corrections": "BoothResultCorrections",
     "data_quality_resolutions": "DataQualityResolutions",
 }

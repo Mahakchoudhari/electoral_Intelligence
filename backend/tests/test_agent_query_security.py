@@ -50,6 +50,12 @@ class AnalyticalSqlSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("error", blocked)
         self.assertEqual(len(executor.statements), 1)
 
+    async def test_removed_ward_table_is_outside_analytical_scope(self):
+        executor = ReadOnlyExecutor()
+        result = await execute_analytical_sql(executor, "SELECT * FROM urban_wards")
+        self.assertIn("outside the approved", result["error"])
+        self.assertEqual(executor.statements, [])
+
     async def test_multiple_statements_and_unsafe_functions_are_rejected(self):
         executor = ReadOnlyExecutor()
         for query in (

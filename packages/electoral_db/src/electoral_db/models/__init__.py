@@ -1,4 +1,4 @@
-"""Authoritative active ORM registry (27 application tables across domain modules)."""
+"""Authoritative active ORM registry (26 application tables across domain modules)."""
 from ..application_models import *
 
 __all__ = [
@@ -52,8 +52,6 @@ __all__ = [
     'VILLAGE_BOUNDARY_CSV_MATCHES_TABLE',
     'VILLAGE_BOUNDARY_VERSIONS_TABLE',
     'VillageBoundaryVersions',
-    'URBAN_WARDS_TABLE',
-    'UrbanWards',
     'AuthRoles',
     'AUTH_ROLES_TABLE',
     'UserRoleAssignments',
