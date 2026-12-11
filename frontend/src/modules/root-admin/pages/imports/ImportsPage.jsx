@@ -87,7 +87,6 @@ export default function ImportsPage() {
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
   const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [exporting, setExporting] = useState(false);
@@ -125,11 +124,6 @@ export default function ImportsPage() {
   const [commitConfirm, setCommitConfirm] = useState(false);
   const [commitBusy, setCommitBusy] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
   const loadFilterOptions = useEffectEvent(async () => {
     try {
       const data = await listImportFilterOptions();
@@ -151,7 +145,7 @@ export default function ImportsPage() {
     loadFilterOptions();
   }, []);
 
-  const filterKey = `${debouncedSearch}|${statusFilter}|${electionFilter}`;
+  const filterKey = `${search}|${statusFilter}|${electionFilter}`;
   const {
     rows: batches,
     total,
@@ -168,7 +162,7 @@ export default function ImportsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listImportBatches({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         status: statusFilter !== "ALL" ? statusFilter : undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         page: p,
@@ -376,7 +370,7 @@ export default function ImportsPage() {
     setExporting(true);
     try {
       const data = await exportImportBatches({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         status: statusFilter !== "ALL" ? statusFilter : undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         max_rows: 5000,
@@ -692,45 +686,51 @@ export default function ImportsPage() {
         </div>
       </section>
 
-      <FilterBar>
-        <input
-          className="ra-input"
-          placeholder="Search batch id / status / source…"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-        />
-        <select
-          className="ra-select"
-          value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="ALL">All statuses</option>
-          {(filterOptions.statuses || []).map((s) => (
-            <option key={s} value={s}>{s}</option>
-          ))}
-        </select>
-        <select
-          className="ra-select"
-          value={electionFilter}
-          onChange={(e) => {
-            setElectionFilter(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="ALL">All elections</option>
-          {(filterOptions.elections || []).map((e) => (
-            <option key={e.election_id} value={e.election_id}>
-              {e.election_year} · {e.election_name}
-            </option>
-          ))}
-        </select>
-      </FilterBar>
+      <FilterBar
+        search={search}
+        onSearchChange={(v) => {
+          setSearch(v);
+          setPage(1);
+        }}
+        searchPlaceholder="Search batch id / status / source…"
+        onReset={() => {
+          setSearch("");
+          setStatusFilter("ALL");
+          setElectionFilter("ALL");
+          setPage(1);
+        }}
+        filters={[
+          {
+            key: "status",
+            label: "Status",
+            value: statusFilter,
+            onChange: (v) => {
+              setStatusFilter(v);
+              setPage(1);
+            },
+            options: [
+              { value: "ALL", label: "All statuses" },
+              ...(filterOptions.statuses || []).map((s) => ({ value: s, label: s })),
+            ],
+          },
+          {
+            key: "election_id",
+            label: "Election",
+            value: electionFilter,
+            onChange: (v) => {
+              setElectionFilter(v);
+              setPage(1);
+            },
+            options: [
+              { value: "ALL", label: "All elections" },
+              ...(filterOptions.elections || []).map((e) => ({
+                value: String(e.election_id),
+                label: `${e.election_year} · ${e.election_name}`,
+              })),
+            ],
+          },
+        ]}
+      />
 
       <DataTable
         columns={batchColumns}

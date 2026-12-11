@@ -59,7 +59,6 @@ export default function BoundariesPage() {
 
   const [acs, setAcs] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [linkFilter, setLinkFilter] = useState("ALL");
 
@@ -79,11 +78,6 @@ export default function BoundariesPage() {
   const [importBusy, setImportBusy] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  useEffect(() => {
     let active = true;
     fetchCatalogPages(listConstituencies, {})
       .then((data) => {
@@ -97,7 +91,7 @@ export default function BoundariesPage() {
     };
   }, []);
 
-  const filterKey = `${debouncedSearch}|${acFilter}|${linkFilter}`;
+  const filterKey = `${search}|${acFilter}|${linkFilter}`;
   const {
     rows,
     total,
@@ -115,7 +109,7 @@ export default function BoundariesPage() {
       const linked =
         linkFilter === "LINKED" ? true : linkFilter === "UNLINKED" ? false : undefined;
       return listBoundaries({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         linked,
         page: p,
@@ -139,7 +133,6 @@ export default function BoundariesPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setAcFilter("ALL");
     setLinkFilter("ALL");
   };

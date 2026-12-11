@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
@@ -18,7 +18,6 @@ const ELECTION_TYPES = [
 export default function ElectionsPage() {
   const { pushToast } = useRootAdminToast();
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [yearFilter, setYearFilter] = useState("ALL");
 
@@ -34,12 +33,7 @@ export default function ElectionsPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const filterKey = `${debouncedSearch}|${typeFilter}|${yearFilter}`;
+  const filterKey = `${search}|${typeFilter}|${yearFilter}`;
   const {
     rows,
     total,
@@ -56,7 +50,7 @@ export default function ElectionsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listElections({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         election_type: typeFilter !== "ALL" ? typeFilter : undefined,
         election_year: yearFilter !== "ALL" ? yearFilter : undefined,
         page: p,

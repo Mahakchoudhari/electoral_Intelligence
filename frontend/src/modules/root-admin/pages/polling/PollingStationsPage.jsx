@@ -19,7 +19,6 @@ export default function PollingStationsPage() {
   const { pushToast } = useRootAdminToast();
   const [acs, setAcs] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [coordsFilter, setCoordsFilter] = useState("ALL");
 
@@ -36,11 +35,6 @@ export default function PollingStationsPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  useEffect(() => {
     let active = true;
     fetchCatalogPages(listConstituencies, {})
       .then((data) => {
@@ -54,7 +48,7 @@ export default function PollingStationsPage() {
     };
   }, []);
 
-  const filterKey = `${debouncedSearch}|${acFilter}|${coordsFilter}`;
+  const filterKey = `${search}|${acFilter}|${coordsFilter}`;
   const {
     rows,
     total,
@@ -70,7 +64,7 @@ export default function PollingStationsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listPollingStations({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         has_coords: coordsFilter,
         page: p,
@@ -206,7 +200,6 @@ export default function PollingStationsPage() {
         searchPlaceholder="Search station name, ps_id, or AC..."
         onReset={() => {
           setSearch("");
-          setDebouncedSearch("");
           setAcFilter("ALL");
           setCoordsFilter("ALL");
         }}

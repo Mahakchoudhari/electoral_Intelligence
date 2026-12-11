@@ -120,6 +120,65 @@
 .ra-shell button:focus:not(:focus-visible),
 .ra-shell a:focus:not(:focus-visible) { outline: none; }
 
+/* Thin, 50% opacity scrollbars across Root Admin */
+.ra-shell,
+.ra-login,
+.ra-shell *,
+.ra-login * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(35, 78, 75, 0.5) transparent;
+}
+
+.ra-shell::-webkit-scrollbar,
+.ra-login::-webkit-scrollbar,
+.ra-shell *::-webkit-scrollbar,
+.ra-login *::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.ra-shell::-webkit-scrollbar-track,
+.ra-login::-webkit-scrollbar-track,
+.ra-shell *::-webkit-scrollbar-track,
+.ra-login *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ra-shell::-webkit-scrollbar-thumb,
+.ra-login::-webkit-scrollbar-thumb,
+.ra-shell *::-webkit-scrollbar-thumb,
+.ra-login *::-webkit-scrollbar-thumb {
+  background-color: rgba(35, 78, 75, 0.5);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+.ra-shell::-webkit-scrollbar-thumb:hover,
+.ra-login::-webkit-scrollbar-thumb:hover,
+.ra-shell *::-webkit-scrollbar-thumb:hover,
+.ra-login *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(35, 78, 75, 0.7);
+}
+
+.ra-sidebar,
+.ra-sidebar *,
+.ra-sidebar-nav {
+  scrollbar-color: rgba(215, 229, 227, 0.5) transparent;
+}
+
+.ra-sidebar::-webkit-scrollbar-thumb,
+.ra-sidebar *::-webkit-scrollbar-thumb,
+.ra-sidebar-nav::-webkit-scrollbar-thumb {
+  background-color: rgba(215, 229, 227, 0.5);
+}
+
+.ra-sidebar::-webkit-scrollbar-thumb:hover,
+.ra-sidebar *::-webkit-scrollbar-thumb:hover,
+.ra-sidebar-nav::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(215, 229, 227, 0.7);
+}
+
 .ra-sidebar {
   width: var(--ra-sidebar-width);
   flex-shrink: 0;
@@ -441,6 +500,16 @@
   position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
   color: var(--ra-text-muted); pointer-events: none;
 }
+.ra-search-submit {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border: none; border-radius: var(--ra-radius-6);
+  background: var(--ra-accent-soft); color: var(--ra-accent-pressed); cursor: pointer;
+  transition: background var(--ra-duration-fast) ease, color var(--ra-duration-fast) ease;
+}
+.ra-search-submit:hover {
+  background: var(--ra-accent); color: #fff;
+}
 .ra-input, .ra-select, .ra-textarea {
   width: 100%; height: var(--ra-control-height); padding: 0 10px;
   border-radius: var(--ra-radius-6); border: 1px solid var(--ra-border-strong);
@@ -449,6 +518,7 @@
 }
 .ra-textarea { height: auto; padding: 8px 10px; resize: vertical; }
 .ra-search-wrap .ra-input { padding-left: 32px; }
+.ra-search-wrap:has(.ra-search-submit) .ra-input { padding-right: 36px; }
 .ra-select-inline { width: auto; min-width: 145px; }
 .ra-input:focus, .ra-select:focus, .ra-textarea:focus {
   outline: none; border-color: var(--ra-accent); box-shadow: 0 0 0 3px var(--ra-accent-ring);

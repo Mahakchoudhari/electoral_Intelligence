@@ -31,7 +31,6 @@ export default function DataQualityPage() {
   const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [severityFilter, setSeverityFilter] = useState("ALL");
   const [checkIdFilter, setCheckIdFilter] = useState("ALL");
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
@@ -46,11 +45,6 @@ export default function DataQualityPage() {
 
   const [resolutions, setResolutions] = useState(EMPTY_ROWS);
   const [resolutionsTotal, setResolutionsTotal] = useState(0);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
 
   const loadFilterOptions = useEffectEvent(async () => {
     try {
@@ -94,7 +88,7 @@ export default function DataQualityPage() {
     loadResolutions();
   }, []);
 
-  const filterKey = `${debouncedSearch}|${severityFilter}|${checkIdFilter}|${entityTypeFilter}`;
+  const filterKey = `${search}|${severityFilter}|${checkIdFilter}|${entityTypeFilter}`;
   const {
     rows,
     total,
@@ -111,7 +105,7 @@ export default function DataQualityPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listDataQualityIssues({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         severity: severityFilter !== "ALL" ? severityFilter : undefined,
         check_id: checkIdFilter !== "ALL" ? checkIdFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
@@ -176,7 +170,7 @@ export default function DataQualityPage() {
     setExporting(true);
     try {
       const data = await exportDataQualityIssues({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         severity: severityFilter !== "ALL" ? severityFilter : undefined,
         check_id: checkIdFilter !== "ALL" ? checkIdFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
@@ -210,7 +204,6 @@ export default function DataQualityPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setSeverityFilter("ALL");
     setCheckIdFilter("ALL");
     setEntityTypeFilter("ALL");

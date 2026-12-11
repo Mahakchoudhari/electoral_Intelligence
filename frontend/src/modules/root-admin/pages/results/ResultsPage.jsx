@@ -63,7 +63,6 @@ export default function ResultsPage() {
   const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
   const [exporting, setExporting] = useState(false);
@@ -82,11 +81,6 @@ export default function ResultsPage() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
   const loadFilterOptions = useEffectEvent(async () => {
     try {
       const data = await listResultFilterOptions();
@@ -104,7 +98,7 @@ export default function ResultsPage() {
     loadFilterOptions();
   }, []);
 
-  const filterKey = `${debouncedSearch}|${electionFilter}|${acFilter}`;
+  const filterKey = `${search}|${electionFilter}|${acFilter}`;
   const {
     rows,
     total,
@@ -121,7 +115,7 @@ export default function ResultsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listBoothResults({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         page: p,
@@ -176,7 +170,7 @@ export default function ResultsPage() {
     setExporting(true);
     try {
       const data = await exportBoothResults({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         max_rows: 5000,

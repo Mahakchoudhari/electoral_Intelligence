@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
-import FilterBar from "../../components/FilterBar.jsx";
+import FilterBar, { SearchField } from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportJsonFile } from "../../hooks/exportUtils.js";
@@ -21,29 +21,17 @@ export default function AuditLogsPage() {
   const [schemaNotesFromFilters, setSchemaNotesFromFilters] = useState(null);
   const [filterOptions, setFilterOptions] = useState(EMPTY_OPTIONS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [actorFilter, setActorFilter] = useState("ALL");
   const [actionFilter, setActionFilter] = useState("ALL");
   const [outcomeFilter, setOutcomeFilter] = useState("ALL");
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
   const [entityIdFilter, setEntityIdFilter] = useState("");
-  const [debouncedEntityId, setDebouncedEntityId] = useState("");
   const [exporting, setExporting] = useState(false);
 
   const [inspectOpen, setInspectOpen] = useState(false);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [inspectDetail, setInspectDetail] = useState(null);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedEntityId(entityIdFilter.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [entityIdFilter]);
 
   const loadFilterOptions = useEffectEvent(async () => {
     try {
@@ -63,7 +51,7 @@ export default function AuditLogsPage() {
     loadFilterOptions();
   }, []);
 
-  const filterKey = `${debouncedSearch}|${actorFilter}|${actionFilter}|${outcomeFilter}|${entityTypeFilter}|${debouncedEntityId}`;
+  const filterKey = `${search}|${actorFilter}|${actionFilter}|${outcomeFilter}|${entityTypeFilter}|${entityIdFilter}`;
   const {
     rows,
     total,
@@ -80,12 +68,12 @@ export default function AuditLogsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listAuditLogs({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
         action: actionFilter !== "ALL" ? actionFilter : undefined,
         outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
-        entity_id: debouncedEntityId || undefined,
+        entity_id: entityIdFilter || undefined,
         page: p,
         page_size,
       }),
@@ -112,12 +100,12 @@ export default function AuditLogsPage() {
     setExporting(true);
     try {
       const data = await exportAuditLogs({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         acting_username: actorFilter !== "ALL" ? actorFilter : undefined,
         action: actionFilter !== "ALL" ? actionFilter : undefined,
         outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
-        entity_id: debouncedEntityId || undefined,
+        entity_id: entityIdFilter || undefined,
         max_rows: 5000,
       });
       const items = data?.items || [];
@@ -133,13 +121,11 @@ export default function AuditLogsPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setActorFilter("ALL");
     setActionFilter("ALL");
     setOutcomeFilter("ALL");
     setEntityTypeFilter("ALL");
     setEntityIdFilter("");
-    setDebouncedEntityId("");
     setPage(1);
   };
 
@@ -302,19 +288,16 @@ export default function AuditLogsPage() {
           },
         ]}
         actions={(
-          <div className="ra-search-wrap" style={{ minWidth: 160 }}>
-            <input
-              type="search"
-              className="ra-input"
-              value={entityIdFilter}
-              onChange={(e) => {
-                setEntityIdFilter(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Entity ID…"
-              aria-label="Filter by entity_id"
-            />
-          </div>
+          <SearchField
+            value={entityIdFilter}
+            onSubmit={(v) => {
+              setEntityIdFilter(v);
+              setPage(1);
+            }}
+            placeholder="Entity ID…"
+            aria-label="Filter by entity_id"
+            style={{ minWidth: 160, maxWidth: 200, flex: "0 0 auto" }}
+          />
         )}
       />
 

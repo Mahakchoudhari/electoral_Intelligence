@@ -26,7 +26,6 @@ export default function CandidatesPage() {
   const [parties, setParties] = useState(EMPTY_ROWS);
   const [acs, setAcs] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [partyFilter, setPartyFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
@@ -45,11 +44,6 @@ export default function CandidatesPage() {
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
 
   useEffect(() => {
     let active = true;
@@ -75,7 +69,7 @@ export default function CandidatesPage() {
     };
   }, []);
 
-  const filterKey = `${view}|${debouncedSearch}|${electionFilter}|${partyFilter}|${acFilter}`;
+  const filterKey = `${view}|${search}|${electionFilter}|${partyFilter}|${acFilter}`;
   const {
     rows,
     total,
@@ -93,14 +87,14 @@ export default function CandidatesPage() {
     fetcher: ({ page: p, page_size }) => {
       if (view === "candidates") {
         return listCandidates({
-          q: debouncedSearch || undefined,
+          q: search || undefined,
           party_id: partyFilter !== "ALL" ? partyFilter : undefined,
           page: p,
           page_size,
         });
       }
       return listNominations({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         party_id: partyFilter !== "ALL" ? partyFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,

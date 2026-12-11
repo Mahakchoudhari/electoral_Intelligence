@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
@@ -29,7 +29,6 @@ export default function DistrictsPage() {
   const { pushToast } = useRootAdminToast();
 
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -44,12 +43,7 @@ export default function DistrictsPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const filterKey = `${debouncedSearch}|${stateFilter}`;
+  const filterKey = `${search}|${stateFilter}`;
   const {
     rows,
     total,
@@ -66,7 +60,7 @@ export default function DistrictsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listDistricts({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         state_code: stateFilter !== "ALL" ? stateFilter : undefined,
         page: p,
         page_size,
@@ -77,7 +71,6 @@ export default function DistrictsPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setStateFilter("ALL");
   };
 

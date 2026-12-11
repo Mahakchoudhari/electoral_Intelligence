@@ -23,7 +23,6 @@ export default function ElectionBoothsPage() {
   const [acs, setAcs] = useState(EMPTY_ROWS);
   const [elections, setElections] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
 
@@ -41,11 +40,6 @@ export default function ElectionBoothsPage() {
   const [formVillages, setFormVillages] = useState(EMPTY_ROWS);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
 
   useEffect(() => {
     let active = true;
@@ -68,7 +62,7 @@ export default function ElectionBoothsPage() {
     };
   }, []);
 
-  const filterKey = `${debouncedSearch}|${electionFilter}|${acFilter}`;
+  const filterKey = `${search}|${electionFilter}|${acFilter}`;
   const {
     rows,
     total,
@@ -85,7 +79,7 @@ export default function ElectionBoothsPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listElectionBooths({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         page: p,

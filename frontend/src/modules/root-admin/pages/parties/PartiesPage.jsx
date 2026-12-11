@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
@@ -11,7 +11,6 @@ import { listParties, saveParty } from "../../services/rootAdminApi.js";
 export default function PartiesPage() {
   const { pushToast } = useRootAdminToast();
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -19,12 +18,7 @@ export default function PartiesPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const filterKey = debouncedSearch;
+  const filterKey = search;
   const {
     rows,
     total,
@@ -41,7 +35,7 @@ export default function PartiesPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listParties({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         page: p,
         page_size,
       }),

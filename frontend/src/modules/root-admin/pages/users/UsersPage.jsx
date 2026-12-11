@@ -53,7 +53,6 @@ export default function UsersPage() {
   const { pushToast } = useRootAdminToast();
 
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [portalFilter, setPortalFilter] = useState("ALL");
   const [sortKey, setSortKey] = useState("pid");
@@ -76,12 +75,7 @@ export default function UsersPage() {
   const [resetTarget, setResetTarget] = useState(null);
   const [actionBusy, setActionBusy] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const filterKey = `${debouncedSearch}|${statusFilter}|${portalFilter}|${sortKey}|${sortDir}`;
+  const filterKey = `${search}|${statusFilter}|${portalFilter}|${sortKey}|${sortDir}`;
   const {
     rows,
     total,
@@ -97,7 +91,7 @@ export default function UsersPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listUsers({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         status: statusFilter !== "ALL" ? statusFilter : undefined,
         portal: portalFilter !== "ALL" ? portalFilter : undefined,
         sort: sortKey,
@@ -113,7 +107,6 @@ export default function UsersPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setStatusFilter("ALL");
     setPortalFilter("ALL");
     setSelectedIds(new Set());

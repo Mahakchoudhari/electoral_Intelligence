@@ -48,7 +48,6 @@ export default function LocalitiesPage() {
   const [wardsAvailable, setWardsAvailable] = useState(true);
 
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [includeInactive, setIncludeInactive] = useState(false);
 
@@ -63,11 +62,6 @@ export default function LocalitiesPage() {
     () => new Map(acs.map((a) => [a.ac_no, a.name || a.ac_name])),
     [acs]
   );
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
 
   useEffect(() => {
     let active = true;
@@ -87,7 +81,7 @@ export default function LocalitiesPage() {
     };
   }, []);
 
-  const filterKey = `${activeTab}|${debouncedSearch}|${acFilter}|${includeInactive}`;
+  const filterKey = `${activeTab}|${search}|${acFilter}|${includeInactive}`;
   const {
     rows,
     total,
@@ -105,7 +99,7 @@ export default function LocalitiesPage() {
     fetcher: ({ page: p, page_size }) =>
       listLocalities({
         type: activeTab === "wards" ? "ward" : "village",
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         include_inactive: activeTab === "wards" && includeInactive ? true : undefined,
         page: p,
@@ -146,7 +140,6 @@ export default function LocalitiesPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setAcFilter("ALL");
     setIncludeInactive(false);
   };

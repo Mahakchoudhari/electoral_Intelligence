@@ -16,7 +16,6 @@ export default function ConstituenciesPage() {
 
   const [districts, setDistricts] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [districtFilter, setDistrictFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -33,11 +32,6 @@ export default function ConstituenciesPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  useEffect(() => {
     let active = true;
     fetchCatalogPages(listDistricts, {})
       .then((data) => {
@@ -51,7 +45,7 @@ export default function ConstituenciesPage() {
     };
   }, []);
 
-  const filterKey = `${debouncedSearch}|${districtFilter}`;
+  const filterKey = `${search}|${districtFilter}`;
   const {
     rows,
     total,
@@ -67,7 +61,7 @@ export default function ConstituenciesPage() {
     filterKey,
     fetcher: ({ page: p, page_size }) =>
       listConstituencies({
-        q: debouncedSearch || undefined,
+        q: search || undefined,
         district_code: districtFilter !== "ALL" ? districtFilter : undefined,
         page: p,
         page_size,
@@ -83,7 +77,6 @@ export default function ConstituenciesPage() {
 
   const resetFilters = () => {
     setSearch("");
-    setDebouncedSearch("");
     setDistrictFilter("ALL");
   };
 

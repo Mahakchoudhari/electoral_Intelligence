@@ -1,4 +1,73 @@
+import { useEffect, useState } from "react";
 import { IconSearch, IconX } from "./RootAdminIcons.jsx";
+
+export const MIN_SEARCH_CHARS = 3;
+
+/**
+ * Draft search input: submits only on Enter or the search button.
+ * Button appears when trimmed draft length >= MIN_SEARCH_CHARS.
+ * Empty + Enter clears an active committed query.
+ */
+export function SearchField({
+  value = "",
+  onSubmit,
+  placeholder = "Search records...",
+  "aria-label": ariaLabel,
+  className = "",
+  style,
+}) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const trimmed = draft.trim();
+  const canSubmitSearch = trimmed.length >= MIN_SEARCH_CHARS;
+
+  const submit = () => {
+    if (trimmed.length === 0) {
+      if (value) onSubmit("");
+      return;
+    }
+    if (trimmed.length >= MIN_SEARCH_CHARS) {
+      onSubmit(trimmed);
+    }
+  };
+
+  return (
+    <div className={`ra-search-wrap${className ? ` ${className}` : ""}`} style={style}>
+      <span className="ra-search-icon" aria-hidden="true">
+        <IconSearch size={14} />
+      </span>
+      <input
+        type="search"
+        className="ra-input"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+          }
+        }}
+        placeholder={placeholder}
+        aria-label={ariaLabel || placeholder}
+      />
+      {canSubmitSearch ? (
+        <button
+          type="button"
+          className="ra-search-submit"
+          onClick={submit}
+          aria-label="Search"
+          title="Search"
+        >
+          <IconSearch size={14} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export default function FilterBar({
   search = "",
@@ -15,19 +84,11 @@ export default function FilterBar({
     <div className="ra-filter-bar">
       <div className="ra-filter-controls">
         {onSearchChange && (
-          <div className="ra-search-wrap">
-            <span className="ra-search-icon">
-              <IconSearch size={14} />
-            </span>
-            <input
-              type="search"
-              className="ra-input"
-              value={search}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={searchPlaceholder}
-              aria-label={searchPlaceholder}
-            />
-          </div>
+          <SearchField
+            value={search}
+            onSubmit={onSearchChange}
+            placeholder={searchPlaceholder}
+          />
         )}
 
         {filters.map((filter) => (
