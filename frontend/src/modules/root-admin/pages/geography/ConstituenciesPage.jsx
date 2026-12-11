@@ -232,7 +232,7 @@ export default function ConstituenciesPage() {
       <FormDrawer
         open={drawerOpen}
         title={isEdit ? `Edit AC #${form.ac_no}` : "Create Assembly Constituency"}
-        subtitle="Aligned to SQLAlchemy Ac table. Geometry replace is not supported in Phase 1."
+        subtitle="Aligned to SQLAlchemy Ac table. Boundary geometry is edited in GIS Boundaries, not here."
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}

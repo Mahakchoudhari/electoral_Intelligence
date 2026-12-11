@@ -1,13 +1,15 @@
-"""Root Admin bulk import staging — upload/validate/abort only.
+"""Root Admin bulk import staging + commit lifecycle.
 
-Promotion into electoral tables and production refresh stay disabled (501).
-Batch counters and source_file are derived from staging_election_csv.
+Upload/validate/abort remain available. Commit promotes staging rows into
+election_booths / booth_results transactionally (legacy_20261210_05).
+Production refresh and GeoJSON import stay disabled (501 — Workstream A owns GIS).
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -15,7 +17,14 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from electoral_db.models import Ac, Elections, ImportBatches, StagingElectionCsv
+from electoral_db.models import (
+    Ac,
+    BoothResults,
+    ElectionBooths,
+    Elections,
+    ImportBatches,
+    StagingElectionCsv,
+)
 
 from .audit import record_admin_audit
 
@@ -24,28 +33,37 @@ EXPORT_MAX_ROWS = 5000
 UPLOAD_MAX_ROWS = 5000
 _SOURCE_FILE_SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 
-ALLOWED_STATUSES = frozenset({"loading", "validated", "completed", "failed"})
-
-COMMIT_DISABLED_REASON = (
-    "Staging → electoral table promotion requires an approved mapping policy, "
-    "duplicate handling, and transactional semantics. Not enabled in Phase 8."
+ALLOWED_STATUSES = frozenset(
+    {
+        "loading",
+        "validated",
+        "staging_review",
+        "completed",
+        "completed_with_warnings",
+        "committed",
+        "failed",
+        "aborted",
+    }
 )
+COMMITTABLE_STATUSES = frozenset({"validated", "staging_review", "completed", "completed_with_warnings"})
+TERMINAL_STATUSES = frozenset({"committed", "aborted"})
+
 REFRESH_DISABLED_REASON = (
     "Production database refresh is an ops-only procedure "
     "(scripts/database/refresh_database.py) and is not available through Root Admin APIs."
 )
 GEOJSON_DISABLED_REASON = (
-    "GeoJSON / boundary import has no staging table in the active schema; "
-    "GIS writes remain approval-gated."
+    "GeoJSON / boundary import is owned by Workstream A (GIS). "
+    "Use /boundaries/import-geojson when that module is enabled — not this staging path."
 )
 
 SCHEMA_NOTES: dict[str, Any] = {
     "staging_table": "staging_election_csv",
     "batch_table": "import_batches",
     "allowed_statuses": sorted(ALLOWED_STATUSES),
-    "derived_fields": ["source_file", "total_rows"],
-    "commit_allowed": False,
-    "commit_disabled_reason": COMMIT_DISABLED_REASON,
+    "derived_fields": ["source_file"],
+    "commit_allowed": True,
+    "commit_targets": ["election_booths", "booth_results"],
     "refresh_allowed": False,
     "refresh_disabled_reason": REFRESH_DISABLED_REASON,
     "geojson_import_allowed": False,
@@ -53,6 +71,12 @@ SCHEMA_NOTES: dict[str, Any] = {
     "upload_max_rows": UPLOAD_MAX_ROWS,
     "export_max_rows": EXPORT_MAX_ROWS,
 }
+
+# Backward-compatible alias used by routes that previously returned 501.
+COMMIT_DISABLED_REASON = (
+    "Commit requires confirm=true, a non-blank reason, a target election_id, "
+    "and a validated batch. Idempotent when already committed."
+)
 
 
 def _sanitize_source_file(source_file: str | None) -> str:
@@ -143,19 +167,49 @@ async def _derived_for_batches(
 
 def _serialize_batch(row: Any, derived: dict[str, Any] | None = None) -> dict[str, Any]:
     derived = derived or {}
+    persisted_total = getattr(row, "total_rows", None)
+    derived_total = derived.get("total_rows")
+    total_rows = (
+        int(persisted_total)
+        if persisted_total is not None
+        else int(derived_total or 0)
+    )
+    source_file = getattr(row, "source_filename", None) or derived.get("source_file")
+    status = str(row.status or "")
+    commit_ready = status in COMMITTABLE_STATUSES and row.election_id is not None
     return {
         "batch_id": int(row.batch_id),
         "election_id": int(row.election_id) if row.election_id is not None else None,
         "started_at": _iso(row.started_at),
-        "status": row.status,
-        "source_file": derived.get("source_file"),
-        "total_rows": int(derived.get("total_rows") or 0),
-        # Persisted counters do not exist; expose nulls for UI honesty.
-        "imported_rows": None,
-        "failed_rows": None,
-        "completed_at": None,
+        "status": status,
+        "source_file": source_file,
+        "source_filename": getattr(row, "source_filename", None),
+        "total_rows": total_rows,
+        "valid_rows": int(row.valid_rows) if getattr(row, "valid_rows", None) is not None else None,
+        "error_rows": int(row.error_rows) if getattr(row, "error_rows", None) is not None else None,
+        "warning_rows": (
+            int(row.warning_rows) if getattr(row, "warning_rows", None) is not None else None
+        ),
+        "imported_rows": (
+            int(row.valid_rows) if getattr(row, "valid_rows", None) is not None else None
+        ),
+        "failed_rows": (
+            int(row.error_rows) if getattr(row, "error_rows", None) is not None else None
+        ),
+        "error_summary": getattr(row, "error_summary", None),
+        "notes": getattr(row, "notes", None),
+        "committed_at": _iso(getattr(row, "committed_at", None)),
+        "committed_by_root_admin_id": (
+            int(row.committed_by_root_admin_id)
+            if getattr(row, "committed_by_root_admin_id", None) is not None
+            else None
+        ),
+        "aborted_at": _iso(getattr(row, "aborted_at", None)),
+        "updated_at": _iso(getattr(row, "updated_at", None)),
+        "completed_at": _iso(getattr(row, "committed_at", None)),
         "schema_notes": {
-            "commit_allowed": False,
+            "commit_allowed": True,
+            "commit_ready": commit_ready,
             "derived_from_staging": True,
         },
     }
@@ -433,6 +487,9 @@ async def create_import_batch(
     batch = ImportBatches(
         election_id=int(election_id) if election_id is not None else None,
         status="loading",
+        source_filename=source_file,
+        total_rows=len(rows),
+        notes=None,
     )
     session.add(batch)
     await session.flush()
@@ -597,8 +654,15 @@ async def validate_import_batch(
             valid += 1
 
     previous_status = batch_row.status
-    new_status = "validated" if failed == 0 and valid > 0 else "failed" if failed > 0 else "failed"
+    new_status = "validated" if failed == 0 and valid > 0 else "failed"
+    now = datetime.now(timezone.utc)
     batch_row.status = new_status
+    batch_row.total_rows = valid + failed
+    batch_row.valid_rows = valid
+    batch_row.error_rows = failed
+    batch_row.warning_rows = 0
+    batch_row.error_summary = {"row_errors": row_errors[:100]} if row_errors else None
+    batch_row.updated_at = now
     await session.flush()
     await record_admin_audit(
         session,
@@ -632,7 +696,7 @@ async def validate_import_batch(
         "row_errors_truncated": len(row_errors) > 500,
         "schema_notes": {
             **SCHEMA_NOTES,
-            "validation_persisted": False,
+            "validation_persisted": True,
             "electoral_tables_modified": False,
         },
     }
@@ -647,14 +711,32 @@ async def abort_import_batch(
 ) -> dict[str, Any]:
     batch_row = (
         await session.execute(
-            select(ImportBatches).where(ImportBatches.batch_id == int(batch_id))
+            select(ImportBatches)
+            .where(ImportBatches.batch_id == int(batch_id))
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if batch_row is None:
         raise ValueError(f"Import batch batch_id={batch_id} was not found.")
 
+    if batch_row.status == "committed":
+        raise ValueError(
+            f"Import batch batch_id={batch_id} is already committed and cannot be aborted."
+        )
+    if batch_row.status == "aborted":
+        detail = await get_import_batch(session, int(batch_id))
+        return {
+            "batch": detail,
+            "staging_rows_deleted": 0,
+            "idempotent": True,
+            "schema_notes": SCHEMA_NOTES,
+        }
+
     previous = {"status": batch_row.status}
-    batch_row.status = "failed"
+    now = datetime.now(timezone.utc)
+    batch_row.status = "aborted"
+    batch_row.aborted_at = now
+    batch_row.updated_at = now
     deleted = 0
     if delete_staging:
         result = await session.execute(
@@ -671,17 +753,375 @@ async def abort_import_batch(
         entity_id=int(batch_id),
         previous_value=previous,
         updated_value={
-            "status": "failed",
+            "status": "aborted",
+            "aborted_at": _iso(now),
             "staging_deleted": delete_staging,
             "staging_rows_deleted": deleted,
             "entity_label": f"batch_id={batch_id}",
         },
         outcome="SUCCESS",
+        reason="Import batch aborted before commit.",
     )
     await session.commit()
     detail = await get_import_batch(session, int(batch_id))
     return {
         "batch": detail,
         "staging_rows_deleted": deleted,
+        "schema_notes": SCHEMA_NOTES,
+    }
+
+
+def _parse_optional_int(value: str | None) -> int | None:
+    if value is None or str(value).strip() == "":
+        return None
+    return int(str(value).strip())
+
+
+def _parse_optional_decimal(value: str | None) -> Decimal | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+
+
+async def _mark_batch_failed(
+    session: AsyncSession,
+    *,
+    batch_id: int,
+    acting_root_admin: dict[str, Any],
+    previous_status: str | None,
+    error: str,
+    reason: str,
+) -> None:
+    """After a rolled-back commit attempt, persist failed status + audit."""
+    await session.rollback()
+    batch_row = (
+        await session.execute(
+            select(ImportBatches)
+            .where(ImportBatches.batch_id == int(batch_id))
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if batch_row is None or batch_row.status == "committed":
+        return
+    now = datetime.now(timezone.utc)
+    batch_row.status = "failed"
+    batch_row.error_summary = {"commit_error": error[:1000]}
+    batch_row.updated_at = now
+    await session.flush()
+    await record_admin_audit(
+        session,
+        acting_root_admin=acting_root_admin,
+        action="IMPORT_BATCH_COMMIT",
+        entity_type="import_batch",
+        entity_id=int(batch_id),
+        previous_value={"status": previous_status},
+        updated_value={
+            "status": "failed",
+            "commit_error": error[:500],
+            "entity_label": f"batch_id={batch_id}",
+        },
+        outcome="REJECTED",
+        reason=reason,
+    )
+    await session.commit()
+
+
+async def commit_import_batch(
+    session: AsyncSession,
+    batch_id: int,
+    *,
+    acting_root_admin: dict[str, Any],
+    reason: str,
+    confirm: bool,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Promote validated staging rows into election_booths + booth_results.
+
+    Concurrency: FOR UPDATE on the batch row. Idempotent when already committed.
+    Failed promotions roll back electoral writes, then mark the batch failed.
+    """
+    if not confirm:
+        raise ValueError("confirm must be true to commit an import batch.")
+    cleaned_reason = (reason or "").strip()
+    if len(cleaned_reason) < 3:
+        raise ValueError("reason must be at least 3 non-whitespace characters.")
+
+    batch_row = (
+        await session.execute(
+            select(ImportBatches)
+            .where(ImportBatches.batch_id == int(batch_id))
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if batch_row is None:
+        raise ValueError(f"Import batch batch_id={batch_id} was not found.")
+
+    previous_status = batch_row.status
+
+    # Idempotent success path.
+    if batch_row.status == "committed":
+        detail = await get_import_batch(session, int(batch_id))
+        return {
+            "batch": detail,
+            "summary": {
+                "status": "committed",
+                "idempotent": True,
+                "booths_created": 0,
+                "booths_updated": 0,
+                "results_upserted": 0,
+            },
+            "schema_notes": SCHEMA_NOTES,
+        }
+
+    if batch_row.status == "aborted":
+        raise ValueError(
+            f"Import batch batch_id={batch_id} was aborted and cannot be committed."
+        )
+    if batch_row.election_id is None:
+        raise ValueError(
+            "Commit requires election_id on the batch. Re-upload with a target election."
+        )
+    if batch_row.status not in COMMITTABLE_STATUSES:
+        raise ValueError(
+            f"Batch status '{batch_row.status}' is not committable. "
+            f"Validate successfully first (allowed: {', '.join(sorted(COMMITTABLE_STATUSES))})."
+        )
+
+    election_id = int(batch_row.election_id)
+    election_exists = (
+        await session.execute(
+            select(Elections.election_id).where(Elections.election_id == election_id)
+        )
+    ).scalar_one_or_none()
+    if election_exists is None:
+        raise ValueError(f"election_id={election_id} was not found.")
+
+    staging = (
+        await session.execute(
+            select(StagingElectionCsv)
+            .where(StagingElectionCsv.batch_id == int(batch_id))
+            .order_by(
+                StagingElectionCsv.source_line.asc().nulls_last(),
+                StagingElectionCsv.staging_id.asc(),
+            )
+            .limit(UPLOAD_MAX_ROWS)
+        )
+    ).scalars().all()
+    if not staging:
+        raise ValueError(f"Import batch batch_id={batch_id} has no staging rows.")
+
+    known_acs = {
+        int(v)
+        for v in (await session.execute(select(Ac.ac_no))).scalars().all()
+        if v is not None
+    }
+
+    # Re-validate before writing.
+    seen_booths: set[str] = set()
+    prepared: list[dict[str, Any]] = []
+    row_errors: list[dict[str, Any]] = []
+    for row in staging:
+        errors: list[str] = []
+        ac_raw = (row.ac_no or "").strip()
+        booth_raw = (row.booth_no or "").strip()
+        try:
+            ac_no = int(ac_raw) if ac_raw else None
+        except ValueError:
+            ac_no = None
+        if ac_no is None or ac_no not in known_acs:
+            errors.append(f'Missing relationship: ac_no "{ac_raw or "blank"}" not found')
+        if not booth_raw:
+            errors.append("Invalid booth_no (required)")
+        else:
+            key = f"{ac_no}:{booth_raw}"
+            if key in seen_booths:
+                errors.append(f'Duplicate booth_no "{booth_raw}" in AC {ac_no}')
+            seen_booths.add(key)
+
+        electors_errs: list[str] = []
+        electors = _parse_nonneg_int(row.electors, "electors", electors_errs)
+        votes_polled = _parse_nonneg_int(row.votes_polled, "votes_polled", electors_errs)
+        valid_votes = _parse_nonneg_int(row.valid_votes, "valid_votes", electors_errs)
+        votes_bjp = _parse_nonneg_int(row.votes_bjp, "votes_bjp", electors_errs)
+        votes_rld = _parse_nonneg_int(row.votes_rld, "votes_rld", electors_errs)
+        votes_other = _parse_nonneg_int(row.votes_other_nota, "votes_other_nota", electors_errs)
+        errors.extend(electors_errs)
+        if electors is not None and votes_polled is not None and votes_polled > electors:
+            errors.append(f"votes_polled ({votes_polled}) > electors ({electors})")
+        if votes_polled is not None and valid_votes is not None and valid_votes > votes_polled:
+            errors.append("valid_votes exceeds votes_polled")
+
+        if errors:
+            row_errors.append(
+                {
+                    "staging_id": int(row.staging_id),
+                    "source_line": int(row.source_line) if row.source_line is not None else None,
+                    "ac_no": ac_raw,
+                    "booth_no": booth_raw,
+                    "errors": errors,
+                }
+            )
+            continue
+
+        prepared.append(
+            {
+                "ac_no": int(ac_no),  # type: ignore[arg-type]
+                "booth_no": booth_raw,
+                "source_file": row.source_file,
+                "source_line": int(row.source_line) if row.source_line is not None else None,
+                "electors": electors,
+                "votes_polled": votes_polled,
+                "valid_votes": valid_votes,
+                "votes_bjp": votes_bjp,
+                "votes_rld": votes_rld,
+                "votes_other_nota": votes_other,
+                "share_bjp": _parse_optional_decimal(row.share_bjp),
+                "share_rld": _parse_optional_decimal(row.share_rld),
+            }
+        )
+
+    if row_errors:
+        raise ValueError(
+            f"Commit blocked: {len(row_errors)} staging row(s) failed re-validation. "
+            "Re-run validate and fix source data."
+        )
+    if not prepared:
+        raise ValueError("Commit blocked: no valid staging rows to promote.")
+
+    booths_created = 0
+    booths_updated = 0
+    results_upserted = 0
+
+    try:
+        for item in prepared:
+            existing_booth = (
+                await session.execute(
+                    select(ElectionBooths)
+                    .where(
+                        ElectionBooths.election_id == election_id,
+                        ElectionBooths.ac_no == item["ac_no"],
+                        ElectionBooths.booth_no == item["booth_no"],
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+
+            if existing_booth is None:
+                booth = ElectionBooths(
+                    election_id=election_id,
+                    ac_no=item["ac_no"],
+                    booth_no=item["booth_no"],
+                    source_file=item["source_file"],
+                    source_line=item["source_line"],
+                )
+                session.add(booth)
+                await session.flush()
+                booth_id = int(booth.booth_id)
+                booths_created += 1
+            else:
+                booth_id = int(existing_booth.booth_id)
+                # Preserve identity; refresh provenance only when blank.
+                if existing_booth.source_file is None and item["source_file"]:
+                    existing_booth.source_file = item["source_file"]
+                if existing_booth.source_line is None and item["source_line"] is not None:
+                    existing_booth.source_line = item["source_line"]
+                booths_updated += 1
+
+            existing_result = (
+                await session.execute(
+                    select(BoothResults)
+                    .where(BoothResults.booth_id == booth_id)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if existing_result is None:
+                session.add(
+                    BoothResults(
+                        booth_id=booth_id,
+                        electors=item["electors"],
+                        votes_polled=item["votes_polled"],
+                        valid_votes=item["valid_votes"],
+                        votes_bjp=item["votes_bjp"],
+                        votes_rld=item["votes_rld"],
+                        votes_other_nota=item["votes_other_nota"],
+                        share_bjp=item["share_bjp"],
+                        share_rld=item["share_rld"],
+                    )
+                )
+            else:
+                existing_result.electors = item["electors"]
+                existing_result.votes_polled = item["votes_polled"]
+                existing_result.valid_votes = item["valid_votes"]
+                existing_result.votes_bjp = item["votes_bjp"]
+                existing_result.votes_rld = item["votes_rld"]
+                existing_result.votes_other_nota = item["votes_other_nota"]
+                if item["share_bjp"] is not None:
+                    existing_result.share_bjp = item["share_bjp"]
+                if item["share_rld"] is not None:
+                    existing_result.share_rld = item["share_rld"]
+            results_upserted += 1
+
+        now = datetime.now(timezone.utc)
+        batch_row.status = "committed"
+        batch_row.total_rows = len(staging)
+        batch_row.valid_rows = len(prepared)
+        batch_row.error_rows = 0
+        batch_row.warning_rows = 0
+        batch_row.error_summary = None
+        batch_row.committed_at = now
+        batch_row.committed_by_root_admin_id = int(acting_root_admin["root_admin_id"])
+        batch_row.updated_at = now
+        if notes is not None:
+            batch_row.notes = notes.strip() or None
+
+        await session.flush()
+        await record_admin_audit(
+            session,
+            acting_root_admin=acting_root_admin,
+            action="IMPORT_BATCH_COMMIT",
+            entity_type="import_batch",
+            entity_id=int(batch_id),
+            previous_value={"status": previous_status},
+            updated_value={
+                "status": "committed",
+                "election_id": election_id,
+                "booths_created": booths_created,
+                "booths_updated": booths_updated,
+                "results_upserted": results_upserted,
+                "total_rows": len(staging),
+                "entity_label": f"batch_id={batch_id}",
+            },
+            outcome="SUCCESS",
+            reason=cleaned_reason,
+        )
+        await session.commit()
+    except Exception as exc:
+        await _mark_batch_failed(
+            session,
+            batch_id=int(batch_id),
+            acting_root_admin=acting_root_admin,
+            previous_status=previous_status,
+            error=str(exc),
+            reason=cleaned_reason,
+        )
+        raise ValueError(
+            f"Commit failed and was rolled back: {exc}. Batch marked failed."
+        ) from exc
+
+    detail = await get_import_batch(session, int(batch_id))
+    return {
+        "batch": detail,
+        "summary": {
+            "status": "committed",
+            "idempotent": False,
+            "booths_created": booths_created,
+            "booths_updated": booths_updated,
+            "results_upserted": results_upserted,
+            "total_rows": len(staging),
+            "valid_rows": len(prepared),
+        },
         "schema_notes": SCHEMA_NOTES,
     }

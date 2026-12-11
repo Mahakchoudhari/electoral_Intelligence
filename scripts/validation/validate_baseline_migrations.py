@@ -33,8 +33,8 @@ def rebuild():
   for n in MANAGED_TABLE_NAMES:assert c.scalar(text(f'select count(*) from public."{n}"'))==0
   (R/'reconstructed-signature.json').write_text(json.dumps(schema_signature(c),indent=2))
   command.upgrade(config(c,'upgrade'),'head')
-  assert MigrationContext.configure(c).get_current_revision()=='legacy_20261210_04'
- e.dispose();return 'Empty database reconstructed: baseline matches full source catalog with zero historical rows, and upgrades cleanly to head legacy_20261210_04'
+  assert MigrationContext.configure(c).get_current_revision()=='legacy_20261210_05'
+  e.dispose();return 'Empty database reconstructed: baseline matches full source catalog with zero historical rows, and upgrades cleanly to head legacy_20261210_05'
 
 def incremental():
  e=engine('legacy_adopt_01')
@@ -95,9 +95,9 @@ def graph():
  assert not (ROOT/'packages/electoral_db/legacy_migrations').exists()
  cfg=Config(str(ROOT/'packages/electoral_db/alembic.ini'));sd=ScriptDirectory.from_config(cfg)
  heads=sd.get_heads()
- assert heads==['legacy_20261210_04']
+ assert heads==['legacy_20261210_05']
  revs=[r.revision for r in sd.walk_revisions()]
- assert revs==['legacy_20261210_04','legacy_20261210_03','legacy_20261210_02',REVISION]
+ assert revs==['legacy_20261210_05','legacy_20261210_04','legacy_20261210_03','legacy_20261210_02',REVISION]
  b=io.StringIO()
  with redirect_stdout(b):
   command.heads(cfg);command.history(cfg)
@@ -106,7 +106,7 @@ def graph():
    c.exec_driver_sql('SET TRANSACTION READ ONLY');command.current(config(c,'current'))
   e.dispose()
  (R/'alembic-commands.log').write_text(b.getvalue())
- return 'Consolidated single Alembic config/directory; single head legacy_20261210_04; baseline '+REVISION+'; heads/history/current executed'
+ return 'Consolidated single Alembic config/directory; single head legacy_20261210_05; baseline '+REVISION+'; heads/history/current executed'
 
 def preservation():
  e=engine('legacy_source_01')

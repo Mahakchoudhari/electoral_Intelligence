@@ -187,7 +187,10 @@ class RootAdminPhase11PerformanceTests(unittest.IsolatedAsyncioTestCase):
 
                     dq._CHECK_FNS[check_id] = (_ok, _fake_sample)
 
-            session = MagicMock()
+            # Summary subtracts persisted resolutions via session.execute; stub it.
+            result = MagicMock()
+            result.scalar_one.return_value = 0
+            session = SimpleNamespace(execute=AsyncMock(return_value=result))
             payload = await dq.get_data_quality_summary(session, skip_expensive=True)
             self.assertIn(
                 "GIS_BOUNDARY_INVALID_GEOMETRY", payload["metrics"]["skipped_checks"]

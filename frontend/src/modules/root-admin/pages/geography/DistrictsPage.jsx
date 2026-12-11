@@ -3,13 +3,28 @@ import { Link } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
+import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listDistricts, updateDistrict } from "../../services/rootAdminApi.js";
+import { createDistrict, listDistricts, updateDistrict } from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
+const SAMPLE_MULTIPOLYGON = `{
+  "type": "MultiPolygon",
+  "coordinates": [
+    [
+      [
+        [77.0, 28.0],
+        [77.1, 28.0],
+        [77.1, 28.1],
+        [77.0, 28.1],
+        [77.0, 28.0]
+      ]
+    ]
+  ]
+}`;
 
 async function fetchDistrictsPage() {
   return listDistricts({ page: 1, page_size: 100 });
@@ -54,16 +69,38 @@ export default function DistrictsPage() {
   });
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [form, setForm] = useState({ district_code: "", district_lgd: "", name: "", state_code: "9" });
+  const [isCreate, setIsCreate] = useState(false);
+  const [form, setForm] = useState({
+    district_code: "",
+    district_lgd: "",
+    name: "",
+    state_code: "9",
+    gis_boundary: "",
+  });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const openCreate = () => {
+    setIsCreate(true);
+    setForm({
+      district_code: "",
+      district_lgd: "",
+      name: "",
+      state_code: String(states[0]?.state_code || "9"),
+      gis_boundary: SAMPLE_MULTIPOLYGON,
+    });
+    setFormError("");
+    setDrawerOpen(true);
+  };
+
   const openEdit = (row) => {
+    setIsCreate(false);
     setForm({
       district_code: String(row.district_code),
       district_lgd: row.district_lgd ? String(row.district_lgd) : "",
       name: row.name,
       state_code: String(row.state_code || 9),
+      gis_boundary: "",
     });
     setFormError("");
     setDrawerOpen(true);
@@ -73,8 +110,13 @@ export default function DistrictsPage() {
     setFormError("");
     setSaving(true);
     try {
-      await updateDistrict(form.district_code, form);
-      pushToast(`Updated district "${form.name}".`);
+      if (isCreate) {
+        await createDistrict(form);
+        pushToast(`Created district "${form.name}".`);
+      } else {
+        await updateDistrict(form.district_code, form);
+        pushToast(`Updated district "${form.name}".`);
+      }
       setDrawerOpen(false);
       reload();
     } catch (err) {
@@ -144,17 +186,14 @@ export default function DistrictsPage() {
         <div>
           <h1>Districts</h1>
           <p>
-            Manage administrative districts mapped to <span className="ra-code">districts</span>. Create is disabled
-            because <span className="ra-code">gis_boundary</span> is NOT NULL.
+            Manage administrative districts mapped to <span className="ra-code">districts</span>. Create requires a
+            valid MultiPolygon <span className="ra-code">gis_boundary</span> (GeoJSON paste). Village boundary parcels
+            use the GIS Boundaries studio for interactive editing.
           </p>
         </div>
         <div className="ra-page-actions">
-          <button
-            type="button"
-            className="ra-btn ra-btn-primary"
-            disabled
-            title="District create disabled: gis_boundary is NOT NULL and empty polygons are forbidden."
-          >
+          <button type="button" className="ra-btn ra-btn-primary" onClick={openCreate}>
+            <IconPlus size={15} />
             Add District
           </button>
         </div>
@@ -199,12 +238,17 @@ export default function DistrictsPage() {
 
       <FormDrawer
         open={drawerOpen}
-        title={`Edit District #${form.district_code}`}
-        subtitle="Safe fields only: name, district_lgd, state_code, state_name."
+        title={isCreate ? "Create District" : `Edit District #${form.district_code}`}
+        subtitle={
+          isCreate
+            ? "district_code + name + MultiPolygon gis_boundary are required. Empty polygons are rejected."
+            : "Safe fields only: name, district_lgd, state_code, state_name."
+        }
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}
         error={formError}
+        size={isCreate ? "lg" : "md"}
       >
         <div className="ra-form-field">
           <label className="ra-form-label" htmlFor="ra-dist-code">district_code (PK)</label>
@@ -213,7 +257,8 @@ export default function DistrictsPage() {
             type="number"
             className="ra-input"
             value={form.district_code}
-            disabled
+            disabled={!isCreate}
+            onChange={(e) => setForm((p) => ({ ...p, district_code: e.target.value }))}
             required
           />
         </div>
@@ -256,6 +301,26 @@ export default function DistrictsPage() {
             )}
           </select>
         </div>
+        {isCreate && (
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-dist-geom">
+              gis_boundary (GeoJSON MultiPolygon)
+            </label>
+            <textarea
+              id="ra-dist-geom"
+              className="ra-input"
+              rows={12}
+              value={form.gis_boundary}
+              onChange={(e) => setForm((p) => ({ ...p, gis_boundary: e.target.value }))}
+              required
+              spellCheck={false}
+              style={{ fontFamily: "ui-monospace, monospace", fontSize: "12px" }}
+            />
+            <p style={{ margin: "6px 0 0", fontSize: "12px", color: "var(--ra-text-muted)" }}>
+              Paste a GeoJSON MultiPolygon or Polygon. Server validates via PostGIS; empty / invalid geometry → 422.
+            </p>
+          </div>
+        )}
       </FormDrawer>
     </div>
   );

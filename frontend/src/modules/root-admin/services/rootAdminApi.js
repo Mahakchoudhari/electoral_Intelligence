@@ -33,6 +33,7 @@ export {
   listGeographyData,
   listDistricts,
   getDistrict,
+  createDistrict,
   updateDistrict,
   saveDistrict,
   listConstituencies,
@@ -41,10 +42,25 @@ export {
   listLocalities,
   getLocality,
   saveVillage,
+  listUrbanWards,
+  getUrbanWard,
   saveUrbanWard,
 } from "./api/geographyApi.js";
 
-export { listBoundaries, getBoundaryById, saveBoundary } from "./api/gisApi.js";
+export {
+  listBoundaries,
+  getBoundaryById,
+  saveBoundary,
+  validateBoundaryGeometry,
+  listBoundaryVersions,
+  getBoundaryVersion,
+  rollbackBoundary,
+  exportBoundaryGeoJson,
+  importBoundariesGeoJson,
+  snapBoundary,
+  splitBoundary,
+  mergeBoundaries,
+} from "./api/gisApi.js";
 
 export {
   listPollingData,
@@ -81,7 +97,10 @@ export {
   getBoothResult,
   listResultFilterOptions,
   exportBoothResults,
+  listBoothResultCorrections,
+  correctBoothResult,
   saveBoothResult,
+  CORRECTABLE_FIELDS,
 } from "./api/resultsApi.js";
 
 export {
@@ -101,6 +120,7 @@ export {
 export {
   getDataQualitySummary,
   listDataQualityIssues,
+  listDataQualityResolutions,
   listDataQualityFilterOptions,
   exportDataQualityIssues,
   resolveQualityIssue,

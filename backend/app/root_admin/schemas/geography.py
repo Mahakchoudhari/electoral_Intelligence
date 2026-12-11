@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from typing import Any
+
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 class DistrictUpdateIn(BaseModel):
@@ -11,6 +19,36 @@ class DistrictUpdateIn(BaseModel):
     state_code: str | None = Field(default=None, max_length=32)
     state_name: str | None = Field(default=None, max_length=200)
     clear_district_lgd: bool = False
+
+
+class DistrictCreateIn(BaseModel):
+    """Create district with mandatory MultiPolygon gis_boundary (NOT NULL)."""
+
+    district_code: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=200)
+    district_lgd: int | None = None
+    state_code: str | None = Field(default=None, max_length=32)
+    state_name: str | None = Field(default=None, max_length=200)
+    gis_boundary: dict[str, Any] = Field(
+        ...,
+        description="GeoJSON MultiPolygon (or Polygon) geometry — required.",
+    )
+    source_properties: dict[str, Any] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("District name is required")
+        return cleaned
+
+    @field_validator("gis_boundary")
+    @classmethod
+    def require_geojson_object(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(value, dict) or not value:
+            raise ValueError("gis_boundary must be a non-empty GeoJSON object")
+        return value
 
 
 class ConstituencyCreateIn(BaseModel):
@@ -81,3 +119,285 @@ class VillageUpdateIn(BaseModel):
         if not cleaned:
             raise ValueError("Village name is required")
         return cleaned
+
+
+class UrbanWardCreateIn(BaseModel):
+    district_code: int = Field(gt=0)
+    ward_name: str = Field(min_length=1, max_length=200)
+    ward_code: str | None = Field(default=None, max_length=100)
+    ward_name_hi: str | None = Field(default=None, max_length=200)
+    ac_no: int | None = Field(default=None, gt=0)
+    gis_boundary: dict[str, Any] | None = None
+    is_active: bool = True
+
+    @field_validator("ward_name")
+    @classmethod
+    def strip_ward_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("ward_name is required")
+        return cleaned
+
+
+class UrbanWardUpdateIn(BaseModel):
+    ward_name: str | None = Field(default=None, min_length=1, max_length=200)
+    ward_code: str | None = Field(default=None, max_length=100)
+    ward_name_hi: str | None = Field(default=None, max_length=200)
+    ac_no: int | None = Field(default=None, gt=0)
+    clear_ac_no: bool = False
+    clear_ward_code: bool = False
+    clear_ward_name_hi: bool = False
+    clear_gis_boundary: bool = False
+    gis_boundary: dict[str, Any] | None = None
+    is_active: bool | None = None
+    set_ac_no: bool = False
+
+    @field_validator("ward_name")
+    @classmethod
+    def strip_ward_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("ward_name is required")
+        return cleaned
+
+    @model_validator(mode="after")
+    def at_least_one_field(self) -> UrbanWardUpdateIn:
+        touched = any(
+            [
+                self.ward_name is not None,
+                self.ward_code is not None,
+                self.ward_name_hi is not None,
+                self.ac_no is not None,
+                self.clear_ac_no,
+                self.clear_ward_code,
+                self.clear_ward_name_hi,
+                self.clear_gis_boundary,
+                self.gis_boundary is not None,
+                self.is_active is not None,
+                self.set_ac_no,
+            ]
+        )
+        if not touched:
+            raise ValueError("At least one urban ward field must be provided")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# GIS village_boundaries write contracts (Workstream A)
+# Accept both `geometry` and legacy `gis_object` field names.
+# ---------------------------------------------------------------------------
+
+
+def _require_geojson_geometry(value: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError("geometry must be a non-empty GeoJSON object")
+    geom_type = value.get("type")
+    if geom_type not in {"Polygon", "MultiPolygon"}:
+        raise ValueError(
+            f'Unsupported geometry type "{geom_type}". Expected Polygon or MultiPolygon.'
+        )
+    if "coordinates" not in value:
+        raise ValueError("geometry.coordinates is required")
+    return value
+
+
+class BoundaryValidateIn(BaseModel):
+    """Dry-run geometry validation payload."""
+
+    geometry: dict[str, Any] = Field(
+        ...,
+        validation_alias=AliasChoices("geometry", "gis_object"),
+        description="GeoJSON Polygon or MultiPolygon (SRID 4326).",
+    )
+
+    @field_validator("geometry")
+    @classmethod
+    def require_geometry(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _require_geojson_geometry(value)
+
+
+class BoundaryCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    ac_no: int = Field(gt=0)
+    district_code: int | None = Field(default=None, gt=0)
+    village_id: int | None = Field(default=None, gt=0)
+    vil_lgd: int | None = None
+    alternate_name: str | None = Field(default=None, max_length=200)
+    geometry: dict[str, Any] = Field(
+        ...,
+        validation_alias=AliasChoices("geometry", "gis_object"),
+    )
+    source_properties: dict[str, Any] | None = None
+    reason: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Boundary name is required")
+        return cleaned
+
+    @field_validator("geometry")
+    @classmethod
+    def require_geometry(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _require_geojson_geometry(value)
+
+
+class BoundaryUpdateIn(BaseModel):
+    expected_version_no: int = Field(ge=0)
+    geometry: dict[str, Any] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("geometry", "gis_object"),
+    )
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    alternate_name: str | None = Field(default=None, max_length=200)
+    village_id: int | None = Field(default=None, gt=0)
+    clear_village_id: bool = False
+    vil_lgd: int | None = None
+    clear_vil_lgd: bool = False
+    source_properties: dict[str, Any] | None = None
+    reason: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Boundary name is required")
+        return cleaned
+
+    @field_validator("geometry")
+    @classmethod
+    def require_geometry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return _require_geojson_geometry(value)
+
+    @model_validator(mode="after")
+    def at_least_one_mutation(self) -> BoundaryUpdateIn:
+        touched = any(
+            [
+                self.geometry is not None,
+                self.name is not None,
+                self.alternate_name is not None,
+                self.village_id is not None,
+                self.clear_village_id,
+                self.vil_lgd is not None,
+                self.clear_vil_lgd,
+                self.source_properties is not None,
+            ]
+        )
+        if not touched:
+            raise ValueError("At least one boundary field must be provided")
+        return self
+
+
+class BoundaryRollbackIn(BaseModel):
+    target_version_no: int = Field(gt=0)
+    expected_version_no: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason is required for boundary rollback")
+        return cleaned
+
+
+class BoundaryImportIn(BaseModel):
+    geojson: dict[str, Any] = Field(
+        ...,
+        description="GeoJSON Feature, FeatureCollection, Polygon, or MultiPolygon.",
+    )
+    reason: str = Field(min_length=1, max_length=2000)
+    default_ac_no: int | None = Field(default=None, gt=0)
+    default_district_code: int | None = Field(default=None, gt=0)
+    apply: bool = True
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason is required for GeoJSON import")
+        return cleaned
+
+    @field_validator("geojson")
+    @classmethod
+    def require_geojson(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(value, dict) or not value:
+            raise ValueError("geojson must be a non-empty GeoJSON object")
+        return value
+
+
+class BoundarySnapIn(BaseModel):
+    expected_version_no: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=2000)
+    tolerance_deg: float | None = Field(default=None, gt=0, le=0.01)
+    reference_objectid: int | None = Field(default=None, gt=0)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason is required for snap")
+        return cleaned
+
+
+class BoundarySplitIn(BaseModel):
+    expected_version_no: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=2000)
+    blade: dict[str, Any] = Field(
+        ...,
+        description="GeoJSON LineString or MultiLineString used as the split blade.",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason is required for split")
+        return cleaned
+
+    @field_validator("blade")
+    @classmethod
+    def require_blade(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(value, dict) or value.get("type") not in {
+            "LineString",
+            "MultiLineString",
+        }:
+            raise ValueError("blade must be a GeoJSON LineString or MultiLineString")
+        if "coordinates" not in value:
+            raise ValueError("blade.coordinates is required")
+        return value
+
+
+class BoundaryMergeIn(BaseModel):
+    target_objectid: int = Field(gt=0)
+    source_objectid: int = Field(gt=0)
+    expected_version_no: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=2000)
+    retire_source: bool = False
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason is required for merge")
+        return cleaned
+
+    @model_validator(mode="after")
+    def distinct_ids(self) -> BoundaryMergeIn:
+        if self.target_objectid == self.source_objectid:
+            raise ValueError("target_objectid and source_objectid must differ")
+        return self

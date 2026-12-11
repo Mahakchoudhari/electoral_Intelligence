@@ -125,7 +125,8 @@ SAMPLE_ITEM = {
     "votes_itemised": None,
     "votes_itemised_available": False,
     "candidate_votes_available": False,
-    "mutations_allowed": False,
+    "mutations_allowed": True,
+    "corrections_allowed": True,
 }
 
 
@@ -213,7 +214,8 @@ class RootAdminPhase5ResultsTests(unittest.TestCase):
             "schema_notes": {
                 "vote_storage": "booth_results_wide_columns",
                 "booth_votes_available": False,
-                "mutations_allowed": False,
+                "mutations_allowed": True,
+                "corrections_allowed": True,
             },
         }
         with patch.object(self.results_svc, "list_booth_results", AsyncMock(return_value=fake)):
@@ -224,7 +226,7 @@ class RootAdminPhase5ResultsTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["total"], 1)
-        self.assertFalse(body["items"][0]["mutations_allowed"])
+        self.assertTrue(body["items"][0]["mutations_allowed"])
         self.assertFalse(body["items"][0]["candidate_votes_available"])
         self.assertEqual(body["schema_notes"]["vote_storage"], "booth_results_wide_columns")
 
@@ -255,7 +257,7 @@ class RootAdminPhase5ResultsTests(unittest.TestCase):
             "truncated": True,
             "max_rows": 5000,
             "schema_notes": {"export_max_rows": 5000},
-            "mutations_allowed": False,
+            "mutations_allowed": True,
         }
         mock = AsyncMock(return_value=fake)
         with patch.object(self.results_svc, "export_booth_results", mock):
@@ -267,17 +269,29 @@ class RootAdminPhase5ResultsTests(unittest.TestCase):
         body = res.json()
         self.assertTrue(body["truncated"])
         self.assertEqual(body["max_rows"], 5000)
-        self.assertFalse(body["mutations_allowed"])
+        self.assertTrue(body["mutations_allowed"])
 
-    def test_mutations_disabled(self) -> None:
-        for method, path in (
-            ("post", "/api/root-admin/booth-results"),
-            ("patch", "/api/root-admin/booth-results/1604"),
-            ("delete", "/api/root-admin/booth-results/1604"),
-        ):
-            with self.subTest(method=method, path=path):
-                res = getattr(self.client, method)(path, headers=self._root_headers())
-                self.assertEqual(res.status_code, 501)
+    def test_mutations_gates(self) -> None:
+        # Hard DELETE remains forever-blocked.
+        delete_res = self.client.delete(
+            "/api/root-admin/booth-results/1604",
+            headers=self._root_headers(),
+        )
+        self.assertEqual(delete_res.status_code, 501)
+
+        # POST create remains forbidden; PATCH is controlled correction (reason required).
+        post_res = self.client.post(
+            "/api/root-admin/booth-results",
+            headers=self._root_headers(),
+        )
+        self.assertEqual(post_res.status_code, 501, msg=post_res.text)
+
+        patch_res = self.client.patch(
+            "/api/root-admin/booth-results/1604",
+            headers=self._root_headers(),
+            json={"votes_bjp": 1},
+        )
+        self.assertEqual(patch_res.status_code, 422, msg=patch_res.text)
 
     def test_party_votes_helper_omits_null_columns(self) -> None:
         results_mod = self.results_svc
@@ -323,5 +337,8 @@ class RootAdminPhase5ResultsTests(unittest.TestCase):
         self.assertNotIn("samajwadi", keys)
         item = results_mod._result_item(row)
         self.assertEqual(item["turnout_pct"], 80.0)
-        self.assertFalse(item["mutations_allowed"])
+        self.assertTrue(item["mutations_allowed"])
+        self.assertTrue(item["corrections_allowed"])
+        self.assertFalse(item["create_allowed"])
+        self.assertFalse(item["delete_allowed"])
         self.assertIsNone(item["votes_itemised"])

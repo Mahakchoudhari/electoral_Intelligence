@@ -11,6 +11,8 @@ from ..application_models import (
     ElectionCandidates,
     BOOTH_RESULTS_TABLE,
     BoothResults,
+    BOOTH_RESULT_CORRECTIONS_TABLE,
+    BoothResultCorrections,
 )
 
 __all__ = [
@@ -24,4 +26,6 @@ __all__ = [
     'ElectionCandidates',
     'BOOTH_RESULTS_TABLE',
     'BoothResults',
+    'BOOTH_RESULT_CORRECTIONS_TABLE',
+    'BoothResultCorrections',
 ]

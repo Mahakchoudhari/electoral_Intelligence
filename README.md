@@ -22,7 +22,7 @@ verified TLS and honor the URL's channel binding setting.
 
 | Command | When to use it |
 |---|---|
-| `make db-init` | Initialize a registered empty isolated local database from `legacy_20261210_01` through `head` (`legacy_20261210_04`). |
+| `make db-init` | Initialize a registered empty isolated local database from `legacy_20261210_01` through `head` (`legacy_20261210_05`). |
 | `make db-migrate` | Apply pending revisions to a registered initialized local database. A database at head needs no changes. |
 | `make db-revision MSG="Add report label"` | Generate a revision from model changes against a registered initialized database at head. Review the generated file before applying it. |
 | `make db-status` | See the database name, current revision, head, and pending revisions. |
@@ -30,7 +30,7 @@ verified TLS and honor the URL's channel binding setting.
 | `make db-history` | Show the shared revision history without a database connection. |
 | `make db-help` | See command usage. |
 
-`packages/electoral_db/alembic.ini` and `packages/electoral_db/migrations/` hold the canonical Alembic configuration and lineage (`legacy_20261210_01` -> `legacy_20261210_04`).
+`packages/electoral_db/alembic.ini` and `packages/electoral_db/migrations/` hold the canonical Alembic configuration and lineage (`legacy_20261210_01` -> `legacy_20261210_05`).
 For a schema change, edit the active SQLAlchemy models, generate a revision, review it,
 and validate on an isolated disposable database. Existing unversioned legacy snapshots
 use guarded adoption (`electoral_db.baseline.adopt` or

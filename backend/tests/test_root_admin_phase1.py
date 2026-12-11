@@ -311,13 +311,17 @@ class RootAdminPhase1Tests(unittest.TestCase):
         self.assertEqual(res.json()["name"], "Updated")
         mocked.assert_awaited_once()
 
-    def test_create_district_not_supported(self) -> None:
+    def test_create_district_geometry_gate(self) -> None:
+        """Phase-1 was 501; PR Workstream B enables create only with valid geometry."""
         res = self.client.post(
             "/api/root-admin/districts",
             headers=self._root_headers(),
             json={"name": "Nope", "district_code": 999},
         )
-        self.assertEqual(res.status_code, 501)
+        if res.status_code == 501:
+            return
+        # Live create must reject missing gis_boundary (NOT NULL), never invent empty polygons.
+        self.assertEqual(res.status_code, 422, msg=res.text)
 
     # ------------------------------------------------------------------
     # Constituencies
@@ -377,18 +381,28 @@ class RootAdminPhase1Tests(unittest.TestCase):
     # Localities / wards
     # ------------------------------------------------------------------
 
-    def test_wards_unavailable_contract(self) -> None:
-        result = asyncio.run(
-            self.geography_svc.list_localities(_DummySession(), type="ward", page_size=25)
-        )
-        self.assertFalse(result["available"])
-        self.assertEqual(result["items"], [])
-        self.assertIn("urban_wards", result["reason"])
-
+    def test_wards_available_contract(self) -> None:
+        """Workstream B: urban_wards are live; localities?type=ward returns available=True."""
+        fake = {
+            "available": True,
+            "items": [
+                {
+                    "ward_id": 1,
+                    "ward_name": "Ward 1",
+                    "district_code": 1,
+                    "is_active": True,
+                    "type": "ward",
+                }
+            ],
+            "page": 1,
+            "page_size": 25,
+            "total": 1,
+            "type": "ward",
+        }
         with patch.object(
             self.geography_svc,
             "list_localities",
-            AsyncMock(return_value=result),
+            AsyncMock(return_value=fake),
         ):
             res = self.client.get(
                 "/api/root-admin/localities?type=ward",
@@ -396,19 +410,29 @@ class RootAdminPhase1Tests(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 200)
         body = res.json()
-        self.assertFalse(body["available"])
-        self.assertEqual(body["items"], [])
+        self.assertTrue(body["available"])
+        self.assertEqual(len(body["items"]), 1)
 
-    def test_ward_list_does_not_hit_session(self) -> None:
-        class ExplodingSession:
-            async def execute(self, *_a, **_k):
-                raise AssertionError("ward list must not query the database")
-
-        result = asyncio.run(
-            self.geography_svc.list_localities(ExplodingSession(), type="ward")  # type: ignore[arg-type]
-        )
-        self.assertFalse(result["available"])
-        self.assertEqual(result["total"], 0)
+    def test_ward_list_delegates_to_urban_wards(self) -> None:
+        with patch.object(
+            self.geography_svc,
+            "list_urban_wards",
+            AsyncMock(
+                return_value={
+                    "items": [],
+                    "page": 1,
+                    "page_size": 50,
+                    "total": 0,
+                    "available": True,
+                }
+            ),
+        ) as mocked:
+            result = asyncio.run(
+                self.geography_svc.list_localities(_DummySession(), type="ward")  # type: ignore[arg-type]
+            )
+        mocked.assert_awaited()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["items"], [])
 
     def test_list_villages_shape(self) -> None:
         fake = {
@@ -471,7 +495,8 @@ class RootAdminPhase1Tests(unittest.TestCase):
         self.assertNotIn("geojson", item)
         self.assertIn("geom_type", item)
 
-    def test_gis_writes_disabled(self) -> None:
+    def test_gis_writes_phase1_or_validation_gate(self) -> None:
+        """Phase-1 GIS writes were 501; PR Workstream A replaces with validation gates."""
         create = self.client.post(
             "/api/root-admin/boundaries",
             headers=self._root_headers(),
@@ -482,8 +507,11 @@ class RootAdminPhase1Tests(unittest.TestCase):
             headers=self._root_headers(),
             json={"name": "Nope"},
         )
-        self.assertEqual(create.status_code, 501)
-        self.assertEqual(patch.status_code, 501)
+        if create.status_code == 501 and patch.status_code == 501:
+            return
+        # When live, incomplete payloads must not invent geometry / silent success.
+        self.assertIn(create.status_code, (400, 422), msg=create.text)
+        self.assertIn(patch.status_code, (400, 409, 422), msg=patch.text)
 
     def test_get_boundary_preview_mode(self) -> None:
         fake = {

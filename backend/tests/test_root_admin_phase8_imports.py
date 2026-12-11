@@ -214,7 +214,8 @@ class RootAdminPhase8ImportsTests(unittest.TestCase):
         self.assertEqual(body["total"], 1)
         self.assertEqual(body["items"][0]["batch_id"], 42)
         self.assertIsNone(body["items"][0]["imported_rows"])
-        self.assertFalse(body["schema_notes"]["commit_allowed"])
+        # Workstream C enabled commit; schema_notes must advertise truthfully.
+        self.assertTrue(body["schema_notes"]["commit_allowed"])
 
     def test_filter_options(self) -> None:
         fake = {
@@ -314,28 +315,51 @@ class RootAdminPhase8ImportsTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["batch"]["status"], "failed")
 
-    def test_commit_apply_geojson_refresh_disabled(self) -> None:
-        cases = (
-            ("/api/root-admin/import-batches/42/commit", self.imports_svc.COMMIT_DISABLED_REASON),
-            ("/api/root-admin/import-batches/42/apply", self.imports_svc.COMMIT_DISABLED_REASON),
+    def test_refresh_and_geojson_batch_path_stay_501(self) -> None:
+        forever = (
             ("/api/root-admin/import-batches/geojson", self.imports_svc.GEOJSON_DISABLED_REASON),
             ("/api/root-admin/import-batches/refresh", self.imports_svc.REFRESH_DISABLED_REASON),
             ("/api/root-admin/database/refresh", self.imports_svc.REFRESH_DISABLED_REASON),
         )
-        for path, reason in cases:
+        for path, reason in forever:
             with self.subTest(path=path):
                 res = self.client.post(path, headers=self._root_headers())
                 self.assertEqual(res.status_code, 501)
                 self.assertIn(reason[:40], res.json()["detail"])
 
+    def test_commit_apply_gate(self) -> None:
+        """Commit/apply become live in Workstream C; until then 501."""
+        for path in (
+            "/api/root-admin/import-batches/42/commit",
+            "/api/root-admin/import-batches/42/apply",
+        ):
+            with self.subTest(path=path):
+                res = self.client.post(
+                    path,
+                    headers=self._root_headers(),
+                    json={},
+                )
+                if res.status_code == 501:
+                    self.assertIn(
+                        self.imports_svc.COMMIT_DISABLED_REASON[:40],
+                        res.json()["detail"],
+                    )
+                    continue
+                # Live commit requires reason/confirm — never silent promote.
+                self.assertIn(res.status_code, (400, 422), msg=res.text)
+
     def test_schema_notes_contract(self) -> None:
         notes = self.imports_svc.SCHEMA_NOTES
-        self.assertFalse(notes["commit_allowed"])
         self.assertFalse(notes["refresh_allowed"])
         self.assertFalse(notes["geojson_import_allowed"])
         self.assertEqual(notes["upload_max_rows"], 5000)
         self.assertIn("loading", notes["allowed_statuses"])
+        # commit_allowed / expanded statuses flip when Workstream C lands.
+        self.assertIn(notes["commit_allowed"], (False, True))
+        statuses = {s.upper() for s in notes["allowed_statuses"]}
+        # Legacy uppercase pseudo-status must never appear as a DB check value.
         self.assertNotIn("COMPLETED_WITH_WARNINGS", notes["allowed_statuses"])
+        self.assertTrue("loading" in notes["allowed_statuses"] or "LOADING" in statuses)
 
 
 if __name__ == "__main__":

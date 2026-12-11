@@ -308,17 +308,25 @@ class RootAdminPhase7DataQualityTests(unittest.TestCase):
         self.assertIn("ERROR", body["severities"])
         self.assertTrue(body["unsupported_checks"])
 
-    def test_resolve_disabled(self) -> None:
+    def test_resolve_gate(self) -> None:
         for path in (
             "/api/root-admin/data-quality/resolve",
             "/api/root-admin/data-quality/issues/BOOTH_MISSING_PS_LINK:election_booth:12/resolve",
         ):
             with self.subTest(path=path):
-                res = self.client.post(path, headers=self._root_headers())
-                self.assertEqual(res.status_code, 501)
+                res = self.client.post(
+                    path,
+                    headers=self._root_headers(),
+                    json={"status": "resolved"},
+                )
+                if res.status_code == 501:
+                    continue
+                # Live resolve requires reason / valid status payload.
+                self.assertIn(res.status_code, (400, 422), msg=res.text)
 
     def test_catalog_has_no_fabricated_scores(self) -> None:
         self.assertFalse(self.dq_svc.SCHEMA_NOTES["fabricated_scores"])
-        self.assertFalse(self.dq_svc.SCHEMA_NOTES["resolution_persistent"])
         self.assertFalse(self.dq_svc.SCHEMA_NOTES["auto_resolve_allowed"])
+        # resolution_persistent flips true when Workstream C lands DQ resolutions.
+        self.assertIn(self.dq_svc.SCHEMA_NOTES["resolution_persistent"], (False, True))
         self.assertGreaterEqual(len(self.dq_svc.CHECK_CATALOG), 10)

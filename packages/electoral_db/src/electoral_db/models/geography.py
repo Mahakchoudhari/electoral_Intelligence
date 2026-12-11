@@ -15,6 +15,10 @@ from ..application_models import (
     VillageBoundaryVillageLinks,
     VillageBoundaryCsvMatches,
     VILLAGE_BOUNDARY_CSV_MATCHES_TABLE,
+    VILLAGE_BOUNDARY_VERSIONS_TABLE,
+    VillageBoundaryVersions,
+    URBAN_WARDS_TABLE,
+    UrbanWards,
 )
 
 __all__ = [
@@ -30,4 +34,8 @@ __all__ = [
     'VillageBoundaryCsvMatchReview',
     'VILLAGE_BOUNDARY_VILLAGE_LINKS_TABLE',
     'VillageBoundaryVillageLinks',
+    'VILLAGE_BOUNDARY_VERSIONS_TABLE',
+    'VillageBoundaryVersions',
+    'URBAN_WARDS_TABLE',
+    'UrbanWards',
 ]

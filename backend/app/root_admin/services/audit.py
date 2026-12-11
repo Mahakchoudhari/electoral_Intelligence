@@ -1,11 +1,12 @@
 """Persistent Root Admin audit logging and read-only audit console.
 
-- Reuse existing `root_admin_audit_logs` — no schema/Alembic changes.
+- Reuse existing `root_admin_audit_logs` (legacy_20261210_05 entity columns).
 - User actions keep `target_user_pid` set.
-- Geography / GIS / entity actions use `target_user_pid=NULL` and put
-  `entity_type` / `entity_id` inside previous_value / updated_value JSON.
+- Entity actions also populate typed `entity_type` / `entity_id` columns
+  (JSON payloads retain the same keys for backward compatibility).
 - Audit rows are not editable or deletable through ordinary admin APIs.
 - Sensitive credential fields are redacted on read.
+- record_user_audit / record_admin_audit signatures are frozen.
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ MUTATIONS_DISABLED_REASON = (
 
 SCHEMA_NOTES: dict[str, Any] = {
     "source_table": "root_admin_audit_logs",
-    "entity_metadata_location": "previous_value/updated_value JSON",
+    "entity_metadata_location": "entity_type/entity_id columns (+ JSON fallback)",
+    "entity_columns": ["entity_type", "entity_id"],
     "target_user_pid_optional": True,
     "mutations_allowed": False,
     "mutations_disabled_reason": MUTATIONS_DISABLED_REASON,
@@ -107,13 +109,24 @@ def _entity_from_payload(payload: dict[str, Any] | None) -> tuple[str | None, An
 def serialize_audit_entry(row: RootAdminAuditLogs, *, include_payloads: bool = True) -> dict[str, Any]:
     prev_raw = row.previous_value if isinstance(row.previous_value, dict) else None
     upd_raw = row.updated_value if isinstance(row.updated_value, dict) else None
-    entity_type, entity_id, entity_label = _entity_from_payload(upd_raw)
-    if entity_type is None:
-        entity_type, entity_id, entity_label = _entity_from_payload(prev_raw)
+    # Prefer typed columns from legacy_20261210_05; fall back to JSON / user pid.
+    entity_type = getattr(row, "entity_type", None)
+    entity_id: Any = getattr(row, "entity_id", None)
+    _, json_entity_id, entity_label = _entity_from_payload(upd_raw)
+    if entity_type is None or entity_id is None or entity_label is None:
+        jt, ji, jl = _entity_from_payload(prev_raw)
+        if entity_type is None:
+            entity_type = jt
+        if entity_id is None:
+            entity_id = ji if ji is not None else json_entity_id
+        if entity_label is None:
+            entity_label = jl
     if entity_type is None and row.target_user_pid is not None:
         entity_type = "user"
         entity_id = int(row.target_user_pid)
         entity_label = f"pid={row.target_user_pid}"
+    if entity_label is None and entity_id is not None:
+        entity_label = str(entity_id)
 
     item: dict[str, Any] = {
         "audit_id": int(row.audit_id),
@@ -159,6 +172,8 @@ async def record_user_audit(
         previous_value=previous_value,
         updated_value=updated_value,
         reason=reason,
+        entity_type="user" if target_user_pid is not None else None,
+        entity_id=str(target_user_pid) if target_user_pid is not None else None,
     )
     session.add(entry)
     await session.flush()
@@ -180,8 +195,8 @@ async def record_admin_audit(
 ) -> RootAdminAuditLogs:
     """Record an audit row for user or non-user (geography/GIS) admin actions.
 
-    Non-user entity metadata is folded into the JSON columns so we avoid schema
-    changes while still exposing entity_type / entity_id to the dashboard feed.
+    Signature frozen: entity metadata is written to typed columns and mirrored
+    into JSON payloads for older readers.
     """
     prev = dict(previous_value or {})
     nxt = dict(updated_value or {})
@@ -192,7 +207,7 @@ async def record_admin_audit(
         prev.setdefault("entity_id", entity_id)
         nxt.setdefault("entity_id", entity_id)
 
-    return await record_user_audit(
+    entry = await record_user_audit(
         session,
         acting_root_admin=acting_root_admin,
         action=action,
@@ -202,6 +217,13 @@ async def record_admin_audit(
         reason=reason,
         outcome=outcome,
     )
+    # Prefer explicit entity args over the user-default set by record_user_audit.
+    if entity_type is not None:
+        entry.entity_type = str(entity_type)
+    if entity_id is not None:
+        entry.entity_id = str(entity_id)
+    await session.flush()
+    return entry
 
 
 async def _scalar_count(session: AsyncSession, stmt: Select) -> int:
@@ -234,6 +256,7 @@ def _apply_audit_filters(
     action: str | None = None,
     outcome: str | None = None,
     entity_type: str | None = None,
+    entity_id: str | None = None,
     target_user_pid: int | None = None,
     created_from: datetime | None = None,
     created_to: datetime | None = None,
@@ -252,9 +275,10 @@ def _apply_audit_filters(
     if created_to is not None:
         conditions.append(RootAdminAuditLogs.created_at <= created_to)
     if entity_type:
-        # Entity type lives in JSON payloads (no dedicated column).
         et = entity_type.strip()
+        # Prefer typed columns (legacy_20261210_05); fall back to JSON payloads.
         entity_match = or_(
+            RootAdminAuditLogs.entity_type.ilike(et),
             cast(RootAdminAuditLogs.updated_value["entity_type"], String).ilike(et),
             cast(RootAdminAuditLogs.previous_value["entity_type"], String).ilike(et),
         )
@@ -264,6 +288,19 @@ def _apply_audit_filters(
                 RootAdminAuditLogs.target_user_pid.isnot(None),
             )
         conditions.append(entity_match)
+    if entity_id is not None and str(entity_id).strip():
+        eid = str(entity_id).strip()
+        entity_id_match = or_(
+            RootAdminAuditLogs.entity_id == eid,
+            cast(RootAdminAuditLogs.updated_value["entity_id"], String) == eid,
+            cast(RootAdminAuditLogs.previous_value["entity_id"], String) == eid,
+        )
+        if eid.isdigit():
+            entity_id_match = or_(
+                entity_id_match,
+                RootAdminAuditLogs.target_user_pid == int(eid),
+            )
+        conditions.append(entity_id_match)
     if q:
         needle = q.strip()
         if needle:
@@ -300,6 +337,7 @@ async def list_audit_logs(
     action: str | None = None,
     outcome: str | None = None,
     entity_type: str | None = None,
+    entity_id: str | None = None,
     target_user_pid: int | None = None,
     created_from: str | None = None,
     created_to: str | None = None,
@@ -317,6 +355,7 @@ async def list_audit_logs(
         action=action,
         outcome=outcome,
         entity_type=entity_type,
+        entity_id=entity_id,
         target_user_pid=target_user_pid,
         created_from=from_dt,
         created_to=to_dt,
@@ -365,6 +404,7 @@ async def export_audit_logs(
     action: str | None = None,
     outcome: str | None = None,
     entity_type: str | None = None,
+    entity_id: str | None = None,
     target_user_pid: int | None = None,
     created_from: str | None = None,
     created_to: str | None = None,
@@ -381,6 +421,7 @@ async def export_audit_logs(
         action=action,
         outcome=outcome,
         entity_type=entity_type,
+        entity_id=entity_id,
         target_user_pid=target_user_pid,
         created_from=from_dt,
         created_to=to_dt,

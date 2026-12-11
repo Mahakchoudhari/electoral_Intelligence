@@ -7,18 +7,44 @@ import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useTableState } from "../../hooks/useTableState.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
-import { listConstituencies, listLocalities, saveVillage } from "../../services/rootAdminApi.js";
+import {
+  listConstituencies,
+  listDistricts,
+  listLocalities,
+  saveUrbanWard,
+  saveVillage,
+} from "../../services/rootAdminApi.js";
 
 const EMPTY_ROWS = [];
 
 async function fetchLocalitiesPage() {
-  const [villages, wards, acs] = await Promise.all([
+  const [villages, wards, acs, districts] = await Promise.all([
     listLocalities({ type: "village", page: 1, page_size: 100 }),
     listLocalities({ type: "ward", page: 1, page_size: 100 }),
     listConstituencies({ page: 1, page_size: 100 }),
+    listDistricts({ page: 1, page_size: 100 }),
   ]);
-  return { villages, wards, acs };
+  return { villages, wards, acs, districts };
 }
+
+const emptyVillageForm = {
+  village_id: "",
+  ac_no: "",
+  name: "",
+  village_code: "",
+  sentiment: "NEUTRAL",
+};
+
+const emptyWardForm = {
+  ward_id: "",
+  district_code: "",
+  ac_no: "",
+  ward_name: "",
+  ward_code: "",
+  ward_name_hi: "",
+  is_active: true,
+  gis_boundary: "",
+};
 
 export default function LocalitiesPage() {
   const { data, loading, error, reload } = useRootAdminResource(
@@ -29,11 +55,10 @@ export default function LocalitiesPage() {
   const [activeTab, setActiveTab] = useState("villages");
 
   const acs = data?.acs?.items ?? EMPTY_ROWS;
+  const districts = data?.districts?.items ?? EMPTY_ROWS;
   const villages = data?.villages?.items || [];
   const wardsAvailable = data?.wards?.available !== false;
   const wards = data?.wards?.items || [];
-  const wardsReason =
-    data?.wards?.reason || "urban_wards table not in active schema";
   const acMap = useMemo(() => new Map(acs.map((a) => [a.ac_no, a.name || a.ac_name])), [acs]);
 
   const filterPredicate = useMemo(
@@ -57,7 +82,7 @@ export default function LocalitiesPage() {
   const wardTable = useTableState(wards, {
     initialSortKey: "ward_id",
     initialSortDir: "asc",
-    searchFields: ["ward_name", "ward_no", "ward_code", "municipality", "ac_no"],
+    searchFields: ["ward_name", "ward_no", "ward_code", "municipality", "ac_no", "name"],
     getRowId: (r) => r.ward_id,
     filterPredicate,
   });
@@ -66,28 +91,24 @@ export default function LocalitiesPage() {
   const [isEdit, setIsEdit] = useState(false);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [villageForm, setVillageForm] = useState({
-    village_id: "",
-    ac_no: "",
-    name: "",
-    village_code: "",
-    sentiment: "NEUTRAL",
-  });
+  const [villageForm, setVillageForm] = useState(emptyVillageForm);
+  const [wardForm, setWardForm] = useState(emptyWardForm);
 
   const openCreate = () => {
-    if (activeTab === "wards") {
-      pushToast(wardsReason, { type: "warning" });
-      return;
-    }
     setIsEdit(false);
     setFormError("");
-    setVillageForm({
-      village_id: "",
-      ac_no: String(acs[0]?.ac_no || ""),
-      name: "",
-      village_code: "",
-      sentiment: "NEUTRAL",
-    });
+    if (activeTab === "wards") {
+      setWardForm({
+        ...emptyWardForm,
+        district_code: String(districts[0]?.district_code || ""),
+        ac_no: String(acs[0]?.ac_no || ""),
+      });
+    } else {
+      setVillageForm({
+        ...emptyVillageForm,
+        ac_no: String(acs[0]?.ac_no || ""),
+      });
+    }
     setDrawerOpen(true);
   };
 
@@ -105,18 +126,62 @@ export default function LocalitiesPage() {
     setDrawerOpen(true);
   };
 
+  const openEditWard = (row) => {
+    setActiveTab("wards");
+    setIsEdit(true);
+    setFormError("");
+    setWardForm({
+      ward_id: String(row.ward_id),
+      district_code: String(row.district_code),
+      ac_no: row.ac_no != null ? String(row.ac_no) : "",
+      ward_name: row.ward_name || row.name || "",
+      ward_code: row.ward_code || "",
+      ward_name_hi: row.ward_name_hi || "",
+      is_active: row.is_active !== false,
+      gis_boundary: "",
+    });
+    setDrawerOpen(true);
+  };
+
   const handleSave = async () => {
     setFormError("");
     setSaving(true);
     try {
-      await saveVillage(villageForm, isEdit);
-      pushToast(`${isEdit ? "Updated" : "Created"} village "${villageForm.name}".`);
+      if (activeTab === "wards") {
+        await saveUrbanWard(wardForm, isEdit);
+        pushToast(
+          `${isEdit ? "Updated" : "Created"} urban ward "${wardForm.ward_name}".`
+        );
+      } else {
+        await saveVillage(villageForm, isEdit);
+        pushToast(`${isEdit ? "Updated" : "Created"} village "${villageForm.name}".`);
+      }
       setDrawerOpen(false);
       reload();
     } catch (err) {
       setFormError(err?.message || "Failed to save locality.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeactivateWard = async (row) => {
+    if (!window.confirm(`Soft-deactivate urban ward "${row.ward_name || row.name}"?`)) {
+      return;
+    }
+    try {
+      await saveUrbanWard(
+        {
+          ward_id: row.ward_id,
+          ward_name: row.ward_name || row.name,
+          is_active: false,
+        },
+        true
+      );
+      pushToast(`Deactivated urban ward "${row.ward_name || row.name}".`);
+      reload();
+    } catch (err) {
+      pushToast(err?.message || "Failed to deactivate ward.", { type: "error" });
     }
   };
 
@@ -161,24 +226,91 @@ export default function LocalitiesPage() {
     },
   ];
 
+  const wardColumns = [
+    {
+      key: "ward_id",
+      label: "ward_id",
+      sortable: true,
+      render: (r) => <span className="ra-code">{r.ward_id}</span>,
+    },
+    {
+      key: "ward_name",
+      label: "Ward Name",
+      sortable: true,
+      render: (r) => <strong>{r.ward_name || r.name}</strong>,
+    },
+    {
+      key: "district_code",
+      label: "District",
+      sortable: true,
+      render: (r) => r.district_name || `District ${r.district_code}`,
+    },
+    {
+      key: "ac_no",
+      label: "AC",
+      sortable: true,
+      render: (r) =>
+        r.ac_no != null ? `AC ${r.ac_no} · ${r.ac_name || acMap.get(r.ac_no) || ""}` : "—",
+    },
+    {
+      key: "ward_code",
+      label: "ward_code",
+      render: (r) => (r.ward_code ? <span className="ra-code">{r.ward_code}</span> : "—"),
+    },
+    {
+      key: "is_active",
+      label: "Status",
+      render: (r) => (
+        <StatusBadge tone={r.is_active !== false ? "success" : "warning"}>
+          {r.is_active !== false ? "Active" : "Inactive"}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: "has_geometry",
+      label: "gis_boundary",
+      render: (r) => (
+        <StatusBadge tone={r.has_geometry ? "success" : "neutral"}>
+          {r.has_geometry ? "Present" : "None"}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (r) => (
+        <div style={{ display: "flex", gap: "6px" }}>
+          <button type="button" className="ra-btn ra-btn-sm" onClick={() => openEditWard(r)}>
+            Edit
+          </button>
+          {r.is_active !== false && (
+            <button
+              type="button"
+              className="ra-btn ra-btn-sm"
+              onClick={() => handleDeactivateWard(r)}
+            >
+              Deactivate
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div className="ra-page">
       <div className="ra-page-header">
         <div>
           <h1>Localities: Villages & Urban Wards</h1>
           <p>
-            Manage <span className="ra-code">villages</span> linked to Assembly Constituencies. Urban wards are unavailable until the schema includes{" "}
-            <span className="ra-code">urban_wards</span>.
+            Manage <span className="ra-code">villages</span> and{" "}
+            <span className="ra-code">urban_wards</span>. Wards soft-deactivate via{" "}
+            <span className="ra-code">is_active</span>; inactive hidden by default. Village AC
+            reassignment remains forbidden.
           </p>
         </div>
         <div className="ra-page-actions">
-          <button
-            type="button"
-            className="ra-btn ra-btn-primary"
-            onClick={openCreate}
-            disabled={activeTab === "wards"}
-            title={activeTab === "wards" ? wardsReason : undefined}
-          >
+          <button type="button" className="ra-btn ra-btn-primary" onClick={openCreate}>
             <IconPlus size={15} />
             {activeTab === "villages" ? "Add Village" : "Add Urban Ward"}
           </button>
@@ -206,9 +338,9 @@ export default function LocalitiesPage() {
         </button>
       </div>
 
-      {activeTab === "wards" && !wardsAvailable ? (
+      {!wardsAvailable && activeTab === "wards" ? (
         <div className="ra-alert ra-alert-warning" role="status">
-          Urban wards are unavailable: {wardsReason}. Create and edit are disabled for this tab.
+          Urban wards are unavailable on this schema.
         </div>
       ) : (
         <FilterBar
@@ -217,7 +349,7 @@ export default function LocalitiesPage() {
           searchPlaceholder={
             activeTab === "villages"
               ? "Search village name, village_code, or AC..."
-              : "Search ward name, ward_no, ward_code, or municipality..."
+              : "Search ward name, ward_code, or AC..."
           }
           onReset={activeTab === "villages" ? villageTable.resetFilters : wardTable.resetFilters}
           filters={[
@@ -255,75 +387,196 @@ export default function LocalitiesPage() {
           onPageSizeChange={villageTable.setPageSize}
         />
       ) : (
-        <div className="ra-card">
-          <div className="ra-state-box" style={{ padding: "28px" }}>
-            <h3>Urban Wards Unavailable</h3>
-            <p>{wardsReason}</p>
-            <p style={{ color: "var(--ra-text-muted)", marginTop: "8px" }}>
-              No ward IDs are invented. Switch to the Villages tab to manage rural localities.
-            </p>
-          </div>
-        </div>
+        <DataTable
+          columns={wardColumns}
+          rows={wardTable.pagedRows}
+          getRowId={(r) => r.ward_id}
+          loading={loading && !data}
+          error={error}
+          onRetry={reload}
+          sortKey={wardTable.sortKey}
+          sortDir={wardTable.sortDir}
+          onSort={wardTable.toggleSort}
+          page={wardTable.page}
+          totalPages={wardTable.totalPages}
+          pageSize={wardTable.pageSize}
+          totalItems={wardTable.sortedRows.length}
+          onPageChange={wardTable.setPage}
+          onPageSizeChange={wardTable.setPageSize}
+          emptyTitle="No urban wards"
+          emptyDescription="Create a ward or clear filters. Inactive wards are hidden unless include_inactive is requested."
+        />
       )}
 
       <FormDrawer
         open={drawerOpen}
-        title={isEdit ? `Edit Village #${villageForm.village_id}` : "Create Village"}
-        subtitle="Aligned to SQLAlchemy Villages model. AC reassignment is not allowed on edit."
+        title={
+          activeTab === "wards"
+            ? isEdit
+              ? `Edit Urban Ward #${wardForm.ward_id}`
+              : "Create Urban Ward"
+            : isEdit
+              ? `Edit Village #${villageForm.village_id}`
+              : "Create Village"
+        }
+        subtitle={
+          activeTab === "wards"
+            ? "Aligned to urban_wards. Soft-deactivate via is_active; optional gis_boundary."
+            : "Aligned to SQLAlchemy Villages model. AC reassignment is not allowed on edit."
+        }
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}
         error={formError}
       >
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-v-ac">ac_no (FK → ac)</label>
-          <select
-            id="ra-v-ac"
-            className="ra-select"
-            value={villageForm.ac_no}
-            disabled={isEdit}
-            onChange={(e) => setVillageForm((p) => ({ ...p, ac_no: e.target.value }))}
-            required
-          >
-            {acs.map((a) => (
-              <option key={a.ac_no} value={a.ac_no}>
-                AC {a.ac_no} · {a.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-v-name">name</label>
-          <input
-            id="ra-v-name"
-            className="ra-input"
-            value={villageForm.name}
-            onChange={(e) => setVillageForm((p) => ({ ...p, name: e.target.value }))}
-            required
-          />
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-v-code">village_code</label>
-          <input
-            id="ra-v-code"
-            className="ra-input"
-            value={villageForm.village_code}
-            onChange={(e) => setVillageForm((p) => ({ ...p, village_code: e.target.value }))}
-          />
-        </div>
-        <div className="ra-form-field">
-          <label className="ra-form-label" htmlFor="ra-v-sent">sentiment</label>
-          <select
-            id="ra-v-sent"
-            className="ra-select"
-            value={villageForm.sentiment}
-            onChange={(e) => setVillageForm((p) => ({ ...p, sentiment: e.target.value }))}
-          >
-            <option value="NEUTRAL">NEUTRAL</option>
-            <option value="POSITIVE">POSITIVE</option>
-            <option value="NEGATIVE">NEGATIVE</option>
-          </select>
-        </div>
+        {activeTab === "wards" ? (
+          <>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-district">district_code</label>
+              <select
+                id="ra-w-district"
+                className="ra-select"
+                value={wardForm.district_code}
+                disabled={isEdit}
+                onChange={(e) => setWardForm((p) => ({ ...p, district_code: e.target.value }))}
+                required
+              >
+                {districts.map((d) => (
+                  <option key={d.district_code} value={d.district_code}>
+                    {d.district_code} · {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-name">ward_name</label>
+              <input
+                id="ra-w-name"
+                className="ra-input"
+                value={wardForm.ward_name}
+                onChange={(e) => setWardForm((p) => ({ ...p, ward_name: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-code">ward_code</label>
+              <input
+                id="ra-w-code"
+                className="ra-input"
+                value={wardForm.ward_code}
+                onChange={(e) => setWardForm((p) => ({ ...p, ward_code: e.target.value }))}
+              />
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-hi">ward_name_hi</label>
+              <input
+                id="ra-w-hi"
+                className="ra-input"
+                value={wardForm.ward_name_hi}
+                onChange={(e) => setWardForm((p) => ({ ...p, ward_name_hi: e.target.value }))}
+              />
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-ac">ac_no (optional)</label>
+              <select
+                id="ra-w-ac"
+                className="ra-select"
+                value={wardForm.ac_no}
+                onChange={(e) => setWardForm((p) => ({ ...p, ac_no: e.target.value }))}
+              >
+                <option value="">— None —</option>
+                {acs.map((a) => (
+                  <option key={a.ac_no} value={a.ac_no}>
+                    AC {a.ac_no} · {a.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {isEdit && (
+              <div className="ra-form-field">
+                <label className="ra-form-label" htmlFor="ra-w-active">is_active</label>
+                <select
+                  id="ra-w-active"
+                  className="ra-select"
+                  value={wardForm.is_active ? "true" : "false"}
+                  onChange={(e) =>
+                    setWardForm((p) => ({ ...p, is_active: e.target.value === "true" }))
+                  }
+                >
+                  <option value="true">Active</option>
+                  <option value="false">Inactive (soft-deactivate)</option>
+                </select>
+              </div>
+            )}
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-w-geom">
+                gis_boundary (optional GeoJSON)
+              </label>
+              <textarea
+                id="ra-w-geom"
+                className="ra-input"
+                rows={6}
+                value={wardForm.gis_boundary}
+                onChange={(e) => setWardForm((p) => ({ ...p, gis_boundary: e.target.value }))}
+                spellCheck={false}
+                style={{ fontFamily: "ui-monospace, monospace", fontSize: "12px" }}
+                placeholder="Optional MultiPolygon / Polygon GeoJSON"
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-v-ac">ac_no (FK → ac)</label>
+              <select
+                id="ra-v-ac"
+                className="ra-select"
+                value={villageForm.ac_no}
+                disabled={isEdit}
+                onChange={(e) => setVillageForm((p) => ({ ...p, ac_no: e.target.value }))}
+                required
+              >
+                {acs.map((a) => (
+                  <option key={a.ac_no} value={a.ac_no}>
+                    AC {a.ac_no} · {a.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-v-name">name</label>
+              <input
+                id="ra-v-name"
+                className="ra-input"
+                value={villageForm.name}
+                onChange={(e) => setVillageForm((p) => ({ ...p, name: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-v-code">village_code</label>
+              <input
+                id="ra-v-code"
+                className="ra-input"
+                value={villageForm.village_code}
+                onChange={(e) => setVillageForm((p) => ({ ...p, village_code: e.target.value }))}
+              />
+            </div>
+            <div className="ra-form-field">
+              <label className="ra-form-label" htmlFor="ra-v-sent">sentiment</label>
+              <select
+                id="ra-v-sent"
+                className="ra-select"
+                value={villageForm.sentiment}
+                onChange={(e) => setVillageForm((p) => ({ ...p, sentiment: e.target.value }))}
+              >
+                <option value="NEUTRAL">NEUTRAL</option>
+                <option value="POSITIVE">POSITIVE</option>
+                <option value="NEGATIVE">NEGATIVE</option>
+              </select>
+            </div>
+          </>
+        )}
       </FormDrawer>
     </div>
   );

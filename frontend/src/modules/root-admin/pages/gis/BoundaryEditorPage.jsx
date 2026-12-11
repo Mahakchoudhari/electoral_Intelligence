@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import L from "leaflet";
 import {
@@ -25,7 +25,19 @@ import {
   extractPolygons,
   validateGeoJsonGeometry,
 } from "../../services/geometryValidation.js";
-import { getBoundaryById, saveBoundary } from "../../services/rootAdminApi.js";
+import {
+  exportBoundaryGeoJson,
+  getBoundaryById,
+  listBoundaryVersions,
+  mergeBoundaries,
+  rollbackBoundary,
+  saveBoundary,
+  snapBoundary,
+  splitBoundary,
+  validateBoundaryGeometry,
+} from "../../services/rootAdminApi.js";
+
+const DEFAULT_SNAP_TOLERANCE_DEG = 0.00015;
 
 const SAMPLE_UPLOAD_GEOJSON = {
   type: "Feature",
@@ -159,6 +171,9 @@ function BoundaryEditor({ id, data }) {
   const navigate = useNavigate();
   const { pushToast } = useRootAdminToast();
   const [saved, setSaved] = useState(data.boundary);
+  const [expectedVersionNo, setExpectedVersionNo] = useState(
+    () => data.expected_version_no ?? data.boundary?.version_no ?? 0
+  );
   const [meta, setMeta] = useState(() => boundaryMetadata(saved));
   const [draft, setDraft] = useState(() => initialDraft(saved.gis_object));
   const draftGeom = draft.geometry;
@@ -170,11 +185,35 @@ function BoundaryEditor({ id, data }) {
   const [drawMode, setDrawMode] = useState(false);
   const [drawAppendMulti, setDrawAppendMulti] = useState(false);
   const [drawnPoints, setDrawnPoints] = useState([]);
+  const [toolMode, setToolMode] = useState("idle"); // idle | snap | split | merge
+  const [snapTolerance, setSnapTolerance] = useState(DEFAULT_SNAP_TOLERANCE_DEG);
+  const [snapReferenceId, setSnapReferenceId] = useState("");
+  const [bladePoints, setBladePoints] = useState([]);
+  const [mergeSourceId, setMergeSourceId] = useState("");
+  const [mergePreviewGeom, setMergePreviewGeom] = useState(null);
+  const [advancedReason, setAdvancedReason] = useState("");
+  const [confirmAdvanced, setConfirmAdvanced] = useState(null); // snap | split | merge
   const [fitTriggerGeom, setFitTriggerGeom] = useState(originalGeom);
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [pendingRoute, setPendingRoute] = useState("");
   const [geojsonError, setGeojsonError] = useState("");
+  const [saveReason, setSaveReason] = useState("");
+  const [versions, setVersions] = useState([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [rollbackVersionNo, setRollbackVersionNo] = useState("");
+  const [rollbackReason, setRollbackReason] = useState("");
+  const [serverValidation, setServerValidation] = useState(null);
+  const fileInputRef = useRef(null);
+  const readOnly = data?.read_only === true || data?.writable === false;
+  const canEdit = !readOnly;
+
+  const clearAdvancedTool = () => {
+    setToolMode("idle");
+    setBladePoints([]);
+    setMergePreviewGeom(null);
+    setConfirmAdvanced(null);
+  };
 
   const validation = useMemo(() => validateGeoJsonGeometry(draftGeom), [draftGeom]);
   const originalVertexCount = useMemo(() => countGeometryVertices(originalGeom), [originalGeom]);
@@ -198,6 +237,25 @@ function BoundaryEditor({ id, data }) {
     window.addEventListener("beforeunload", confirmLeave);
     return () => window.removeEventListener("beforeunload", confirmLeave);
   }, [hasUnsavedEdits]);
+
+  useEffect(() => {
+    if (!canEdit || !id) return;
+    let cancelled = false;
+    (async () => {
+      setVersionsLoading(true);
+      try {
+        const result = await listBoundaryVersions(id, { page: 1, page_size: 25 });
+        if (!cancelled) setVersions(result.items || []);
+      } catch {
+        if (!cancelled) setVersions([]);
+      } finally {
+        if (!cancelled) setVersionsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, id, expectedVersionNo]);
 
   const selectPart = (index) => {
     setActivePolyIdx(index);
@@ -366,21 +424,326 @@ function BoundaryEditor({ id, data }) {
     pushToast("Discarded unsaved GIS boundary changes.", { type: "warning" });
   };
 
+  const handleServerValidate = async () => {
+    if (!draftGeom) return;
+    try {
+      const result = await validateBoundaryGeometry(draftGeom);
+      setServerValidation(result);
+      if (result.valid) {
+        pushToast(
+          `Server validation passed (${result.vertex_count} vertices, ${Number(result.area_sq_km).toFixed(4)} km²).`
+        );
+      } else {
+        pushToast((result.errors || []).join(" ") || "Server validation failed.", {
+          type: "warning",
+        });
+      }
+    } catch (err) {
+      pushToast(err?.message || "Server validation request failed.", { type: "error" });
+    }
+  };
+
   const handleSave = async () => {
+    if (!canEdit) {
+      pushToast("GIS boundary updates are not available in this session.", { type: "warning" });
+      return;
+    }
+    if (!validation.valid) {
+      pushToast("Fix client-side geometry errors before saving.", { type: "warning" });
+      return;
+    }
+    const reason = saveReason.trim();
+    if (!reason) {
+      pushToast("Enter a reason before saving geometry changes.", { type: "warning" });
+      return;
+    }
     setSaving(true);
     try {
-      await saveBoundary();
+      const result = await saveBoundary({
+        objectid: Number(id),
+        geometry: draftGeom,
+        expected_version_no: expectedVersionNo,
+        name: meta.name,
+        alternate_name: meta.alternate_name || null,
+        village_id: meta.village_id ? Number(meta.village_id) : null,
+        clear_village_id: !meta.village_id,
+        vil_lgd: meta.v_lgd ? Number(meta.v_lgd) : null,
+        clear_vil_lgd: !meta.v_lgd,
+        reason,
+      });
+      const nextBoundary = result.boundary || result;
+      setSaved(nextBoundary);
+      setExpectedVersionNo(
+        result.expected_version_no ?? nextBoundary.version_no ?? expectedVersionNo + 1
+      );
+      setMeta(boundaryMetadata(nextBoundary));
+      setDraft(initialDraft(nextBoundary.gis_object));
+      setFitTriggerGeom(nextBoundary.gis_object);
+      setSaveReason("");
+      setDrawMode(false);
+      setDrawnPoints([]);
+      pushToast(`Saved boundary #${nextBoundary.objectid} as version ${nextBoundary.version_no}.`);
     } catch (err) {
+      const status = err?.status || err?.statusCode;
       pushToast(
-        err?.message || "GIS boundary update is disabled in Phase 1 (read-only).",
-        { type: "warning" }
+        err?.message ||
+          (status === 409
+            ? "Stale version — reload the boundary and retry."
+            : "Failed to save boundary."),
+        { type: status === 409 ? "warning" : "error" }
       );
     } finally {
       setSaving(false);
     }
   };
 
-  const readOnly = data?.read_only !== false;
+  const handleExport = async () => {
+    try {
+      const feature = await exportBoundaryGeoJson(id);
+      const blob = new Blob([JSON.stringify(feature, null, 2)], {
+        type: "application/geo+json",
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `village_boundary_${id}.geojson`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      pushToast(`Exported boundary #${id} GeoJSON.`);
+    } catch (err) {
+      pushToast(err?.message || "Export failed.", { type: "error" });
+    }
+  };
+
+  const handleRollback = async () => {
+    if (!canEdit) return;
+    const target = Number(rollbackVersionNo);
+    const reason = rollbackReason.trim();
+    if (!Number.isFinite(target) || target < 1) {
+      pushToast("Select a target version to roll back to.", { type: "warning" });
+      return;
+    }
+    if (!reason) {
+      pushToast("Enter a reason for rollback.", { type: "warning" });
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await rollbackBoundary(id, {
+        target_version_no: target,
+        expected_version_no: expectedVersionNo,
+        reason,
+      });
+      const nextBoundary = result.boundary || result;
+      setSaved(nextBoundary);
+      setExpectedVersionNo(
+        result.expected_version_no ?? nextBoundary.version_no ?? expectedVersionNo + 1
+      );
+      setMeta(boundaryMetadata(nextBoundary));
+      setDraft(initialDraft(nextBoundary.gis_object));
+      setFitTriggerGeom(nextBoundary.gis_object);
+      setRollbackReason("");
+      setRollbackVersionNo("");
+      pushToast(`Rolled back to version ${target}; now at version ${nextBoundary.version_no}.`);
+    } catch (err) {
+      pushToast(err?.message || "Rollback failed.", { type: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyBoundaryResult = (result, message) => {
+    const nextBoundary = result.boundary || result;
+    if (nextBoundary?.gis_object) {
+      setSaved(nextBoundary);
+      setExpectedVersionNo(
+        result.expected_version_no ?? nextBoundary.version_no ?? expectedVersionNo + 1
+      );
+      setMeta(boundaryMetadata(nextBoundary));
+      setDraft(initialDraft(nextBoundary.gis_object));
+      setFitTriggerGeom(nextBoundary.gis_object);
+    } else if (result.original?.version_no != null) {
+      setExpectedVersionNo(result.original.version_no);
+    }
+    setAdvancedReason("");
+    clearAdvancedTool();
+    pushToast(message);
+  };
+
+  const beginSnapTool = () => {
+    if (!canEdit) return;
+    if (hasUnsavedEdits) {
+      pushToast("Save or discard draft edits before snapping the saved geometry.", {
+        type: "warning",
+      });
+      return;
+    }
+    setDrawMode(false);
+    setDrawnPoints([]);
+    setBladePoints([]);
+    setMergePreviewGeom(null);
+    setToolMode("snap");
+    setAdvancedReason("");
+  };
+
+  const beginSplitTool = () => {
+    if (!canEdit) return;
+    if (hasUnsavedEdits) {
+      pushToast("Save or discard draft edits before splitting the saved geometry.", {
+        type: "warning",
+      });
+      return;
+    }
+    setDrawMode(false);
+    setDrawnPoints([]);
+    setMergePreviewGeom(null);
+    setBladePoints([]);
+    setToolMode("split");
+    setAdvancedReason("");
+    pushToast("Click the map to draw a cutting LineString (2+ points).", { type: "info" });
+  };
+
+  const beginMergeTool = () => {
+    if (!canEdit) return;
+    if (hasUnsavedEdits) {
+      pushToast("Save or discard draft edits before merging.", { type: "warning" });
+      return;
+    }
+    setDrawMode(false);
+    setDrawnPoints([]);
+    setBladePoints([]);
+    setMergePreviewGeom(null);
+    setToolMode("merge");
+    setAdvancedReason("");
+  };
+
+  const loadMergePreview = async () => {
+    const sourceId = Number(mergeSourceId);
+    if (!Number.isFinite(sourceId) || sourceId <= 0) {
+      pushToast("Enter a valid source objectid to preview merge.", { type: "warning" });
+      return;
+    }
+    if (sourceId === Number(id)) {
+      pushToast("Source objectid must differ from the current boundary.", { type: "warning" });
+      return;
+    }
+    try {
+      const detail = await getBoundaryById(sourceId, { include_geojson: "full" });
+      const geom = detail?.boundary?.gis_object || detail?.gis_object;
+      if (!geom) {
+        pushToast("Source boundary has no geometry to preview.", { type: "warning" });
+        return;
+      }
+      if (detail?.boundary?.ac_no != null && Number(detail.boundary.ac_no) !== Number(meta.ac_no)) {
+        pushToast(
+          `Source AC ${detail.boundary.ac_no} differs from current AC ${meta.ac_no}; merge will be rejected.`,
+          { type: "warning" }
+        );
+      }
+      setMergePreviewGeom(geom);
+      pushToast(`Loaded merge preview for #${sourceId}. Source locality links are preserved.`);
+    } catch (err) {
+      pushToast(err?.message || `Failed to load boundary #${sourceId}.`, { type: "error" });
+    }
+  };
+
+  const requestAdvancedConfirm = (kind) => {
+    const reason = advancedReason.trim();
+    if (!reason) {
+      pushToast(`Enter a reason before ${kind}.`, { type: "warning" });
+      return;
+    }
+    if (kind === "snap") {
+      const tol = Number(snapTolerance);
+      if (!Number.isFinite(tol) || tol <= 0 || tol > 0.01) {
+        pushToast("Snap tolerance must be in (0, 0.01] degrees.", { type: "warning" });
+        return;
+      }
+    }
+    if (kind === "split" && bladePoints.length < 2) {
+      pushToast("Draw a cutting line with at least 2 points.", { type: "warning" });
+      return;
+    }
+    if (kind === "merge") {
+      const sourceId = Number(mergeSourceId);
+      if (!Number.isFinite(sourceId) || sourceId <= 0 || sourceId === Number(id)) {
+        pushToast("Enter a different valid source objectid to merge.", { type: "warning" });
+        return;
+      }
+      if (!mergePreviewGeom) {
+        pushToast("Load merge preview before confirming.", { type: "warning" });
+        return;
+      }
+    }
+    setConfirmAdvanced(kind);
+  };
+
+  const executeAdvancedOp = async () => {
+    const kind = confirmAdvanced;
+    if (!kind || !canEdit) return;
+    const reason = advancedReason.trim();
+    setConfirmAdvanced(null);
+    setSaving(true);
+    try {
+      if (kind === "snap") {
+        const result = await snapBoundary(id, {
+          expected_version_no: expectedVersionNo,
+          reason,
+          tolerance_deg: Number(snapTolerance),
+          reference_objectid: snapReferenceId ? Number(snapReferenceId) : undefined,
+        });
+        applyBoundaryResult(
+          result,
+          `Snapped boundary #${id} (tolerance ${snapTolerance}°). New version ${result.boundary?.version_no ?? ""}.`
+        );
+      } else if (kind === "split") {
+        const blade = { type: "LineString", coordinates: bladePoints };
+        const result = await splitBoundary(id, {
+          expected_version_no: expectedVersionNo,
+          reason,
+          blade,
+        });
+        const created = (result.created || []).map((c) => c.objectid).join(", ");
+        pushToast(
+          `Split complete. Original #${id} → v${result.original?.version_no}; created: ${created || "none"}.`
+        );
+        setAdvancedReason("");
+        clearAdvancedTool();
+        const refreshed = await getBoundaryById(id, { include_geojson: "full" });
+        const nextBoundary = refreshed.boundary || refreshed;
+        setSaved(nextBoundary);
+        setExpectedVersionNo(
+          refreshed.expected_version_no ?? nextBoundary.version_no ?? expectedVersionNo + 1
+        );
+        setMeta(boundaryMetadata(nextBoundary));
+        setDraft(initialDraft(nextBoundary.gis_object));
+        setFitTriggerGeom(nextBoundary.gis_object);
+      } else if (kind === "merge") {
+        const result = await mergeBoundaries({
+          target_objectid: Number(id),
+          source_objectid: Number(mergeSourceId),
+          expected_version_no: expectedVersionNo,
+          reason,
+          retire_source: false,
+        });
+        applyBoundaryResult(
+          result,
+          `Merged #${mergeSourceId} into #${id}. Source preserved; locality links unchanged.`
+        );
+      }
+    } catch (err) {
+      const status = err?.status || err?.statusCode;
+      pushToast(
+        err?.message ||
+          (status === 409
+            ? "Stale version — reload and retry."
+            : `${kind} failed.`),
+        { type: status === 409 ? "warning" : "error" }
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const allBoundaries = data?.allBoundaries || [];
   const villages = data?.villages || [];
@@ -391,11 +754,17 @@ function BoundaryEditor({ id, data }) {
       <div className="ra-page-header">
         <div>
           <h1>
-            GIS Boundary Viewer · #{data.boundary.objectid}{" "}
-            <StatusBadge tone="warning">Read-only</StatusBadge>
+            GIS Boundary Editor · #{data.boundary.objectid}{" "}
+            {canEdit ? (
+              <StatusBadge tone="success">Writable</StatusBadge>
+            ) : (
+              <StatusBadge tone="warning">Read-only</StatusBadge>
+            )}
           </h1>
           <p>
-            Phase 1 load-only map preview for SRID 4326 Polygon / MultiPolygon geometries. Save, create, and upload-apply are disabled.
+            Edit SRID 4326 Polygon / MultiPolygon geometries against live{" "}
+            <span className="ra-code">village_boundaries</span>. Saves create version history and
+            audit rows. Current version: <strong>{expectedVersionNo}</strong>.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -418,28 +787,45 @@ function BoundaryEditor({ id, data }) {
           <button
             type="button"
             className="ra-btn"
-            disabled
-            title="Discard is unused in Phase 1 read-only viewer."
+            disabled={saving || !hasUnsavedEdits}
+            onClick={() => {
+              setPendingRoute("");
+              setConfirmDiscard(true);
+            }}
           >
             Discard / Reset
+          </button>
+          <button type="button" className="ra-btn" disabled={saving} onClick={handleExport}>
+            Export GeoJSON
           </button>
           <button
             type="button"
             className="ra-btn ra-btn-primary"
-            disabled
-            title="GIS boundary update is disabled in Phase 1 (read-only)."
+            disabled={saving || !canEdit || !validation.valid || !isDirty}
+            title={
+              canEdit
+                ? "Save geometry and metadata (reason required)"
+                : "GIS writes unavailable for this session"
+            }
             onClick={handleSave}
           >
-            Save Boundary
+            {saving ? "Saving…" : "Save Boundary"}
           </button>
         </div>
       </div>
 
-      {readOnly ? (
+      {!canEdit ? (
         <div className="ra-alert ra-alert-warning" role="status">
-          Phase 1 GIS is read-only. Vertex editing, drawing, upload-apply, and save are disabled. Map shows the live GeoJSON preview.
+          GIS writes are disabled for this session (capabilities or auth). Map preview remains available.
         </div>
-      ) : null}
+      ) : (
+        <div className="ra-alert ra-alert-info" role="status">
+          Draw, vertex edit, snap, split, merge, validate, export, history, and rollback are live.
+          Advanced ops require a reason and confirmation; they use the saved server geometry and
+          concurrency version (save or discard draft edits first). Split/merge preserve locality
+          identities — merge never deletes the source parcel.
+        </div>
+      )}
 
       <div className="ra-gis-layout">
         <section className="ra-card" style={{ display: "flex", flexDirection: "column" }}>
@@ -448,29 +834,31 @@ function BoundaryEditor({ id, data }) {
               <button
                 type="button"
                 className="ra-btn ra-btn-sm"
-                disabled
-                title="Editing disabled in Phase 1 read-only viewer."
+                disabled={!canEdit || saving || draft.undo.length === 0}
+                onClick={() => stepHistory("undo")}
               >
                 Undo ({draft.undo.length})
               </button>
               <button
                 type="button"
                 className="ra-btn ra-btn-sm"
-                disabled
-                title="Editing disabled in Phase 1 read-only viewer."
+                disabled={!canEdit || saving || draft.redo.length === 0}
+                onClick={() => stepHistory("redo")}
               >
                 Redo ({draft.redo.length})
               </button>
               <button
                 type="button"
-                disabled
-                className="ra-btn ra-btn-sm"
-                title="Drawing disabled in Phase 1 read-only viewer."
+                disabled={!canEdit || saving || toolMode !== "idle"}
+                className={`ra-btn ra-btn-sm ${drawMode ? "ra-btn-primary" : ""}`}
                 onClick={() => {
-                  pushToast("GIS drawing is disabled in Phase 1 (read-only).", { type: "warning" });
+                  if (!canEdit) return;
+                  clearAdvancedTool();
+                  setDrawMode((prev) => !prev);
+                  setDrawnPoints([]);
                 }}
               >
-                Draw New Polygon
+                {drawMode ? "Cancel Draw" : "Draw New Polygon"}
               </button>
               {drawMode && (
                 <>
@@ -492,6 +880,41 @@ function BoundaryEditor({ id, data }) {
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                className="ra-btn ra-btn-sm"
+                disabled={!canEdit || saving || !draftGeom}
+                onClick={handleServerValidate}
+              >
+                Validate (server)
+              </button>
+              <button
+                type="button"
+                className={`ra-btn ra-btn-sm ${toolMode === "snap" ? "ra-btn-primary" : ""}`}
+                disabled={!canEdit || saving}
+                title="Snap vertices to nearby AC boundaries (PostGIS ST_Snap)"
+                onClick={() => (toolMode === "snap" ? clearAdvancedTool() : beginSnapTool())}
+              >
+                {toolMode === "snap" ? "Cancel Snap" : "Snap"}
+              </button>
+              <button
+                type="button"
+                className={`ra-btn ra-btn-sm ${toolMode === "split" ? "ra-btn-primary" : ""}`}
+                disabled={!canEdit || saving}
+                title="Split polygon with a cutting LineString"
+                onClick={() => (toolMode === "split" ? clearAdvancedTool() : beginSplitTool())}
+              >
+                {toolMode === "split" ? "Cancel Split" : "Split"}
+              </button>
+              <button
+                type="button"
+                className={`ra-btn ra-btn-sm ${toolMode === "merge" ? "ra-btn-primary" : ""}`}
+                disabled={!canEdit || saving}
+                title="Merge another boundary into this one (source preserved)"
+                onClick={() => (toolMode === "merge" ? clearAdvancedTool() : beginMergeTool())}
+              >
+                {toolMode === "merge" ? "Cancel Merge" : "Merge"}
+              </button>
             </div>
 
             <div role="group" aria-label="Map layers" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
@@ -526,8 +949,14 @@ function BoundaryEditor({ id, data }) {
                 )}
                 <FitBoundsHelper geometry={fitTriggerGeom} />
                 <MapDrawEvents
-                  active={drawMode}
-                  onAddPoint={(pt) => setDrawnPoints((prev) => [...prev, pt])}
+                  active={canEdit && (drawMode || toolMode === "split")}
+                  onAddPoint={(pt) => {
+                    if (toolMode === "split") {
+                      setBladePoints((prev) => [...prev, pt]);
+                      return;
+                    }
+                    setDrawnPoints((prev) => [...prev, pt]);
+                  }}
                 />
 
                 {showOriginalOverlay && originalGeom && (
@@ -543,6 +972,36 @@ function BoundaryEditor({ id, data }) {
                     }}
                   />
                 )}
+
+                {mergePreviewGeom && (
+                  <GeoJSON
+                    key={`merge-src-${JSON.stringify(mergePreviewGeom)}`}
+                    data={mergePreviewGeom}
+                    interactive={false}
+                    style={{
+                      color: "#ec6745",
+                      weight: 2,
+                      dashArray: "4 3",
+                      fillColor: "#ec6745",
+                      fillOpacity: 0.12,
+                    }}
+                  />
+                )}
+
+                {bladePoints.length > 0 && (
+                  <Polyline
+                    positions={bladePoints.map(([lng, lat]) => [lat, lng])}
+                    pathOptions={{ color: "#234e4b", weight: 3, dashArray: "8 4" }}
+                  />
+                )}
+                {bladePoints.map(([lng, lat], idx) => (
+                  <Marker
+                    key={`blade-${idx}`}
+                    position={[lat, lng]}
+                    icon={createVertexIcon(false)}
+                    interactive={false}
+                  />
+                ))}
 
                 {polygons.map((polygon, index) => (
                   <Polygon
@@ -560,7 +1019,7 @@ function BoundaryEditor({ id, data }) {
                   />
                 ))}
 
-                {!drawMode && !saving &&
+                {canEdit && !drawMode && toolMode === "idle" && !saving &&
                   editableVertices.map((pt, idx) => (
                     <Marker
                       key={`v-${activePolyIdx}-${idx}-${pt[0]}-${pt[1]}`}
@@ -581,7 +1040,7 @@ function BoundaryEditor({ id, data }) {
                     </Marker>
                   ))}
 
-                {!drawMode && !saving &&
+                {canEdit && !drawMode && toolMode === "idle" && !saving &&
                   editableVertices.length >= 2 &&
                   editableVertices.map((pt, idx) => {
                     const nextPt = editableVertices[(idx + 1) % editableVertices.length];
@@ -629,9 +1088,15 @@ function BoundaryEditor({ id, data }) {
             </div>
             <div style={{ marginTop: "8px", fontSize: "11.5px", color: "var(--ra-text-secondary)", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
               <span>
-                {drawMode
-                  ? "Draw Mode: click anywhere on the map to place polygon vertices, then click Finish Polygon."
-                  : "Edit Mode: drag blue vertex handles to reshape, or click amber midpoints to insert vertices."}
+                {toolMode === "split"
+                  ? "Split Mode: click the map to draw a cutting LineString (2+ points), then confirm below."
+                  : toolMode === "snap"
+                    ? "Snap Mode: set tolerance and reason below, then confirm. Uses saved geometry."
+                    : toolMode === "merge"
+                      ? "Merge Mode: enter source objectid, load preview, then confirm. Source identity is preserved."
+                      : drawMode
+                        ? "Draw Mode: click anywhere on the map to place polygon vertices, then click Finish Polygon."
+                        : "Edit Mode: drag blue vertex handles to reshape, or click amber midpoints to insert vertices."}
               </span>
               <span>
                 Vertices: <strong>{validation.vertexCount || 0}</strong> (was {originalVertexCount}) · Area:{" "}
@@ -642,6 +1107,147 @@ function BoundaryEditor({ id, data }) {
         </section>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          {canEdit && toolMode !== "idle" && (
+            <section className="ra-card">
+              <div className="ra-card-header">
+                <h2>
+                  {toolMode === "snap" && "Snap to Neighbors"}
+                  {toolMode === "split" && "Split Polygon"}
+                  {toolMode === "merge" && "Merge Boundaries"}
+                </h2>
+                <StatusBadge tone="info">{toolMode}</StatusBadge>
+              </div>
+              <div className="ra-card-body" style={{ display: "grid", gap: "10px" }}>
+                {toolMode === "snap" && (
+                  <>
+                    <div className="ra-alert ra-alert-info">
+                      Snaps vertices of the saved geometry to nearby AC boundaries via PostGIS ST_Snap.
+                      Draft vertex edits must be saved or discarded first.
+                    </div>
+                    <div className="ra-form-field">
+                      <label className="ra-form-label" htmlFor="ra-gis-snap-tol">
+                        Snap tolerance (degrees)
+                      </label>
+                      <input
+                        id="ra-gis-snap-tol"
+                        className="ra-input"
+                        type="number"
+                        step="0.0001"
+                        min="0.00001"
+                        max="0.01"
+                        value={snapTolerance}
+                        disabled={saving}
+                        onChange={(e) => setSnapTolerance(e.target.value)}
+                      />
+                    </div>
+                    <div className="ra-form-field">
+                      <label className="ra-form-label" htmlFor="ra-gis-snap-ref">
+                        Optional reference objectid
+                      </label>
+                      <input
+                        id="ra-gis-snap-ref"
+                        className="ra-input"
+                        type="number"
+                        placeholder="Leave empty for AC-wide neighbors"
+                        value={snapReferenceId}
+                        disabled={saving}
+                        onChange={(e) => setSnapReferenceId(e.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
+                {toolMode === "split" && (
+                  <>
+                    <div className="ra-alert ra-alert-info">
+                      Draw a cutting LineString on the map (2+ points). New parcels keep AC/locality
+                      provenance; the original boundary identity is retained with a split change_type.
+                    </div>
+                    <div style={{ fontSize: "12.5px", color: "var(--ra-text-secondary)" }}>
+                      Blade points: <strong>{bladePoints.length}</strong>
+                      {bladePoints.length >= 2 ? " — ready" : " — need at least 2"}
+                    </div>
+                    <button
+                      type="button"
+                      className="ra-btn ra-btn-sm"
+                      disabled={saving || bladePoints.length === 0}
+                      onClick={() => setBladePoints([])}
+                    >
+                      Clear cutting line
+                    </button>
+                  </>
+                )}
+                {toolMode === "merge" && (
+                  <>
+                    <div className="ra-alert ra-alert-warning">
+                      Merge unions geometry into this target. The source objectid is never retired;
+                      locality and booth associations on both sides are preserved. Same-AC required.
+                    </div>
+                    <div className="ra-form-field">
+                      <label className="ra-form-label" htmlFor="ra-gis-merge-src">
+                        Source objectid
+                      </label>
+                      <input
+                        id="ra-gis-merge-src"
+                        className="ra-input"
+                        type="number"
+                        value={mergeSourceId}
+                        disabled={saving}
+                        onChange={(e) => {
+                          setMergeSourceId(e.target.value);
+                          setMergePreviewGeom(null);
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="ra-btn ra-btn-sm"
+                      disabled={saving || !mergeSourceId}
+                      onClick={loadMergePreview}
+                    >
+                      Load merge preview
+                    </button>
+                    {mergePreviewGeom && (
+                      <div className="ra-alert ra-alert-success">
+                        Source geometry loaded (magenta overlay). Confirm to apply union.
+                      </div>
+                    )}
+                  </>
+                )}
+                <div className="ra-form-field">
+                  <label className="ra-form-label" htmlFor="ra-gis-advanced-reason">
+                    Reason (required)
+                  </label>
+                  <input
+                    id="ra-gis-advanced-reason"
+                    className="ra-input"
+                    value={advancedReason}
+                    disabled={saving}
+                    placeholder={`Why are you performing ${toolMode}?`}
+                    onChange={(e) => setAdvancedReason(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="ra-btn ra-btn-sm ra-btn-primary"
+                    disabled={saving || !advancedReason.trim()}
+                    onClick={() => requestAdvancedConfirm(toolMode)}
+                  >
+                    Confirm {toolMode}
+                  </button>
+                  <button
+                    type="button"
+                    className="ra-btn ra-btn-sm"
+                    disabled={saving}
+                    onClick={clearAdvancedTool}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           <section className="ra-card">
             <div className="ra-card-header">
               <h2>Geometry Validation</h2>
@@ -666,12 +1272,22 @@ function BoundaryEditor({ id, data }) {
                   Closed rings, valid WGS84 coordinates, and zero self-intersections detected.
                 </div>
               )}
+              {serverValidation && (
+                <div
+                  className={`ra-alert ${serverValidation.valid ? "ra-alert-success" : "ra-alert-error"}`}
+                >
+                  Server: {serverValidation.valid ? "valid" : "invalid"}
+                  {serverValidation.errors?.length
+                    ? ` — ${serverValidation.errors.join("; ")}`
+                    : ""}
+                </div>
+              )}
             </div>
           </section>
 
           <section className="ra-card">
             <div className="ra-card-header">
-              <h2>Boundary Metadata (read-only)</h2>
+              <h2>Boundary Metadata {canEdit ? "" : "(read-only)"}</h2>
             </div>
             <div className="ra-card-body" style={{ display: "grid", gap: "10px" }}>
               <div className="ra-form-field">
@@ -680,8 +1296,20 @@ function BoundaryEditor({ id, data }) {
                   id="ra-gis-name"
                   className="ra-input"
                   value={meta.name}
-                  disabled
-                  readOnly
+                  disabled={!canEdit || saving}
+                  onChange={(e) => setMeta((prev) => ({ ...prev, name: e.target.value }))}
+                />
+              </div>
+              <div className="ra-form-field">
+                <label className="ra-form-label" htmlFor="ra-gis-alt">alternate_name</label>
+                <input
+                  id="ra-gis-alt"
+                  className="ra-input"
+                  value={meta.alternate_name}
+                  disabled={!canEdit || saving}
+                  onChange={(e) =>
+                    setMeta((prev) => ({ ...prev, alternate_name: e.target.value }))
+                  }
                 />
               </div>
               <div className="ra-grid-2">
@@ -692,6 +1320,7 @@ function BoundaryEditor({ id, data }) {
                     className="ra-select"
                     value={meta.ac_no}
                     disabled
+                    title="AC reassignment is not supported on boundary PATCH."
                   >
                     <option value="">Unassigned</option>
                     {acs.map((a) => (
@@ -707,7 +1336,10 @@ function BoundaryEditor({ id, data }) {
                     id="ra-gis-vil"
                     className="ra-select"
                     value={meta.village_id}
-                    disabled
+                    disabled={!canEdit || saving}
+                    onChange={(e) =>
+                      setMeta((prev) => ({ ...prev, village_id: e.target.value }))
+                    }
                   >
                     <option value="">Unlinked (NULL)</option>
                     {villages.map((v) => (
@@ -740,30 +1372,41 @@ function BoundaryEditor({ id, data }) {
                 </div>
               )}
 
+              {canEdit && (
+                <div className="ra-form-field">
+                  <label className="ra-form-label" htmlFor="ra-gis-reason">Save reason (required)</label>
+                  <input
+                    id="ra-gis-reason"
+                    className="ra-input"
+                    value={saveReason}
+                    disabled={saving}
+                    placeholder="Why is this geometry changing?"
+                    onChange={(e) => setSaveReason(e.target.value)}
+                  />
+                </div>
+              )}
+
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", paddingTop: "4px" }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.geojson,application/geo+json,application/json"
+                  style={{ display: "none" }}
+                  onChange={handleUploadGeoJsonFile}
+                />
                 <button
                   type="button"
                   className="ra-btn ra-btn-sm"
-                  disabled
-                  title="Upload-apply is disabled in Phase 1 (read-only)."
-                  onClick={() =>
-                    pushToast("GIS upload-apply is disabled in Phase 1 (read-only).", {
-                      type: "warning",
-                    })
-                  }
+                  disabled={!canEdit || saving}
+                  onClick={() => fileInputRef.current?.click()}
                 >
                   Upload GeoJSON
                 </button>
                 <button
                   type="button"
                   className="ra-btn ra-btn-sm"
-                  disabled
-                  title="Sample load is unused in Phase 1 read-only viewer."
-                  onClick={() =>
-                    pushToast("GIS sample load is disabled in Phase 1 (read-only).", {
-                      type: "warning",
-                    })
-                  }
+                  disabled={!canEdit || saving}
+                  onClick={handleLoadSampleGeoJson}
                 >
                   Load Sample MultiPolygon
                 </button>
@@ -797,13 +1440,8 @@ function BoundaryEditor({ id, data }) {
                         <button
                           type="button"
                           className="ra-btn ra-btn-sm"
-                          onClick={() =>
-                            pushToast("Vertex edit is disabled in Phase 1 (read-only).", {
-                              type: "warning",
-                            })
-                          }
-                          disabled
-                          title="Vertex edit is disabled in Phase 1 (read-only)."
+                          onClick={() => deleteVertex(idx)}
+                          disabled={!canEdit || saving}
                         >
                           Remove
                         </button>
@@ -814,13 +1452,90 @@ function BoundaryEditor({ id, data }) {
               </table>
             </div>
           </section>
+
+          {canEdit && (
+            <section className="ra-card">
+              <div className="ra-card-header">
+                <h2>Version History</h2>
+                <span className="ra-badge ra-badge-neutral">
+                  {versionsLoading ? "…" : `${versions.length} shown`}
+                </span>
+              </div>
+              <div className="ra-card-body" style={{ display: "grid", gap: "10px" }}>
+                <div className="ra-table-scroll" style={{ maxHeight: "180px" }}>
+                  <table className="ra-table">
+                    <thead>
+                      <tr>
+                        <th>v</th>
+                        <th>Type</th>
+                        <th>Reason</th>
+                        <th>By</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {versions.map((v) => (
+                        <tr key={v.version_id || v.version_no}>
+                          <td><span className="ra-code">{v.version_no}</span></td>
+                          <td>{v.change_type}</td>
+                          <td style={{ fontSize: "11.5px" }}>{v.reason || "—"}</td>
+                          <td style={{ fontSize: "11.5px" }}>{v.acting_username || "—"}</td>
+                        </tr>
+                      ))}
+                      {!versionsLoading && versions.length === 0 && (
+                        <tr>
+                          <td colSpan={4}>No versions yet (legacy baseline created on first edit).</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="ra-grid-2">
+                  <div className="ra-form-field">
+                    <label className="ra-form-label" htmlFor="ra-gis-rollback-v">Rollback to version</label>
+                    <select
+                      id="ra-gis-rollback-v"
+                      className="ra-select"
+                      value={rollbackVersionNo}
+                      disabled={saving || versions.length === 0}
+                      onChange={(e) => setRollbackVersionNo(e.target.value)}
+                    >
+                      <option value="">Select version…</option>
+                      {versions.map((v) => (
+                        <option key={v.version_no} value={v.version_no}>
+                          v{v.version_no} · {v.change_type}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="ra-form-field">
+                    <label className="ra-form-label" htmlFor="ra-gis-rollback-reason">Rollback reason</label>
+                    <input
+                      id="ra-gis-rollback-reason"
+                      className="ra-input"
+                      value={rollbackReason}
+                      disabled={saving}
+                      onChange={(e) => setRollbackReason(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="ra-btn ra-btn-sm"
+                  disabled={saving || !rollbackVersionNo || !rollbackReason.trim()}
+                  onClick={handleRollback}
+                >
+                  Rollback
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       </div>
 
       <ConfirmDialog
         open={confirmDiscard}
         title="Discard unsaved geometry and metadata edits?"
-        message="This will revert all vertex modifications and metadata changes back to the last saved mock boundary state."
+        message="This will revert all vertex modifications and metadata changes back to the last saved boundary state."
         confirmLabel="Discard Changes"
         tone="danger"
         onCancel={() => {
@@ -828,6 +1543,40 @@ function BoundaryEditor({ id, data }) {
           setPendingRoute("");
         }}
         onConfirm={handleDiscardChanges}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmAdvanced)}
+        title={
+          confirmAdvanced === "snap"
+            ? "Confirm snap operation?"
+            : confirmAdvanced === "split"
+              ? "Confirm split operation?"
+              : confirmAdvanced === "merge"
+                ? "Confirm merge operation?"
+                : "Confirm advanced GIS operation?"
+        }
+        message={
+          confirmAdvanced === "snap"
+            ? `Snap boundary #${id} with tolerance ${snapTolerance}°. Server PostGIS validation and version concurrency apply. Reason: ${advancedReason.trim()}`
+            : confirmAdvanced === "split"
+              ? `Split boundary #${id} with a ${bladePoints.length}-point cutting line. New parcels are created; original identity retained. Reason: ${advancedReason.trim()}`
+              : confirmAdvanced === "merge"
+                ? `Merge source #${mergeSourceId} into target #${id}. Source is not retired; locality links preserved. Reason: ${advancedReason.trim()}`
+                : ""
+        }
+        confirmLabel={
+          confirmAdvanced === "snap"
+            ? "Apply Snap"
+            : confirmAdvanced === "split"
+              ? "Apply Split"
+              : confirmAdvanced === "merge"
+                ? "Apply Merge"
+                : "Confirm"
+        }
+        tone="danger"
+        onCancel={() => setConfirmAdvanced(null)}
+        onConfirm={executeAdvancedOp}
       />
     </div>
   );

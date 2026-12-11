@@ -21,6 +21,9 @@ function auditSearchParams(params = {}) {
   if (params.entity_type && params.entity_type !== "ALL") {
     search.set("entity_type", String(params.entity_type));
   }
+  if (params.entity_id != null && params.entity_id !== "") {
+    search.set("entity_id", String(params.entity_id));
+  }
   if (params.target_user_pid != null && params.target_user_pid !== "") {
     search.set("target_user_pid", String(params.target_user_pid));
   }
@@ -58,6 +61,9 @@ export async function exportAuditLogs(params = {}) {
   }
   if (params.entity_type && params.entity_type !== "ALL") {
     search.set("entity_type", String(params.entity_type));
+  }
+  if (params.entity_id != null && params.entity_id !== "") {
+    search.set("entity_id", String(params.entity_id));
   }
   if (params.target_user_pid != null && params.target_user_pid !== "") {
     search.set("target_user_pid", String(params.target_user_pid));

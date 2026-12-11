@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from electoral_db.baseline import *
 from electoral_db.legacy_catalog import metadata as baseline
 from electoral_db.models import Base
-R=ROOT/'reports/legacy-phase-2';RESULTS=[];HEAD='legacy_20261210_04'
+R=ROOT/'reports/legacy-phase-2';RESULTS=[];HEAD='legacy_20261210_05'
 EXPECTED_DATA=json.loads((ROOT/'reports/legacy-baseline/source-fingerprints.json').read_text())
 
 def original_data(c):

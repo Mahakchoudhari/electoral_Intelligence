@@ -1,9 +1,10 @@
 {
-  "generated_at": "2026-12-10T20:55:50.357199+00:00",
+  "generated_at": "2026-12-11T04:57:32.688392+00:00",
   "database": "127.0.0.1:55434/legacy_p2_api",
-  "total": 28,
-  "passed": 28,
+  "total": 41,
+  "passed": 41,
   "failed": 0,
+  "gaps": 0,
   "results": [
     {
       "name": "unauthorized_dashboard",
@@ -126,9 +127,69 @@
       "detail": "status=200"
     },
     {
-      "name": "unsupported_gis_write_501",
+      "name": "database_refresh_501",
       "status": "PASS",
-      "detail": "status=501"
+      "detail": "status=501 path=/api/root-admin/database/refresh"
+    },
+    {
+      "name": "import_refresh_501",
+      "status": "PASS",
+      "detail": "status=501 path=/api/root-admin/import-batches/refresh"
+    },
+    {
+      "name": "demo_reset_501",
+      "status": "PASS",
+      "detail": "status=501 path=/api/root-admin/settings/demo/reset"
+    },
+    {
+      "name": "import_geojson_batch_501",
+      "status": "PASS",
+      "detail": "status=501 path=/api/root-admin/import-batches/geojson"
+    },
+    {
+      "name": "page_size_over_100_422",
+      "status": "PASS",
+      "detail": "status=422"
+    },
+    {
+      "name": "audit_entity_type_filter",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "gis_create",
+      "status": "PASS",
+      "detail": "status=422"
+    },
+    {
+      "name": "gis_versions",
+      "status": "PASS",
+      "detail": "status=404"
+    },
+    {
+      "name": "district_create_geometry_gate",
+      "status": "PASS",
+      "detail": "status=422"
+    },
+    {
+      "name": "urban_wards_list",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "name": "booth_correction_reason_gate",
+      "status": "PASS",
+      "detail": "status=422"
+    },
+    {
+      "name": "import_commit_gate",
+      "status": "PASS",
+      "detail": "status=422"
+    },
+    {
+      "name": "dq_resolve_gate",
+      "status": "PASS",
+      "detail": "status=422"
     },
     {
       "name": "district_detail",
@@ -144,6 +205,11 @@
       "name": "connection_release",
       "status": "PASS",
       "detail": "checked_out=0"
+    },
+    {
+      "name": "schema_gaps_reported",
+      "status": "PASS",
+      "detail": "gaps=0:none"
     }
   ]
 }

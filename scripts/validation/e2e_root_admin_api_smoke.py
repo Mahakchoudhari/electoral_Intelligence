@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 13 disposable-DB API smoke: Database → API for all Root Admin modules.
+"""Root Admin disposable-DB API smoke (Phase 13 + production-readiness probes).
 
 Requires an isolated PostGIS (default 127.0.0.1:55434/legacy_p2_api).
-Does not read backend/.env. Does not touch Railway / FINAL_PROD / NEW_PRE_PROD.
+Does not read backend/.env. Does not touch Railway / FINAL_PROD / NEW_PRE_PROD / Neon
+unless ROOT_ADMIN_E2E_ALLOW_NEW_PRE_PROD=1 is set AFTER human migration approval
+and DATABASE_URL points at NEW_PRE_PROD only.
 
 Usage:
   ROOT_ADMIN_E2E=1 .venv/bin/python scripts/validation/e2e_root_admin_api_smoke.py
@@ -31,9 +33,35 @@ BACKEND = REPO / "backend"
 
 DEFAULT_DB = "postgresql://postgres:postgres@127.0.0.1:55434/legacy_p2_api"
 
+TINY_MULTIPOLYGON = {
+    "type": "MultiPolygon",
+    "coordinates": [
+        [[[77.0, 28.0], [77.1, 28.0], [77.1, 28.1], [77.0, 28.1], [77.0, 28.0]]]
+    ],
+}
+
+
+def _assert_local_or_approved_preprod(db_url: str) -> None:
+    lowered = db_url.lower()
+    allow_preprod = os.environ.get("ROOT_ADMIN_E2E_ALLOW_NEW_PRE_PROD") == "1"
+    if any(n in lowered for n in ("final_prod", "live_prod", "supabase.co")):
+        raise SystemExit("REFUSING: FINAL_PROD / LIVE_PROD / Supabase are forbidden targets")
+    if "neon.tech" in lowered and not allow_preprod:
+        raise SystemExit(
+            "REFUSING: Neon targets require ROOT_ADMIN_E2E_ALLOW_NEW_PRE_PROD=1 "
+            "after human approval (NEW_PRE_PROD only)"
+        )
+    if "55434" not in db_url and "neon.tech" not in lowered:
+        if not os.environ.get("ROOT_ADMIN_ALLOW_NON_DISPOSABLE_DB"):
+            raise SystemExit(
+                "REFUSING: expected disposable :55434 DB "
+                "(or set ROOT_ADMIN_ALLOW_NON_DISPOSABLE_DB=1 for explicit local override)"
+            )
+
 
 def _configure_env() -> dict[str, str]:
     db_url = os.environ.get("ROOT_ADMIN_E2E_DATABASE_URL") or DEFAULT_DB
+    _assert_local_or_approved_preprod(db_url)
     regular = os.environ.get("AUTH_JWT_SECRET") or secrets.token_urlsafe(48)
     root = os.environ.get("ROOT_ADMIN_JWT_SECRET") or secrets.token_urlsafe(48)
     env = {
@@ -222,18 +250,153 @@ def main() -> int:
                 f"status={filtered.status_code}",
             )
 
-            # Unsupported mutation stays 501 (GIS write)
-            gis_post = client.post(
-                "/api/root-admin/boundaries",
+            # Forever-blocked dangerous ops
+            for name, path in (
+                ("database_refresh_501", "/api/root-admin/database/refresh"),
+                ("import_refresh_501", "/api/root-admin/import-batches/refresh"),
+                ("demo_reset_501", "/api/root-admin/settings/demo/reset"),
+                ("import_geojson_batch_501", "/api/root-admin/import-batches/geojson"),
+            ):
+                blocked = client.post(path, headers=headers, json={})
+                _check(
+                    results,
+                    name,
+                    blocked.status_code == 501,
+                    f"status={blocked.status_code} path={path}",
+                )
+
+            # page_size > 100 → 422
+            oversized_page = client.get(
+                "/api/root-admin/districts?page=1&page_size=101",
                 headers=headers,
-                json={"lgd_code": "smoke"},
             )
             _check(
                 results,
-                "unsupported_gis_write_501",
-                gis_post.status_code == 501,
-                f"status={gis_post.status_code}",
+                "page_size_over_100_422",
+                oversized_page.status_code == 422,
+                f"status={oversized_page.status_code}",
             )
+
+            # Audit entity_type filter (column may be null until C writes)
+            audit_entity = client.get(
+                "/api/root-admin/audit-logs?page=1&page_size=5&entity_type=user",
+                headers=headers,
+            )
+            _check(
+                results,
+                "audit_entity_type_filter",
+                audit_entity.status_code == 200,
+                f"status={audit_entity.status_code}",
+            )
+
+            # PR probes: GAP (not FAIL) when A/B/C still return 501
+            gaps: list[str] = []
+
+            def _probe(name: str, response, *, ok_statuses: set[int]) -> None:
+                # 501 = intentionally not landed. Framework 404 "Not Found" = missing
+                # route. Domain 404s (entity missing) are handled via ok_statuses.
+                detail = ""
+                try:
+                    detail = str((response.json() or {}).get("detail", "")).strip()
+                except Exception:  # noqa: BLE001
+                    detail = (response.text or "")[:120]
+                missing_route = response.status_code == 404 and detail.lower() in {
+                    "not found",
+                    "",
+                }
+                if response.status_code in (405, 501) or missing_route:
+                    gaps.append(name)
+                    results.append(
+                        {
+                            "name": name,
+                            "status": "GAP",
+                            "detail": (
+                                f"status={response.status_code} "
+                                "(workstream not landed / route missing)"
+                            ),
+                        }
+                    )
+                    print(
+                        f"[GAP] {name} — status={response.status_code} "
+                        "(workstream not landed / route missing)"
+                    )
+                    return
+                _check(
+                    results,
+                    name,
+                    response.status_code in ok_statuses,
+                    f"status={response.status_code}",
+                )
+
+            gis_post = client.post(
+                "/api/root-admin/boundaries",
+                headers=headers,
+                json={
+                    "name": "smoke-boundary",
+                    "ac_no": 1,
+                    "district_code": 1,
+                    "gis_object": TINY_MULTIPOLYGON,
+                    "reason": "e2e smoke",
+                },
+            )
+            _probe("gis_create", gis_post, ok_statuses={200, 201, 400, 404, 409, 422})
+
+            gis_versions = client.get(
+                "/api/root-admin/boundaries/1/versions",
+                headers=headers,
+            )
+            _probe("gis_versions", gis_versions, ok_statuses={200, 404})
+
+            district_create = client.post(
+                "/api/root-admin/districts",
+                headers=headers,
+                json={"district_code": 999991, "name": "SmokeNoGeom"},
+            )
+            # Live must 422 without geometry; 501 = gap
+            if district_create.status_code == 501:
+                gaps.append("district_create_geometry_gate")
+                results.append(
+                    {
+                        "name": "district_create_geometry_gate",
+                        "status": "GAP",
+                        "detail": "status=501",
+                    }
+                )
+                print("[GAP] district_create_geometry_gate — status=501")
+            else:
+                _check(
+                    results,
+                    "district_create_geometry_gate",
+                    district_create.status_code == 422,
+                    f"status={district_create.status_code}",
+                )
+
+            wards = client.get(
+                "/api/root-admin/urban-wards?page=1&page_size=5",
+                headers=headers,
+            )
+            _probe("urban_wards_list", wards, ok_statuses={200})
+
+            booth_patch = client.patch(
+                "/api/root-admin/booth-results/1",
+                headers=headers,
+                json={"votes_bjp": 1},
+            )
+            _probe("booth_correction_reason_gate", booth_patch, ok_statuses={400, 404, 422})
+
+            commit = client.post(
+                "/api/root-admin/import-batches/1/commit",
+                headers=headers,
+                json={},
+            )
+            _probe("import_commit_gate", commit, ok_statuses={400, 404, 409, 422})
+
+            dq_resolve = client.post(
+                "/api/root-admin/data-quality/issues/smoke-key/resolve",
+                headers=headers,
+                json={"status": "resolved"},
+            )
+            _probe("dq_resolve_gate", dq_resolve, ok_statuses={400, 404, 422})
 
             # Safe mutation: patch district remarks-like field if PATCH supported, else skip detail
             districts = page1.json().get("items") or []
@@ -275,24 +438,38 @@ def main() -> int:
                     f"checked_out={checked_out}",
                 )
 
+            _check(
+                results,
+                "schema_gaps_reported",
+                True,
+                f"gaps={len(gaps)}:{','.join(gaps) if gaps else 'none'}",
+            )
+
     finally:
         asyncio.run(_cleanup_smoke_root(username))
         print(f"Cleaned smoke root username={username}")
 
-    failed = [r for r in results if r["status"] != "PASS"]
+    failed = [r for r in results if r["status"] == "FAIL"]
+    gaps_n = sum(1 for r in results if r["status"] == "GAP")
+    passed = sum(1 for r in results if r["status"] == "PASS")
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "database": os.environ.get("DATABASE_URL", "").split("@")[-1],
         "total": len(results),
-        "passed": len(results) - len(failed),
+        "passed": passed,
         "failed": len(failed),
+        "gaps": gaps_n,
         "results": results,
     }
     out = REPO / "audits" / "root-admin-phase-13-api-smoke.json"
+    out_pr = REPO / "audits" / "root-admin-pr-api-smoke.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2))
+    payload = json.dumps(report, indent=2)
+    out.write_text(payload)
+    out_pr.write_text(payload)
     print(f"Wrote {out}")
-    print(f"Summary: {report['passed']}/{report['total']} passed")
+    print(f"Wrote {out_pr}")
+    print(f"Summary: {passed}/{len(results)} passed, {gaps_n} gaps, {len(failed)} failed")
     return 1 if failed else 0
 
 

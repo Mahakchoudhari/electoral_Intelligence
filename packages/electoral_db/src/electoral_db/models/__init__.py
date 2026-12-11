@@ -1,4 +1,4 @@
-"""Authoritative active ORM registry (23 application tables across domain modules)."""
+"""Authoritative active ORM registry (27 application tables across domain modules)."""
 from ..application_models import *
 
 __all__ = [
@@ -20,6 +20,8 @@ __all__ = [
     'ElectionBooths',
     'BOOTH_RESULTS_TABLE',
     'BoothResults',
+    'BOOTH_RESULT_CORRECTIONS_TABLE',
+    'BoothResultCorrections',
     'CALL_TABLE',
     'Call',
     'SAMPARK_SUTRA_TABLE',
@@ -38,6 +40,8 @@ __all__ = [
     'ImportBatches',
     'STAGING_ELECTION_CSV_TABLE',
     'StagingElectionCsv',
+    'DATA_QUALITY_RESOLUTIONS_TABLE',
+    'DataQualityResolutions',
     'VILLAGE_BOUNDARIES_TABLE',
     'VillageBoundaries',
     'VILLAGE_BOUNDARY_VILLAGE_LINKS_TABLE',
@@ -46,6 +50,10 @@ __all__ = [
     'VillageBoundaryCsvMatchReview',
     'VillageBoundaryCsvMatches',
     'VILLAGE_BOUNDARY_CSV_MATCHES_TABLE',
+    'VILLAGE_BOUNDARY_VERSIONS_TABLE',
+    'VillageBoundaryVersions',
+    'URBAN_WARDS_TABLE',
+    'UrbanWards',
     'AuthRoles',
     'AUTH_ROLES_TABLE',
     'UserRoleAssignments',

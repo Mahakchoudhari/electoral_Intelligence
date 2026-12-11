@@ -6,8 +6,11 @@ import StatusBadge from "../../components/StatusBadge.jsx";
 import { exportRowsAsCsv } from "../../hooks/exportUtils.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import {
+  CORRECTABLE_FIELDS,
+  correctBoothResult,
   exportBoothResults,
   getBoothResult,
+  listBoothResultCorrections,
   listBoothResults,
   listResultFilterOptions,
 } from "../../services/rootAdminApi.js";
@@ -15,9 +18,43 @@ import {
 const EMPTY_ROWS = [];
 const EMPTY_OPTIONS = { elections: [], constituencies: [] };
 
+const FIELD_LABELS = {
+  electors: "electors",
+  votes_polled: "votes_polled",
+  valid_votes: "valid_votes",
+  votes_other_nota: "votes_other_nota",
+  votes_bjp: "votes_bjp (BJP)",
+  votes_rld: "votes_rld (RLD)",
+  votes_samajwadi: "votes_samajwadi (SP)",
+  votes_bsp: "votes_bsp (BSP)",
+  votes_inc: "votes_inc (INC)",
+  votes_aap: "votes_aap (AAP)",
+  votes_aimim: "votes_aimim (AIMIM)",
+  votes_ind: "votes_ind (IND)",
+  votes_asp: "votes_asp (ASP)",
+  votes_nota: "votes_nota (NOTA)",
+};
+
 function formatVotes(value) {
   if (value == null) return "—";
   return Number(value).toLocaleString();
+}
+
+function buildCorrectionDraft(detail) {
+  const draft = {};
+  for (const field of CORRECTABLE_FIELDS) {
+    const current = detail?.[field];
+    draft[field] = current == null ? "" : String(current);
+  }
+  return draft;
+}
+
+function buildExpectedSnapshot(detail) {
+  const expected = {};
+  for (const field of CORRECTABLE_FIELDS) {
+    expected[field] = detail?.[field] ?? null;
+  }
+  return expected;
 }
 
 export default function ResultsPage() {
@@ -41,6 +78,15 @@ export default function ResultsPage() {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [inspectDetail, setInspectDetail] = useState(null);
+
+  const [correctMode, setCorrectMode] = useState(false);
+  const [correctionDraft, setCorrectionDraft] = useState({});
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionConfirm, setCorrectionConfirm] = useState(false);
+  const [correctionError, setCorrectionError] = useState("");
+  const [savingCorrection, setSavingCorrection] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -93,15 +139,41 @@ export default function ResultsPage() {
 
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
   const totalPages = Math.max(1, Math.ceil(total / pageSize) || 1);
+  const correctionsAllowed = schemaNotes?.corrections_allowed !== false;
+
+  const resetCorrectionUi = () => {
+    setCorrectMode(false);
+    setCorrectionDraft({});
+    setCorrectionReason("");
+    setCorrectionConfirm(false);
+    setCorrectionError("");
+    setSavingCorrection(false);
+    setHistory([]);
+  };
+
+  const loadHistory = async (boothId) => {
+    setHistoryLoading(true);
+    try {
+      const data = await listBoothResultCorrections(boothId, { page: 1, page_size: 25 });
+      setHistory(data?.items || []);
+    } catch {
+      setHistory([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
 
   const openInspect = async (row) => {
     setInspectOpen(true);
     setInspectLoading(true);
     setInspectError("");
     setInspectDetail(null);
+    resetCorrectionUi();
     try {
       const detail = await getBoothResult(row.booth_id);
       setInspectDetail(detail);
+      setCorrectionDraft(buildCorrectionDraft(detail));
+      await loadHistory(row.booth_id);
     } catch (err) {
       setInspectError(err?.message || "Failed to load booth result detail.");
     } finally {
@@ -174,6 +246,59 @@ export default function ResultsPage() {
     }
   };
 
+  const changedFields = useMemo(() => {
+    if (!inspectDetail) return [];
+    return CORRECTABLE_FIELDS.filter((field) => {
+      const draft = correctionDraft[field];
+      if (draft === "" || draft == null) return false;
+      const next = Number(draft);
+      const prev = inspectDetail[field] ?? null;
+      return Number.isFinite(next) && next !== prev;
+    });
+  }, [correctionDraft, inspectDetail]);
+
+  const submitCorrection = async () => {
+    setCorrectionError("");
+    if (!inspectDetail) return;
+    if (!correctionReason.trim()) {
+      setCorrectionError("reason is required for booth result corrections.");
+      return;
+    }
+    if (!correctionConfirm) {
+      setCorrectionError("Confirm that this correction is verified against source data.");
+      return;
+    }
+    if (changedFields.length === 0) {
+      setCorrectionError("Change at least one whitelisted vote/elector field.");
+      return;
+    }
+
+    const payload = {
+      reason: correctionReason.trim(),
+      expected: buildExpectedSnapshot(inspectDetail),
+    };
+    for (const field of changedFields) {
+      payload[field] = Number(correctionDraft[field]);
+    }
+
+    setSavingCorrection(true);
+    try {
+      const updated = await correctBoothResult(inspectDetail.booth_id, payload);
+      pushToast(`Applied correction to booth_id=${inspectDetail.booth_id}.`);
+      setInspectDetail(updated);
+      setCorrectionDraft(buildCorrectionDraft(updated));
+      setCorrectMode(false);
+      setCorrectionReason("");
+      setCorrectionConfirm(false);
+      await loadHistory(inspectDetail.booth_id);
+      reload();
+    } catch (err) {
+      setCorrectionError(err?.message || "Correction failed.");
+    } finally {
+      setSavingCorrection(false);
+    }
+  };
+
   const topPartySummary = useMemo(() => {
     if (!inspectDetail?.party_votes?.length) return [];
     return [...inspectDetail.party_votes]
@@ -241,7 +366,7 @@ export default function ResultsPage() {
       label: "Actions",
       render: (r) => (
         <button type="button" className="ra-btn ra-btn-sm" onClick={() => openInspect(r)}>
-          View details
+          View / Correct
         </button>
       ),
     },
@@ -253,9 +378,9 @@ export default function ResultsPage() {
         <div>
           <h1>Election Results</h1>
           <p>
-            Read-only historical <span className="ra-code">booth_results</span> totals from wide
-            party vote columns. Candidate-level{" "}
-            <span className="ra-code">booth_votes</span> and result mutations are unavailable.
+            Historical <span className="ra-code">booth_results</span> from wide party vote columns.
+            Controlled corrections append <span className="ra-code">booth_result_corrections</span>{" "}
+            rows with a mandatory reason. Create and hard-delete remain forbidden.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -275,7 +400,10 @@ export default function ResultsPage() {
           <p style={{ margin: 0, fontSize: "13px", color: "var(--ra-text-muted)" }}>
             Vote storage: <strong>{schemaNotes.vote_storage}</strong>
             {" · "}
-            Mutations: <strong>disabled</strong>
+            Corrections:{" "}
+            <strong>{schemaNotes.corrections_allowed ? "enabled" : "disabled"}</strong>
+            {" · "}
+            Create / Delete: <strong>forbidden</strong>
             {" · "}
             Candidate votes: <strong>unavailable</strong>
             {schemaNotes.export_max_rows != null && (
@@ -374,7 +502,12 @@ export default function ResultsPage() {
           setInspectOpen(false);
           setInspectDetail(null);
           setInspectError("");
+          resetCorrectionUi();
         }}
+        onSubmit={correctMode ? submitCorrection : undefined}
+        submitting={savingCorrection}
+        error={correctionError}
+        submitLabel={correctMode ? "Apply correction" : undefined}
       >
         {inspectLoading && <p>Loading detail…</p>}
         {inspectError && (
@@ -442,11 +575,123 @@ export default function ResultsPage() {
               )}
             </div>
 
+            {correctionsAllowed && (
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <h3 style={{ margin: 0, fontSize: "14px" }}>Controlled correction</h3>
+                  <button
+                    type="button"
+                    className="ra-btn ra-btn-sm"
+                    onClick={() => {
+                      setCorrectMode((v) => !v);
+                      setCorrectionError("");
+                      setCorrectionConfirm(false);
+                      if (!correctMode) {
+                        setCorrectionDraft(buildCorrectionDraft(inspectDetail));
+                      }
+                    }}
+                  >
+                    {correctMode ? "Cancel correction" : "Correct votes"}
+                  </button>
+                </div>
+                {correctMode && (
+                  <div style={{ display: "grid", gap: "12px", marginTop: "12px" }}>
+                    <div className="ra-grid-2">
+                      {CORRECTABLE_FIELDS.map((field) => (
+                        <div className="ra-form-field" key={field}>
+                          <label className="ra-form-label" htmlFor={`ra-corr-${field}`}>
+                            {FIELD_LABELS[field] || field}
+                          </label>
+                          <input
+                            id={`ra-corr-${field}`}
+                            type="number"
+                            min={0}
+                            step={1}
+                            className="ra-input"
+                            value={correctionDraft[field] ?? ""}
+                            onChange={(e) =>
+                              setCorrectionDraft((p) => ({ ...p, [field]: e.target.value }))
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="ra-form-field">
+                      <label className="ra-form-label" htmlFor="ra-corr-reason">
+                        reason (required)
+                      </label>
+                      <textarea
+                        id="ra-corr-reason"
+                        className="ra-input"
+                        rows={3}
+                        value={correctionReason}
+                        onChange={(e) => setCorrectionReason(e.target.value)}
+                        required
+                        placeholder="Verified source / transcription fix rationale"
+                      />
+                    </div>
+                    <label style={{ display: "flex", gap: "8px", alignItems: "flex-start", fontSize: "13px" }}>
+                      <input
+                        type="checkbox"
+                        checked={correctionConfirm}
+                        onChange={(e) => setCorrectionConfirm(e.target.checked)}
+                      />
+                      <span>
+                        I confirm this correction is verified against source data.{" "}
+                        {changedFields.length > 0
+                          ? `Fields to update: ${changedFields.join(", ")}.`
+                          : "No fields changed yet."}
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div>
+              <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>Correction history</h3>
+              {historyLoading ? (
+                <p>Loading history…</p>
+              ) : history.length === 0 ? (
+                <div className="ra-state-box">
+                  <p style={{ margin: 0 }}>No corrections recorded for this booth yet.</p>
+                </div>
+              ) : (
+                <table className="ra-table">
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Field</th>
+                      <th>Previous</th>
+                      <th>New</th>
+                      <th>Reason</th>
+                      <th>By</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((h) => (
+                      <tr key={h.correction_id}>
+                        <td>{h.created_at || "—"}</td>
+                        <td>
+                          <span className="ra-code">{h.field_name}</span>
+                        </td>
+                        <td>{h.previous_value ?? "—"}</td>
+                        <td>{h.new_value ?? "—"}</td>
+                        <td>{h.reason}</td>
+                        <td>{h.acting_username}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
             <div className="ra-state-box">
-              <h3>Unsupported on this schema</h3>
+              <h3>Still forbidden</h3>
               <p>
-                Candidate-level booth votes and result editing are disabled. Historical vote
-                modification requires explicit approval and verified source data.
+                Creating booth_results rows and hard-deleting historical results remain disabled.
+                Candidate-level <span className="ra-code">booth_votes</span> is not in the active
+                schema.
               </p>
             </div>
           </div>

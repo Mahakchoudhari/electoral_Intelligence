@@ -344,17 +344,22 @@ class RootAdminPhase10SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 422)
         create_user.assert_not_awaited()
 
-    def test_dangerous_import_ops_501(self) -> None:
+    def test_dangerous_ops_forever_501(self) -> None:
+        """Production refresh + import-batches GeoJSON stay blocked forever in Root Admin.
+
+        Commit/apply become Workstream C surfaces — covered adaptively in PR contract tests.
+        """
         with patch.object(
             self.ra_deps,
             "verify_root_admin_token",
             AsyncMock(return_value=ROOT_IDENTITY),
         ):
             for path in (
-                "/api/root-admin/import-batches/1/commit",
-                "/api/root-admin/import-batches/1/apply",
                 "/api/root-admin/import-batches/geojson",
+                "/api/root-admin/import-batches/refresh",
                 "/api/root-admin/database/refresh",
+                "/api/root-admin/settings/demo/reset",
+                "/api/root-admin/settings/reset-demo",
             ):
                 with self.subTest(path=path):
                     res = self.client.post(path, headers=self._auth(self._root_token()))

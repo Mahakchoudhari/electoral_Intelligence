@@ -683,6 +683,7 @@ def compare_preservation(
             "legacy_20261210_02: additive call_centre_user lifecycle columns",
             "legacy_20261210_03: auth_roles + user_role_assignments with conservative caller-portal mapping",
             "legacy_20261210_04: empty root_admins + root_admin_audit_logs foundations",
+            "legacy_20261210_05: GIS versions, urban wards, import lifecycle, corrections, DQ resolutions, audit entity keys",
             "No Analytics portal grants; no Root Admin rows; original hashes/salts/IDs preserved",
         ],
     }

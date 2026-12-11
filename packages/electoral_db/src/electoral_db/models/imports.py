@@ -1,10 +1,12 @@
-"""Electoral CSV import batch and staging domain mappings."""
+"""Electoral CSV import batch, staging, and data-quality resolution mappings."""
 from ..application_models import (
     Base,
     IMPORT_BATCHES_TABLE,
     ImportBatches,
     STAGING_ELECTION_CSV_TABLE,
     StagingElectionCsv,
+    DATA_QUALITY_RESOLUTIONS_TABLE,
+    DataQualityResolutions,
 )
 
 __all__ = [
@@ -12,4 +14,6 @@ __all__ = [
     'ImportBatches',
     'STAGING_ELECTION_CSV_TABLE',
     'StagingElectionCsv',
+    'DATA_QUALITY_RESOLUTIONS_TABLE',
+    'DataQualityResolutions',
 ]

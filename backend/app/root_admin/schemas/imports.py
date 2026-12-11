@@ -1,8 +1,8 @@
-"""Root Admin import/staging schemas — staging only, no production apply."""
+"""Root Admin import/staging schemas — upload, validate, commit, abort."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class StagingRowIn(BaseModel):
@@ -29,6 +29,22 @@ class ImportBatchCreateIn(BaseModel):
     election_id: int | None = Field(default=None, ge=1)
     source_file: str = Field(min_length=1, max_length=255)
     rows: list[StagingRowIn] = Field(min_length=1, max_length=5000)
+
+
+class ImportBatchCommitIn(BaseModel):
+    """Promote validated staging rows into electoral tables."""
+
+    reason: str = Field(min_length=3, max_length=2000)
+    confirm: bool = False
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_nonblank(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if len(cleaned) < 3:
+            raise ValueError("reason must be at least 3 non-whitespace characters.")
+        return cleaned
 
 
 class ImportBatchExportQuery(BaseModel):

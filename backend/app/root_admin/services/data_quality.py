@@ -1,7 +1,8 @@
 """Root Admin data-quality checks — computed from live schema, no fake scores.
 
-Resolution / "mark reviewed" is not persisted (no issue table). Auto-fix is
-disabled; correct data through the corresponding entity-management module.
+Findings are computed live; resolutions persist in data_quality_resolutions
+(legacy_20261210_05). Resolved / wont_fix issues are suppressed from open
+lists until reopened. Auto-fix remains disabled.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from sqlalchemy.sql import Select
 from electoral_db.models import (
     BoothResults,
     CallCentreUser,
+    DataQualityResolutions,
     ElectionBooths,
     PollingStations,
     UserRoleAssignments,
@@ -24,14 +26,20 @@ from electoral_db.models import (
     Villages,
 )
 
+from .audit import record_admin_audit
+
 MAX_PAGE_SIZE = 100
 EXPORT_MAX_ROWS = 5000
 ISSUE_SAMPLE_CAP = 500  # per-check sample ceiling for unfiltered merges
 
+SUPPRESSED_RESOLUTION_STATUSES = frozenset({"resolved", "wont_fix"})
+ACTIVE_RESOLUTION_STATUSES = frozenset({"open", "reopened"})
+ALLOWED_RESOLUTION_STATUSES = frozenset({"open", "resolved", "wont_fix", "reopened"})
+
+# Kept for transitional callers that imported the old 501 copy.
 RESOLVE_DISABLED_REASON = (
-    "Data quality findings are computed from live database state and cannot be "
-    "marked resolved in a persistent store without an approved issue table. "
-    "Correct the underlying entity through its management module."
+    "Data quality resolve requires confirm=true, a non-blank reason, and a "
+    "valid issue_key (check_id:entity_type:entity_id)."
 )
 
 UNSUPPORTED_CHECKS = [
@@ -165,9 +173,11 @@ _CATALOG_BY_ID = {c["check_id"]: c for c in CHECK_CATALOG}
 SCHEMA_NOTES: dict[str, Any] = {
     "quality_available": True,
     "fabricated_scores": False,
-    "resolution_persistent": False,
+    "resolution_persistent": True,
+    "resolution_table": "data_quality_resolutions",
     "auto_resolve_allowed": False,
-    "resolve_disabled_reason": RESOLVE_DISABLED_REASON,
+    "suppressed_statuses": sorted(SUPPRESSED_RESOLUTION_STATUSES),
+    "allowed_resolution_statuses": sorted(ALLOWED_RESOLUTION_STATUSES),
     "unsupported_checks": UNSUPPORTED_CHECKS,
     "export_max_rows": EXPORT_MAX_ROWS,
     "source": "computed_live_queries",
@@ -191,8 +201,10 @@ def _issue(
     entity_label: str,
     description: str | None = None,
 ) -> dict[str, Any]:
+    issue_key = f"{check['check_id']}:{check['entity_type']}:{entity_id}"
     return {
-        "id": f"{check['check_id']}:{check['entity_type']}:{entity_id}",
+        "id": issue_key,
+        "issue_key": issue_key,
         "check_id": check["check_id"],
         "severity": check["severity"],
         "category": check["category"],
@@ -203,8 +215,87 @@ def _issue(
         "recommendation": check["recommendation"],
         "target_route": check["target_route"],
         "resolved": False,
+        "resolution_status": None,
         "detected_at": _iso_now(),
     }
+
+
+def _iso_dt(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    return value.isoformat()
+
+
+def serialize_resolution(row: DataQualityResolutions) -> dict[str, Any]:
+    return {
+        "resolution_id": int(row.resolution_id),
+        "issue_key": row.issue_key,
+        "issue_type": row.issue_type,
+        "entity_type": row.entity_type,
+        "entity_id": row.entity_id,
+        "status": row.status,
+        "resolution_note": row.resolution_note,
+        "acting_root_admin_id": int(row.acting_root_admin_id),
+        "acting_username": row.acting_username,
+        "resolved_at": _iso_dt(row.resolved_at),
+        "created_at": _iso_dt(row.created_at),
+        "updated_at": _iso_dt(row.updated_at),
+    }
+
+
+async def _load_resolutions_by_key(
+    session: AsyncSession,
+    *,
+    statuses: frozenset[str] | None = None,
+) -> dict[str, DataQualityResolutions]:
+    stmt = select(DataQualityResolutions)
+    if statuses:
+        stmt = stmt.where(DataQualityResolutions.status.in_(tuple(statuses)))
+    rows = (await session.execute(stmt)).scalars().all()
+    return {str(r.issue_key): r for r in rows}
+
+
+async def _count_suppressed_for_check(session: AsyncSession, check_id: str) -> int:
+    """Count resolved/wont_fix rows whose issue_key belongs to this check."""
+    prefix = f"{check_id}:"
+    return await _scalar_count(
+        session,
+        select(func.count())
+        .select_from(DataQualityResolutions)
+        .where(
+            DataQualityResolutions.status.in_(tuple(SUPPRESSED_RESOLUTION_STATUSES)),
+            DataQualityResolutions.issue_key.like(f"{prefix}%"),
+        ),
+    )
+
+
+def _annotate_issue(
+    issue: dict[str, Any],
+    resolution: DataQualityResolutions | None,
+) -> dict[str, Any]:
+    out = dict(issue)
+    if resolution is None:
+        out["resolved"] = False
+        out["resolution_status"] = None
+        return out
+    status = str(resolution.status or "").lower()
+    out["resolved"] = status in SUPPRESSED_RESOLUTION_STATUSES
+    out["resolution_status"] = status
+    out["resolution_id"] = int(resolution.resolution_id)
+    out["resolution_note"] = resolution.resolution_note
+    return out
+
+
+def _parse_issue_key(issue_key: str) -> tuple[str, str | None, str | None]:
+    parts = (issue_key or "").split(":", 2)
+    if len(parts) < 1 or not parts[0]:
+        raise ValueError("issue_key must be check_id:entity_type:entity_id")
+    check_id = parts[0]
+    entity_type = parts[1] if len(parts) > 1 else None
+    entity_id = parts[2] if len(parts) > 2 else None
+    return check_id, entity_type, entity_id
 
 
 async def _scalar_count(session: AsyncSession, stmt: Select) -> int:
@@ -770,13 +861,17 @@ async def get_data_quality_summary(
             )
             continue
         count_fn, _ = _CHECK_FNS[check_id]
-        count = await count_fn(session)
+        raw_count = await count_fn(session)
+        suppressed = await _count_suppressed_for_check(session, check_id)
+        count = max(0, raw_count - suppressed)
         checks_out.append(
             {
                 "check_id": check_id,
                 "severity": meta["severity"],
                 "category": meta["category"],
                 "count": count,
+                "raw_count": raw_count,
+                "suppressed_count": suppressed,
                 "description": meta["description"],
                 "recommendation": meta["recommendation"],
             }
@@ -826,6 +921,20 @@ def _filter_issue(
     return True
 
 
+def _keep_open_issue(
+    issue: dict[str, Any],
+    *,
+    suppressed: dict[str, DataQualityResolutions],
+    resolutions: dict[str, DataQualityResolutions],
+    include_resolved: bool,
+) -> dict[str, Any] | None:
+    key = str(issue.get("issue_key") or issue.get("id") or "")
+    res = resolutions.get(key)
+    if key in suppressed and not include_resolved:
+        return None
+    return _annotate_issue(issue, res)
+
+
 async def list_data_quality_issues(
     session: AsyncSession,
     *,
@@ -833,6 +942,7 @@ async def list_data_quality_issues(
     severity: str | None = None,
     check_id: str | None = None,
     entity_type: str | None = None,
+    include_resolved: bool = False,
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
@@ -845,25 +955,38 @@ async def list_data_quality_issues(
     if check_id and check_id not in _CATALOG_BY_ID and check_id != "ALL":
         raise ValueError(f"Unknown check_id: {check_id}")
 
-    # When a single check is selected, paginate in SQL.
+    resolutions = await _load_resolutions_by_key(session)
+    suppressed = {
+        k: v
+        for k, v in resolutions.items()
+        if str(v.status or "").lower() in SUPPRESSED_RESOLUTION_STATUSES
+    }
+
+    # When a single check is selected, paginate in SQL then suppress.
     if check_id and check_id in _CHECK_FNS:
         count_fn, sample_fn = _CHECK_FNS[check_id]
-        total = await count_fn(session)
-        # Fetch a window then apply q/entity/severity filters (usually no-ops for single check).
-        raw = await sample_fn(session, limit=page_size * 3, offset=(page - 1) * page_size)
-        items = [
-            i
-            for i in raw
-            if _filter_issue(i, q=q, severity=severity, entity_type=entity_type)
-        ][:page_size]
-        if q or (severity and severity != "ALL") or (entity_type and entity_type != "ALL"):
-            # Filtered totals require a bounded sample recount for honesty.
-            sample_all = await sample_fn(session, limit=ISSUE_SAMPLE_CAP, offset=0)
-            total = sum(
-                1
-                for i in sample_all
-                if _filter_issue(i, q=q, severity=severity, entity_type=entity_type)
+        raw_total = await count_fn(session)
+        suppressed_n = await _count_suppressed_for_check(session, check_id)
+        total = raw_total if include_resolved else max(0, raw_total - suppressed_n)
+        # Oversample so suppression still fills the page.
+        fetch_limit = min(ISSUE_SAMPLE_CAP, max(page_size * 5, page_size))
+        raw = await sample_fn(session, limit=fetch_limit, offset=0)
+        kept: list[dict[str, Any]] = []
+        for i in raw:
+            if not _filter_issue(i, q=q, severity=severity, entity_type=entity_type):
+                continue
+            annotated = _keep_open_issue(
+                i,
+                suppressed=suppressed,
+                resolutions=resolutions,
+                include_resolved=include_resolved,
             )
+            if annotated is not None:
+                kept.append(annotated)
+        if q or (severity and severity != "ALL") or (entity_type and entity_type != "ALL"):
+            total = len(kept)
+        start = (page - 1) * page_size
+        items = kept[start : start + page_size]
         return {
             "items": items,
             "page": page,
@@ -879,21 +1002,28 @@ async def list_data_quality_issues(
     total = 0
     for meta in selected_sorted:
         count_fn, sample_fn = _CHECK_FNS[meta["check_id"]]
-        count = await count_fn(session)
-        samples = await sample_fn(session, limit=min(ISSUE_SAMPLE_CAP, max(page_size * 2, 50)), offset=0)
-        filtered = [
-            i
-            for i in samples
-            if _filter_issue(i, q=q, severity=severity, entity_type=entity_type)
-        ]
-        # Approximate total: if filters active use filtered sample size; else use SQL count.
+        raw_count = await count_fn(session)
+        suppressed_n = 0 if include_resolved else await _count_suppressed_for_check(
+            session, meta["check_id"]
+        )
+        count = raw_count if include_resolved else max(0, raw_count - suppressed_n)
+        samples = await sample_fn(
+            session, limit=min(ISSUE_SAMPLE_CAP, max(page_size * 2, 50)), offset=0
+        )
+        filtered: list[dict[str, Any]] = []
+        for i in samples:
+            if not _filter_issue(i, q=q, severity=severity, entity_type=entity_type):
+                continue
+            annotated = _keep_open_issue(
+                i,
+                suppressed=suppressed,
+                resolutions=resolutions,
+                include_resolved=include_resolved,
+            )
+            if annotated is not None:
+                filtered.append(annotated)
         if q or (severity and severity != "ALL") or (entity_type and entity_type != "ALL"):
-            total += len(filtered) if count > ISSUE_SAMPLE_CAP and len(filtered) == len(samples) else len(filtered)
-            # If we hit sample cap with no text/entity filter, prefer SQL count for severity-only.
-            if not q and not entity_type and severity and severity.upper() == meta["severity"]:
-                total = total - len(filtered) + count
-            elif not q and not entity_type and (not severity or severity.upper() == "ALL"):
-                total = total - len(filtered) + count
+            total += len(filtered)
         else:
             total += count
         merged.extend(filtered)
@@ -909,7 +1039,7 @@ async def list_data_quality_issues(
             **SCHEMA_NOTES,
             "multi_check_sample_cap_per_check": ISSUE_SAMPLE_CAP,
             "note": (
-                "Unfiltered multi-check totals use exact SQL counts; "
+                "Open totals subtract persisted resolved/wont_fix resolutions; "
                 "merged item pages are sampled per check for performance."
             ),
         },
@@ -924,6 +1054,7 @@ async def export_data_quality_issues(
     severity: str | None = None,
     check_id: str | None = None,
     entity_type: str | None = None,
+    include_resolved: bool = False,
     max_rows: int = EXPORT_MAX_ROWS,
 ) -> dict[str, Any]:
     max_rows = min(EXPORT_MAX_ROWS, max(1, int(max_rows or EXPORT_MAX_ROWS)))
@@ -932,21 +1063,38 @@ async def export_data_quality_issues(
         for c in CHECK_CATALOG
         if not check_id or check_id == "ALL" or c["check_id"] == check_id
     ]
+    resolutions = await _load_resolutions_by_key(session)
+    suppressed = {
+        k: v
+        for k, v in resolutions.items()
+        if str(v.status or "").lower() in SUPPRESSED_RESOLUTION_STATUSES
+    }
     items: list[dict[str, Any]] = []
     exact_total = 0
     for meta in sorted(selected, key=lambda c: (_severity_rank(c["severity"]), c["check_id"])):
         count_fn, sample_fn = _CHECK_FNS[meta["check_id"]]
-        count = await count_fn(session)
-        exact_total += count
+        raw_count = await count_fn(session)
+        suppressed_n = 0 if include_resolved else await _count_suppressed_for_check(
+            session, meta["check_id"]
+        )
+        exact_total += raw_count if include_resolved else max(0, raw_count - suppressed_n)
         remaining = max_rows - len(items)
         if remaining <= 0:
             continue
-        samples = await sample_fn(session, limit=remaining, offset=0)
-        items.extend(
-            i
-            for i in samples
-            if _filter_issue(i, q=q, severity=severity, entity_type=entity_type)
-        )
+        samples = await sample_fn(session, limit=min(remaining * 3, ISSUE_SAMPLE_CAP), offset=0)
+        for i in samples:
+            if len(items) >= max_rows:
+                break
+            if not _filter_issue(i, q=q, severity=severity, entity_type=entity_type):
+                continue
+            annotated = _keep_open_issue(
+                i,
+                suppressed=suppressed,
+                resolutions=resolutions,
+                include_resolved=include_resolved,
+            )
+            if annotated is not None:
+                items.append(annotated)
     return {
         "items": items[:max_rows],
         "total": exact_total,
@@ -965,6 +1113,187 @@ async def list_data_quality_filter_options(session: AsyncSession) -> dict[str, A
         "check_ids": [c["check_id"] for c in CHECK_CATALOG],
         "categories": sorted({c["category"] for c in CHECK_CATALOG}),
         "entity_types": sorted({c["entity_type"] for c in CHECK_CATALOG}),
+        "resolution_statuses": sorted(ALLOWED_RESOLUTION_STATUSES),
         "unsupported_checks": UNSUPPORTED_CHECKS,
+        "schema_notes": SCHEMA_NOTES,
+    }
+
+
+async def list_data_quality_resolutions(
+    session: AsyncSession,
+    *,
+    q: str | None = None,
+    status: str | None = None,
+    issue_type: str | None = None,
+    entity_type: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
+    page, page_size = _clamp_page(page, page_size)
+    filters = []
+    if status and status.upper() != "ALL":
+        cleaned = status.strip().lower()
+        if cleaned not in ALLOWED_RESOLUTION_STATUSES:
+            raise ValueError(
+                f"status must be one of: {', '.join(sorted(ALLOWED_RESOLUTION_STATUSES))}"
+            )
+        filters.append(DataQualityResolutions.status == cleaned)
+    if issue_type and issue_type != "ALL":
+        filters.append(DataQualityResolutions.issue_type == issue_type)
+    if entity_type and entity_type != "ALL":
+        filters.append(DataQualityResolutions.entity_type == entity_type)
+    if q:
+        needle = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                DataQualityResolutions.issue_key.ilike(needle),
+                DataQualityResolutions.issue_type.ilike(needle),
+                DataQualityResolutions.entity_id.ilike(needle),
+                DataQualityResolutions.resolution_note.ilike(needle),
+                DataQualityResolutions.acting_username.ilike(needle),
+            )
+        )
+
+    base = select(DataQualityResolutions)
+    count_stmt = select(func.count()).select_from(DataQualityResolutions)
+    if filters:
+        base = base.where(*filters)
+        count_stmt = count_stmt.where(*filters)
+
+    total = await _scalar_count(session, count_stmt)
+    rows = (
+        await session.execute(
+            base.order_by(
+                DataQualityResolutions.updated_at.desc(),
+                DataQualityResolutions.resolution_id.desc(),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    return {
+        "items": [serialize_resolution(r) for r in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "schema_notes": SCHEMA_NOTES,
+    }
+
+
+async def resolve_data_quality_issue(
+    session: AsyncSession,
+    *,
+    acting_root_admin: dict[str, Any],
+    issue_id: str | None = None,
+    status: str = "resolved",
+    reason: str,
+    confirm: bool = False,
+    resolution_note: str | None = None,
+    issue_key: str | None = None,
+    issue_type: str | None = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+) -> dict[str, Any]:
+    """Upsert a resolution by unique issue_key; audit in the same transaction."""
+    if not confirm:
+        raise ValueError("confirm=true is required to persist a data-quality resolution.")
+    cleaned_reason = (reason or "").strip()
+    if len(cleaned_reason) < 3:
+        raise ValueError("reason must be at least 3 non-whitespace characters.")
+
+    cleaned_status = (status or "resolved").strip().lower()
+    if cleaned_status not in ALLOWED_RESOLUTION_STATUSES:
+        raise ValueError(
+            f"status must be one of: {', '.join(sorted(ALLOWED_RESOLUTION_STATUSES))}"
+        )
+
+    key = (issue_key or issue_id or "").strip()
+    if not key:
+        raise ValueError("issue_key (or issue_id path) is required.")
+
+    parsed_check, parsed_etype, parsed_eid = _parse_issue_key(key)
+    final_issue_type = (issue_type or parsed_check).strip()
+    final_entity_type = (entity_type or parsed_etype or "").strip() or None
+    final_entity_id = (
+        str(entity_id).strip()
+        if entity_id is not None and str(entity_id).strip()
+        else (str(parsed_eid) if parsed_eid is not None else None)
+    )
+
+    if final_issue_type not in _CATALOG_BY_ID and final_issue_type not in {
+        c["check_id"] for c in UNSUPPORTED_CHECKS
+    }:
+        # Allow resolving catalogued checks; reject unknown keys to avoid junk rows.
+        if parsed_check not in _CATALOG_BY_ID:
+            raise ValueError(f"Unknown check_id in issue_key: {parsed_check}")
+
+    existing = (
+        await session.execute(
+            select(DataQualityResolutions)
+            .where(DataQualityResolutions.issue_key == key)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+
+    now = datetime.now(timezone.utc)
+    note = (resolution_note or cleaned_reason).strip() or None
+    actor_id = int(acting_root_admin["root_admin_id"])
+    actor_name = str(acting_root_admin["username"])
+
+    previous_value: dict[str, Any] | None = None
+    if existing is None:
+        row = DataQualityResolutions(
+            issue_key=key,
+            issue_type=final_issue_type,
+            entity_type=final_entity_type,
+            entity_id=final_entity_id,
+            status=cleaned_status,
+            resolution_note=note,
+            acting_root_admin_id=actor_id,
+            acting_username=actor_name,
+            resolved_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        action = "data_quality.resolve.create"
+    else:
+        previous_value = serialize_resolution(existing)
+        existing.status = cleaned_status
+        existing.resolution_note = note
+        existing.issue_type = final_issue_type
+        if final_entity_type is not None:
+            existing.entity_type = final_entity_type
+        if final_entity_id is not None:
+            existing.entity_id = final_entity_id
+        existing.acting_root_admin_id = actor_id
+        existing.acting_username = actor_name
+        existing.updated_at = now
+        if cleaned_status in SUPPRESSED_RESOLUTION_STATUSES:
+            existing.resolved_at = now
+        row = existing
+        action = "data_quality.resolve.update"
+
+    await session.flush()
+    await record_admin_audit(
+        session,
+        acting_root_admin=acting_root_admin,
+        action=action,
+        entity_type="data_quality_resolution",
+        entity_id=int(row.resolution_id),
+        previous_value=previous_value,
+        updated_value={
+            **serialize_resolution(row),
+            "issue_key": key,
+        },
+        reason=cleaned_reason,
+        outcome="SUCCESS",
+    )
+    await session.commit()
+    await session.refresh(row)
+    return {
+        "resolution": serialize_resolution(row),
+        "issue_key": key,
+        "suppressed": cleaned_status in SUPPRESSED_RESOLUTION_STATUSES,
         "schema_notes": SCHEMA_NOTES,
     }

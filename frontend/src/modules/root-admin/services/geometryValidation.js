@@ -238,3 +238,15 @@ export function closeRing(ring) {
   }
   return cleaned;
 }
+
+/** Normalize Polygon → MultiPolygon for API payloads (SRID 4326). */
+export function normalizeToMultiPolygon(geometry) {
+  if (!geometry || typeof geometry !== "object") return null;
+  if (geometry.type === "MultiPolygon") {
+    return { type: "MultiPolygon", coordinates: geometry.coordinates };
+  }
+  if (geometry.type === "Polygon") {
+    return { type: "MultiPolygon", coordinates: [geometry.coordinates] };
+  }
+  return null;
+}

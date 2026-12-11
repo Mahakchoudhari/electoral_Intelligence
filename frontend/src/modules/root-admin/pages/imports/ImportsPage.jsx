@@ -7,6 +7,7 @@ import { exportJsonFile, exportRowsAsCsv } from "../../hooks/exportUtils.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import {
   abortImportBatch,
+  commitImportBatch,
   createImportBatch,
   exportImportBatches,
   exportStagingRows,
@@ -64,11 +65,20 @@ function parseCsvLines(text) {
 
 function statusTone(status) {
   const s = String(status || "").toLowerCase();
-  if (s === "validated" || s === "completed") return "success";
-  if (s === "failed") return "danger";
-  if (s === "loading") return "info";
+  if (s === "validated" || s === "completed" || s === "committed" || s === "completed_with_warnings") {
+    return "success";
+  }
+  if (s === "failed" || s === "aborted") return "danger";
+  if (s === "loading" || s === "staging_review") return "info";
   return "neutral";
 }
+
+const COMMITTABLE = new Set([
+  "validated",
+  "staging_review",
+  "completed",
+  "completed_with_warnings",
+]);
 
 export default function ImportsPage() {
   const { pushToast } = useRootAdminToast();
@@ -113,6 +123,13 @@ export default function ImportsPage() {
   const [stagingLoading, setStagingLoading] = useState(false);
   const [stagingError, setStagingError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [commitTarget, setCommitTarget] = useState(null);
+  const [commitReason, setCommitReason] = useState("");
+  const [commitNotes, setCommitNotes] = useState("");
+  const [commitConfirm, setCommitConfirm] = useState(false);
+  const [commitBusy, setCommitBusy] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -281,16 +298,68 @@ export default function ImportsPage() {
       pushToast(
         deleteStaging
           ? `Aborted batch #${batchId} and deleted staging rows.`
-          : `Aborted batch #${batchId} (status=failed).`
+          : `Aborted batch #${batchId}.`
       );
       setReloadKey((k) => k + 1);
       if (inspectBatch?.batch_id === batchId) setInspectBatch(null);
+      if (lastBatch?.batch_id === batchId) {
+        setLastBatch((prev) => (prev ? { ...prev, status: "aborted" } : prev));
+      }
     } catch (err) {
       pushToast(err?.message || "Abort failed.", { type: "error" });
     } finally {
       setActionBusy(false);
     }
   };
+
+  const openCommit = (batch) => {
+    setCommitTarget(batch);
+    setCommitReason("");
+    setCommitNotes("");
+    setCommitConfirm(false);
+    setCommitOpen(true);
+  };
+
+  const handleCommit = async (e) => {
+    e.preventDefault();
+    if (!commitTarget) return;
+    if (!commitConfirm) {
+      pushToast("Confirm is required to commit.", { type: "error" });
+      return;
+    }
+    setCommitBusy(true);
+    try {
+      const result = await commitImportBatch(commitTarget.batch_id, {
+        reason: commitReason,
+        confirm: true,
+        notes: commitNotes || undefined,
+      });
+      const summary = result?.summary || {};
+      const idempotent = summary.idempotent ? " (idempotent)" : "";
+      pushToast(
+        `Committed batch #${commitTarget.batch_id}${idempotent}: `
+          + `${summary.booths_created ?? 0} booths created, `
+          + `${summary.booths_updated ?? 0} updated, `
+          + `${summary.results_upserted ?? 0} results.`
+      );
+      if (result?.batch) {
+        setLastBatch(result.batch);
+        if (inspectBatch?.batch_id === result.batch.batch_id) {
+          setInspectBatch(result.batch);
+        }
+      }
+      setCommitOpen(false);
+      setCommitTarget(null);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      pushToast(err?.message || "Commit failed.", { type: "error" });
+      setReloadKey((k) => k + 1);
+    } finally {
+      setCommitBusy(false);
+    }
+  };
+
+  const commitAllowed = schemaNotes?.commit_allowed !== false;
 
   const openInspect = useCallback(async (batch) => {
     setInspectBatch(batch);
@@ -400,6 +469,16 @@ export default function ImportsPage() {
           >
             Abort
           </button>
+          {commitAllowed && COMMITTABLE.has(String(r.status || "").toLowerCase()) ? (
+            <button
+              type="button"
+              className="ra-btn ra-btn-sm ra-btn-primary"
+              disabled={actionBusy || r.election_id == null}
+              onClick={() => openCommit(r)}
+            >
+              Commit
+            </button>
+          ) : null}
         </div>
       ),
     },
@@ -411,11 +490,12 @@ export default function ImportsPage() {
     <div className="ra-page">
       <div className="ra-page-header">
         <div>
-          <h1>Bulk Imports (Staging)</h1>
+          <h1>Bulk Imports</h1>
           <p>
-            Upload CSV into <span className="ra-code">staging_election_csv</span> via{" "}
-            <span className="ra-code">import_batches</span>. Validate dry-run against live ACs.
-            Promotion to electoral tables and production refresh stay disabled.
+            Upload CSV into <span className="ra-code">staging_election_csv</span>, validate against
+            live ACs, then commit into <span className="ra-code">election_booths</span> /{" "}
+            <span className="ra-code">booth_results</span>. Production refresh and GeoJSON import
+            remain blocked.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -442,12 +522,12 @@ export default function ImportsPage() {
 
       <section className="ra-card">
         <div className="ra-card-header" style={{ flexWrap: "wrap" }}>
-          <h2>CSV Staging Wizard (Step {step} of 3)</h2>
+          <h2>CSV Import Wizard (Step {step} of 3)</h2>
           <div style={{ display: "flex", gap: "6px" }}>
             {[
               { id: 1, label: "1. File" },
               { id: 2, label: "2. Map & Upload" },
-              { id: 3, label: "3. Validate" },
+              { id: 3, label: "3. Validate & Commit" },
             ].map((s) => (
               <StatusBadge key={s.id} tone={step === s.id ? "info" : step > s.id ? "success" : "neutral"}>
                 {s.label}
@@ -586,6 +666,16 @@ export default function ImportsPage() {
                 >
                   Abort Batch
                 </button>
+                {commitAllowed && COMMITTABLE.has(String(lastBatch.status || "").toLowerCase()) ? (
+                  <button
+                    type="button"
+                    className="ra-btn ra-btn-primary"
+                    disabled={actionBusy || lastBatch.election_id == null}
+                    onClick={() => openCommit(lastBatch)}
+                  >
+                    Commit to Electoral Tables
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="ra-btn"
@@ -600,9 +690,11 @@ export default function ImportsPage() {
                   Start Another
                 </button>
               </div>
-              <p style={{ fontSize: "12px", color: "var(--ra-text-secondary)", margin: 0 }}>
-                Commit / apply to electoral tables is not available through this console.
-              </p>
+              {lastBatch.election_id == null && commitAllowed ? (
+                <p style={{ fontSize: "12px", color: "var(--ra-text-secondary)", margin: 0 }}>
+                  Commit requires a target election_id — re-upload with an election selected.
+                </p>
+              ) : null}
             </>
           )}
         </div>
@@ -695,6 +787,18 @@ export default function ImportsPage() {
           >
             Abort + Delete Staging
           </button>
+          {commitAllowed
+            && inspectBatch
+            && COMMITTABLE.has(String(inspectBatch.status || "").toLowerCase()) ? (
+            <button
+              type="button"
+              className="ra-btn ra-btn-sm ra-btn-primary"
+              disabled={actionBusy || inspectBatch.election_id == null}
+              onClick={() => openCommit(inspectBatch)}
+            >
+              Commit
+            </button>
+          ) : null}
           <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)", alignSelf: "center" }}>
             {stagingTotal} row{stagingTotal === 1 ? "" : "s"}
           </span>
@@ -737,6 +841,94 @@ export default function ImportsPage() {
             </table>
           </div>
         )}
+      </FormDrawer>
+
+      <FormDrawer
+        open={commitOpen}
+        title="Commit import batch"
+        subtitle={
+          commitTarget
+            ? `Batch #${commitTarget.batch_id} · ${commitTarget.source_file || "CSV"}`
+            : undefined
+        }
+        onClose={() => {
+          if (!commitBusy) {
+            setCommitOpen(false);
+            setCommitTarget(null);
+          }
+        }}
+      >
+        <form onSubmit={handleCommit} style={{ display: "grid", gap: 12 }}>
+          <p style={{ margin: 0, fontSize: 13, color: "var(--ra-text-secondary)" }}>
+            Promotes staging rows into{" "}
+            <span className="ra-code">election_booths</span> /{" "}
+            <span className="ra-code">booth_results</span> for election #
+            {commitTarget?.election_id ?? "—"}. Failed commits roll back fully; already-committed
+            batches are idempotent.
+          </p>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-import-commit-reason">
+              Reason (required)
+            </label>
+            <textarea
+              id="ra-import-commit-reason"
+              className="ra-input"
+              rows={3}
+              minLength={3}
+              required
+              value={commitReason}
+              onChange={(e) => setCommitReason(e.target.value)}
+              placeholder="Why this batch is being committed to electoral tables…"
+            />
+          </div>
+          <div className="ra-form-field">
+            <label className="ra-form-label" htmlFor="ra-import-commit-notes">
+              Notes (optional)
+            </label>
+            <textarea
+              id="ra-import-commit-notes"
+              className="ra-input"
+              rows={2}
+              value={commitNotes}
+              onChange={(e) => setCommitNotes(e.target.value)}
+              placeholder="Operator notes stored on the audit row…"
+            />
+          </div>
+          <label className="ra-checkbox-card">
+            <input
+              type="checkbox"
+              checked={commitConfirm}
+              onChange={(e) => setCommitConfirm(e.target.checked)}
+            />
+            <div>
+              <strong>Confirm commit</strong>
+              <div className="ra-form-hint">
+                Writes electoral rows and an audit entry in the same transaction. Staging remains
+                for inspection; batch status becomes committed or failed.
+              </div>
+            </div>
+          </label>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="ra-btn"
+              disabled={commitBusy}
+              onClick={() => {
+                setCommitOpen(false);
+                setCommitTarget(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="ra-btn ra-btn-primary"
+              disabled={commitBusy || !commitConfirm}
+            >
+              {commitBusy ? "Committing…" : "Commit Batch"}
+            </button>
+          </div>
+        </form>
       </FormDrawer>
     </div>
   );

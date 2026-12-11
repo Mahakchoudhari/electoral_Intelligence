@@ -55,8 +55,8 @@ Install migration tools with `python -m pip install './packages/electoral_db[mig
 - **Single Alembic config**: `packages/electoral_db/alembic.ini`
 - **Single script directory**: `packages/electoral_db/migrations`
 - **Baseline revision**: `legacy_20261210_01` (reconstructs from frozen `migrations/baseline.sql`)
-- **Current head**: `legacy_20261210_04`
-- **Lineage**: `legacy_20261210_01 -> legacy_20261210_02 -> legacy_20261210_03 -> legacy_20261210_04`
+- **Current head**: `legacy_20261210_05`
+- **Lineage**: `legacy_20261210_01 -> legacy_20261210_02 -> legacy_20261210_03 -> legacy_20261210_04 -> legacy_20261210_05`
 
 `migrations/env.py` requires an explicit guarded connection and operation via
 `electoral_db.baseline` (or `scripts/database/refresh_database.py`).

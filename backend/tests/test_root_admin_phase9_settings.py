@@ -138,7 +138,13 @@ class RootAdminPhase9SettingsTests(unittest.TestCase):
         self.assertFalse(caps["security"]["demo_reset_available"])
         self.assertFalse(caps["security"]["simulated_latency_available"])
         self.assertFalse(caps["security"]["credentials_exposed"])
-        self.assertFalse(caps["modules"]["imports"]["commit"])
+        self.assertTrue(caps["modules"]["imports"]["commit"])
+        self.assertFalse(caps["modules"]["imports"]["geojson"])
+        self.assertTrue(caps["modules"]["gis_boundaries"]["write"])
+        self.assertTrue(caps["modules"]["gis_boundaries"]["advanced_editing"])
+        self.assertTrue(caps["modules"]["booth_results"]["corrections"])
+        self.assertTrue(caps["modules"]["geography"]["districts"]["create"])
+        self.assertTrue(caps["modules"]["data_quality"]["resolve_persistent"])
         self.assertFalse(caps["modules"]["data_quality"]["fabricated_scores"])
         # Ensure no secret-like keys/values leaked.
         # Strip known-safe boolean flag names that contain secret-ish substrings.

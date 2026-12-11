@@ -6,16 +6,26 @@
 export async function requestJson(url, options = {}, { networkErrorMessage, authScope } = {}) {
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
   const isBlob = typeof Blob !== "undefined" && options.body instanceof Blob;
+  const isPlainObjectBody =
+    options.body != null &&
+    !isFormData &&
+    !isBlob &&
+    typeof options.body === "object" &&
+    !(options.body instanceof ArrayBuffer) &&
+    !(typeof URLSearchParams !== "undefined" && options.body instanceof URLSearchParams) &&
+    typeof options.body !== "string";
   const headers = {
     ...(options.body && !isFormData && !isBlob ? { "Content-Type": "application/json" } : {}),
     ...options.headers,
   };
+  const body = isPlainObjectBody ? JSON.stringify(options.body) : options.body;
 
   let response;
   try {
     response = await fetch(url, {
       ...options,
       headers,
+      body,
     });
   } catch (err) {
     if (networkErrorMessage) {

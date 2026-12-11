@@ -1,4 +1,4 @@
-"""Root Admin import/staging HTTP routes — staging only, no production apply."""
+"""Root Admin import/staging HTTP routes — staging + commit lifecycle."""
 
 from __future__ import annotations
 
@@ -8,10 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..dependencies import get_database_session, require_root_admin
-from ..schemas.imports import ImportBatchCreateIn
+from ..schemas.imports import ImportBatchCommitIn, ImportBatchCreateIn
 from ..services import imports as imports_service
 from ..services.imports import (
-    COMMIT_DISABLED_REASON,
     GEOJSON_DISABLED_REASON,
     REFRESH_DISABLED_REASON,
 )
@@ -167,23 +166,47 @@ async def abort_import_batch(
             delete_staging=delete_staging,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        detail = str(exc)
+        status = 404 if "was not found" in detail else 400
+        raise HTTPException(status_code=status, detail=detail) from exc
 
 
-@router.post("/import-batches/{batch_id}/commit", status_code=501)
-async def commit_import_batch_disabled(
+@router.post("/import-batches/{batch_id}/commit")
+async def commit_import_batch(
     batch_id: int,
-    _: dict[str, Any] = Depends(require_root_admin),
+    body: ImportBatchCommitIn,
+    actor: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
-    raise HTTPException(status_code=501, detail=COMMIT_DISABLED_REASON)
+    try:
+        return await imports_service.commit_import_batch(
+            session,
+            batch_id,
+            acting_root_admin=actor,
+            reason=body.reason,
+            confirm=body.confirm,
+            notes=body.notes,
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        status = 404 if "was not found" in detail else 400
+        raise HTTPException(status_code=status, detail=detail) from exc
 
 
-@router.post("/import-batches/{batch_id}/apply", status_code=501)
-async def apply_import_batch_disabled(
+@router.post("/import-batches/{batch_id}/apply")
+async def apply_import_batch(
     batch_id: int,
-    _: dict[str, Any] = Depends(require_root_admin),
+    body: ImportBatchCommitIn,
+    actor: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
-    raise HTTPException(status_code=501, detail=COMMIT_DISABLED_REASON)
+    """Alias for commit — same transactional promotion path."""
+    return await commit_import_batch(
+        batch_id=batch_id,
+        body=body,
+        actor=actor,
+        session=session,
+    )
 
 
 @router.post("/import-batches/geojson", status_code=501)

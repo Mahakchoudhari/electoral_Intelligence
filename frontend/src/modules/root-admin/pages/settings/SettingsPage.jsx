@@ -311,17 +311,25 @@ export default function SettingsPage() {
                 <Flag ok={!!modules.users?.write} label="Users & roles management" />
                 <Flag ok={!!modules.polling_stations?.write} label="Polling stations write" />
                 <Flag ok={!!modules.elections?.write} label="Elections / parties / candidates write" />
-                <Flag ok={modules.booth_results?.write === false} label="Booth results read-only" />
+                <Flag ok={!!modules.booth_results?.corrections} label="Booth result corrections enabled" />
+                <Flag ok={!!modules.geography?.districts?.create} label="District create (geometry required)" />
+                <Flag ok={!!modules.geography?.urban_wards?.available} label="Urban wards available" />
+                <Flag ok={!!modules.gis_boundaries?.write} label="GIS boundaries writable" />
+                <Flag ok={!!modules.gis_boundaries?.advanced_editing} label="GIS snap / split / merge" />
+                <Flag ok={!!modules.gis_boundaries?.versioning && !!modules.gis_boundaries?.rollback} label="GIS versioning & rollback" />
                 <Flag ok={modules.audit_logs?.delete === false} label="Audit logs immutable" />
-                <Flag ok={modules.gis_boundaries?.write === false} label="GIS boundaries read-only" />
               </ul>
               <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none", display: "grid", gap: "8px" }}>
                 <Flag ok={!!importCaps.upload_staging} label="Import CSV → staging" />
                 <Flag ok={!!importCaps.validate_dry_run} label="Import dry-run validate" />
-                <Flag ok={importCaps.commit === false} label="Import commit blocked" />
+                <Flag ok={!!importCaps.commit} label="Import commit enabled" />
+                <Flag ok={!!importCaps.abort} label="Import abort enabled" />
                 <Flag ok={importCaps.production_refresh === false} label="Production refresh blocked" />
-                <Flag ok={dqCaps.resolve_persistent === false} label="DQ persistent resolve blocked" />
+                <Flag ok={importCaps.geojson === false} label="Batch GeoJSON import blocked (use GIS /boundaries/import)" />
+                <Flag ok={!!modules.gis_boundaries?.geojson_import} label="GIS GeoJSON import endpoint" />
+                <Flag ok={!!dqCaps.resolve_persistent} label="DQ persistent resolve enabled" />
                 <Flag ok={dqCaps.fabricated_scores === false} label="No fabricated DQ scores" />
+                <Flag ok={!!modules.audit_logs?.entity_filters} label="Audit entity_type/entity_id filters" />
               </ul>
             </div>
           )}

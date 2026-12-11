@@ -29,6 +29,8 @@ export default function AuditLogsPage() {
   const [actionFilter, setActionFilter] = useState("ALL");
   const [outcomeFilter, setOutcomeFilter] = useState("ALL");
   const [entityTypeFilter, setEntityTypeFilter] = useState("ALL");
+  const [entityIdFilter, setEntityIdFilter] = useState("");
+  const [debouncedEntityId, setDebouncedEntityId] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [reloadKey, setReloadKey] = useState(0);
@@ -43,6 +45,11 @@ export default function AuditLogsPage() {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedEntityId(entityIdFilter.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [entityIdFilter]);
 
   const loadFilterOptions = useEffectEvent(async () => {
     try {
@@ -68,6 +75,7 @@ export default function AuditLogsPage() {
         action: actionFilter !== "ALL" ? actionFilter : undefined,
         outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        entity_id: debouncedEntityId || undefined,
         page,
         page_size: pageSize,
       });
@@ -95,6 +103,7 @@ export default function AuditLogsPage() {
     actionFilter,
     outcomeFilter,
     entityTypeFilter,
+    debouncedEntityId,
     page,
     pageSize,
     reloadKey,
@@ -127,6 +136,7 @@ export default function AuditLogsPage() {
         action: actionFilter !== "ALL" ? actionFilter : undefined,
         outcome: outcomeFilter !== "ALL" ? outcomeFilter : undefined,
         entity_type: entityTypeFilter !== "ALL" ? entityTypeFilter : undefined,
+        entity_id: debouncedEntityId || undefined,
         max_rows: 5000,
       });
       const items = data?.items || [];
@@ -147,6 +157,8 @@ export default function AuditLogsPage() {
     setActionFilter("ALL");
     setOutcomeFilter("ALL");
     setEntityTypeFilter("ALL");
+    setEntityIdFilter("");
+    setDebouncedEntityId("");
     setPage(1);
   };
 
@@ -308,6 +320,21 @@ export default function AuditLogsPage() {
             ],
           },
         ]}
+        actions={(
+          <div className="ra-search-wrap" style={{ minWidth: 160 }}>
+            <input
+              type="search"
+              className="ra-input"
+              value={entityIdFilter}
+              onChange={(e) => {
+                setEntityIdFilter(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Entity ID…"
+              aria-label="Filter by entity_id"
+            />
+          </div>
+        )}
       />
 
       <DataTable

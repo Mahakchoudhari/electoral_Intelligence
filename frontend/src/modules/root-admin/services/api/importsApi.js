@@ -1,7 +1,7 @@
 /**
- * Bulk import staging client — upload / validate / abort only.
+ * Bulk import staging + commit client.
  *
- * Commit/apply, GeoJSON import, and production refresh stay disabled (501).
+ * GeoJSON import and production refresh stay disabled (501 — Workstream A / ops).
  */
 
 import { rootAdminRequest } from "./http.js";
@@ -92,16 +92,30 @@ export async function abortImportBatch(batchId, { delete_staging = false } = {})
   );
 }
 
-/** @deprecated Commit/apply is disabled; kept for transitional callers. */
-export async function commitImportBatch() {
-  throw new Error(
-    "Staging → electoral table promotion is not enabled. Upload and validate only."
-  );
+/**
+ * Promote a validated staging batch into election_booths / booth_results.
+ * @param {number|string} batchId
+ * @param {{ reason: string, confirm: boolean, notes?: string }} body
+ */
+export async function commitImportBatch(batchId, body = {}) {
+  if (batchId == null || batchId === "") throw new Error("batchId is required.");
+  if (!body.confirm) throw new Error("confirm=true is required to commit.");
+  if (!body.reason || String(body.reason).trim().length < 3) {
+    throw new Error("reason must be at least 3 characters.");
+  }
+  return rootAdminRequest(`/api/root-admin/import-batches/${batchId}/commit`, {
+    method: "POST",
+    body: {
+      reason: body.reason,
+      confirm: true,
+      notes: body.notes || null,
+    },
+  });
 }
 
-/** @deprecated Alias removed — use createImportBatch + validateImportBatch. */
+/** @deprecated Mock import commit is retired. */
 export async function commitMockImport() {
   throw new Error(
-    "Mock import commit is retired. Use createImportBatch to stage CSV rows, then validateImportBatch."
+    "Mock import commit is retired. Use createImportBatch, validateImportBatch, then commitImportBatch."
   );
 }

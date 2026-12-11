@@ -11,9 +11,20 @@ from .elections import (
     PartyUpdateIn,
 )
 from .geography import (
+    BoundaryCreateIn,
+    BoundaryImportIn,
+    BoundaryMergeIn,
+    BoundaryRollbackIn,
+    BoundarySnapIn,
+    BoundarySplitIn,
+    BoundaryUpdateIn,
+    BoundaryValidateIn,
     ConstituencyCreateIn,
     ConstituencyUpdateIn,
+    DistrictCreateIn,
     DistrictUpdateIn,
+    UrbanWardCreateIn,
+    UrbanWardUpdateIn,
     VillageCreateIn,
     VillageUpdateIn,
 )
@@ -26,7 +37,7 @@ from .polling import (
 from .audit import AuditExportQuery
 from .data_quality import DataQualityExportQuery
 from .imports import ImportBatchCreateIn, ImportBatchExportQuery, StagingRowIn
-from .results import BoothResultExportQuery
+from .results import BoothResultCorrectionIn, BoothResultExportQuery
 from .users import (
     AccountStatusFilter,
     BlockUserIn,
@@ -49,13 +60,23 @@ __all__ = [
     "AccountStatusFilter",
     "AuditExportQuery",
     "BlockUserIn",
+    "BoothResultCorrectionIn",
     "BoothResultExportQuery",
+    "BoundaryCreateIn",
+    "BoundaryImportIn",
+    "BoundaryMergeIn",
+    "BoundaryRollbackIn",
+    "BoundarySnapIn",
+    "BoundarySplitIn",
+    "BoundaryUpdateIn",
+    "BoundaryValidateIn",
     "DataQualityExportQuery",
     "CandidateCreateIn",
     "CandidateUpdateIn",
     "ConstituencyCreateIn",
     "ConstituencyUpdateIn",
     "CredentialStatusFilter",
+    "DistrictCreateIn",
     "DistrictUpdateIn",
     "ElectionBoothCreateIn",
     "ElectionBoothUpdateIn",
@@ -77,6 +98,8 @@ __all__ = [
     "SortKey",
     "StagingRowIn",
     "UnblockUserIn",
+    "UrbanWardCreateIn",
+    "UrbanWardUpdateIn",
     "UserCreateIn",
     "UserListQuery",
     "UserOut",
