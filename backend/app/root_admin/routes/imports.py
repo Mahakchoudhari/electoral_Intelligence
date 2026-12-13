@@ -363,4 +363,90 @@ async def import_sampark_sutra(
         "skipped_invalid": len(dropped_rows),
         "duplicates_ignored": (len(records) - inserted) if not dry_run else 0,
         "dropped_rows": dropped_rows,
+        "valid_rows": [
+            {
+                "name": rec["name"],
+                "phone": rec["phone"],
+                "village": next((r_vil for r_ac, r_vil in vil_map if vil_map[(r_ac, r_vil)] == rec["village_id"]), "") if rec["village_id"] else "",
+                "ac": next((k for k, v in ac_map.items() if v == rec["ac_no"]), "") if rec["ac_no"] else "",
+                "fathers_name": rec["fathers_name"] or "",
+                "age": rec["age"] if rec["age"] is not None else "",
+                "caste": rec["caste"] or "",
+                "EPIC_ID": rec["EPIC_ID"] or "",
+                "social_media": rec["social_media"] or "",
+            }
+            for rec in records
+        ] if dry_run else [],
+    }
+
+
+@router.post("/import-batches/sampark-sutra/commit-rows")
+async def commit_sampark_sutra_rows(
+    payload: dict[str, Any],
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Commit reviewed/edited Sampark Sutra rows with phone deduplication."""
+    import re
+    import sqlalchemy as sa
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from electoral_db.models import Ac, SamparkSutra, Villages
+
+    rows = payload.get("rows") or []
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="No rows provided to commit.")
+
+    ac_rows = (await session.execute(sa.select(sa.func.lower(sa.func.trim(Ac.name)), Ac.ac_no))).all()
+    ac_map = {r[0]: r[1] for r in ac_rows if r[0]}
+    vil_rows = (
+        await session.execute(sa.select(Villages.ac_no, sa.func.lower(sa.func.trim(Villages.name)), Villages.village_id))
+    ).all()
+    vil_map = {(r[0], r[1]): r[2] for r in vil_rows if r[1]}
+
+    records: list[dict[str, Any]] = []
+    skipped = 0
+    for r in rows:
+        digits = re.sub(r"\D", "", str(r.get("phone") or "").strip())
+        if len(digits) > 10:
+            digits = digits[-10:]
+        name = str(r.get("name") or "").strip()
+        if len(digits) != 10 or not name:
+            skipped += 1
+            continue
+        ac_no = ac_map.get(str(r.get("ac") or "").strip().lower())
+        village_id = vil_map.get((ac_no, str(r.get("village") or "").strip().lower())) if ac_no else None
+        age = None
+        if r.get("age") not in (None, ""):
+            try:
+                a = int(float(r["age"]))
+                if 18 <= a <= 120:
+                    age = a
+            except Exception:
+                pass
+        records.append(
+            {
+                "ac_no": ac_no,
+                "phone": digits,
+                "name": name,
+                "village_id": village_id,
+                "fathers_name": str(r.get("fathers_name") or "").strip() or None,
+                "age": age,
+                "EPIC_ID": str(r.get("EPIC_ID") or "").strip() or None,
+                "social_media": str(r.get("social_media") or "").strip() or None,
+                "caste": str(r.get("caste") or "").strip() or None,
+            }
+        )
+
+    inserted = 0
+    if records:
+        stmt = pg_insert(SamparkSutra).values(records).on_conflict_do_nothing(index_elements=["phone"])
+        res = await session.execute(stmt)
+        inserted = res.rowcount or 0
+        await session.commit()
+
+    return {
+        "processed": len(records),
+        "inserted": inserted,
+        "skipped_invalid": skipped,
+        "duplicates_ignored": len(records) - inserted,
     }
