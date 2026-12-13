@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..dependencies import get_database_session, require_root_admin
@@ -222,3 +222,145 @@ async def production_refresh_disabled(
     _: dict[str, Any] = Depends(require_root_admin),
 ) -> dict[str, Any]:
     raise HTTPException(status_code=501, detail=REFRESH_DISABLED_REASON)
+
+
+@router.post("/import-batches/sampark-sutra")
+async def import_sampark_sutra(
+    file: UploadFile = File(...),
+    dry_run: bool = Query(default=False),
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Validate (dry_run=true) or seed (dry_run=false) Sampark Sutra contacts from CSV/XLSX."""
+    import csv
+    import io
+    import re
+    import sqlalchemy as sa
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from electoral_db.models import Ac, SamparkSutra, Villages
+
+    filename = (file.filename or "").lower()
+    content = await file.read()
+    if filename.endswith(".xlsx"):
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        ws = wb.active
+        raw_rows = list(ws.iter_rows(values_only=True))
+    elif filename.endswith(".csv"):
+        text = content.decode("utf-8-sig", errors="replace")
+        raw_rows = list(csv.reader(io.StringIO(text)))
+    else:
+        raise HTTPException(status_code=400, detail="Only .csv or .xlsx files are supported.")
+
+    if not raw_rows:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    raw_header = [str(c).strip() if c is not None else "" for c in raw_rows[0]]
+    header = [h.lower() for h in raw_header]
+
+    def idx(*names: str) -> int | None:
+        for n in names:
+            for i, h in enumerate(header):
+                if n in h:
+                    return i
+        return None
+
+    i_name = idx("ss name", "sampark sutra", "name")
+    i_phone = idx("mobile", "phone", "contact")
+    i_vil = idx("gram sabha", "gram", "village")
+    i_ac = idx("vidhansabha", "vidhan sabha", "constituency", "ac")
+    if None in (i_name, i_phone, i_vil, i_ac):
+        raise HTTPException(
+            status_code=400,
+            detail="Missing mandatory columns: name, phone/mobile, village/gram sabha, ac/vidhansabha.",
+        )
+
+    i_father = idx("father")
+    i_age = idx("age")
+    i_caste = idx("caste")
+    i_epic = idx("epic")
+    i_sm = idx("social")
+
+    ac_rows = (await session.execute(sa.select(sa.func.lower(sa.func.trim(Ac.name)), Ac.ac_no))).all()
+    ac_map = {r[0]: r[1] for r in ac_rows if r[0]}
+    vil_rows = (
+        await session.execute(sa.select(Villages.ac_no, sa.func.lower(sa.func.trim(Villages.name)), Villages.village_id))
+    ).all()
+    vil_map = {(r[0], r[1]): r[2] for r in vil_rows if r[1]}
+
+    records: list[dict[str, Any]] = []
+    dropped_rows: list[dict[str, Any]] = []
+    for row_num, r in enumerate(raw_rows[1:], start=2):
+        if not r:
+            continue
+        raw_phone = str(r[i_phone] or "").strip() if i_phone < len(r) else ""
+        digits = re.sub(r"\D", "", raw_phone)
+        if len(digits) > 10:
+            digits = digits[-10:]
+        name = str(r[i_name]).strip() if i_name < len(r) and r[i_name] else None
+        ac_raw = str(r[i_ac]).strip() if i_ac < len(r) and r[i_ac] else ""
+        vil_raw = str(r[i_vil]).strip() if i_vil < len(r) and r[i_vil] else ""
+
+        missing: list[str] = []
+        if not name:
+            missing.append("name")
+        if len(digits) != 10:
+            missing.append("phone (10-digit)")
+        if not vil_raw:
+            missing.append("village")
+        if not ac_raw:
+            missing.append("ac")
+
+        if missing:
+            dropped_rows.append(
+                {
+                    "row": row_num,
+                    "name": name or "",
+                    "phone": raw_phone,
+                    "village": vil_raw,
+                    "ac": ac_raw,
+                    "drop_reason": f"Missing/invalid: {', '.join(missing)}",
+                }
+            )
+            continue
+
+        ac_no = ac_map.get(ac_raw.lower())
+        village_id = vil_map.get((ac_no, vil_raw.lower())) if ac_no else None
+        age = None
+        if i_age is not None and i_age < len(r) and r[i_age] is not None:
+            try:
+                a = int(float(r[i_age]))
+                if 18 <= a <= 120:
+                    age = a
+            except Exception:
+                pass
+        records.append(
+            {
+                "ac_no": ac_no,
+                "phone": digits,
+                "name": name,
+                "village_id": village_id,
+                "fathers_name": str(r[i_father]).strip() if i_father is not None and i_father < len(r) and r[i_father] else None,
+                "age": age,
+                "EPIC_ID": str(r[i_epic]).strip() if i_epic is not None and i_epic < len(r) and r[i_epic] else None,
+                "social_media": str(r[i_sm]).strip() if i_sm is not None and i_sm < len(r) and r[i_sm] else None,
+                "caste": str(r[i_caste]).strip() if i_caste is not None and i_caste < len(r) and r[i_caste] else None,
+            }
+        )
+
+    inserted = 0
+    if records and not dry_run:
+        stmt = pg_insert(SamparkSutra).values(records).on_conflict_do_nothing(index_elements=["phone"])
+        res = await session.execute(stmt)
+        inserted = res.rowcount or 0
+        await session.commit()
+
+    return {
+        "dry_run": dry_run,
+        "processed": len(records),
+        "inserted": inserted,
+        "skipped_invalid": len(dropped_rows),
+        "duplicates_ignored": (len(records) - inserted) if not dry_run else 0,
+        "dropped_rows": dropped_rows,
+    }
