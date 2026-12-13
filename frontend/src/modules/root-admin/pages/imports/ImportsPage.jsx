@@ -17,6 +17,7 @@ import {
   listStagingRows,
   validateImportBatch,
 } from "../../services/rootAdminApi.js";
+import SamparkSutraSeedSection from "./SamparkSutraSeedSection.jsx";
 
 const EMPTY_ROWS = [];
 const EMPTY_OPTIONS = {
@@ -481,6 +482,8 @@ export default function ImportsPage() {
     },
   ];
 
+  const [seedSection, setSeedSection] = useState("form20");
+
   return (
     <div className="ra-page">
       <div className="ra-page-header">
@@ -502,6 +505,28 @@ export default function ImportsPage() {
           </button>
         </div>
       </div>
+
+      <div style={{ display: "flex", gap: "8px", marginBottom: "16px" }}>
+        <button
+          type="button"
+          className={`ra-btn ${seedSection === "form20" ? "ra-btn-primary" : ""}`}
+          onClick={() => setSeedSection("form20")}
+        >
+          Form 20 Seed
+        </button>
+        <button
+          type="button"
+          className={`ra-btn ${seedSection === "sampark_sutra" ? "ra-btn-primary" : ""}`}
+          onClick={() => setSeedSection("sampark_sutra")}
+        >
+          Sampark Sutra Seed
+        </button>
+      </div>
+
+      {seedSection === "sampark_sutra" && <SamparkSutraSeedSection />}
+
+      {seedSection === "form20" && (
+        <>
 
       {schemaNotes && (
         <div className="ra-alert ra-alert-info">
@@ -928,6 +953,8 @@ export default function ImportsPage() {
           </div>
         </form>
       </FormDrawer>
+        </>
+      )}
     </div>
   );
 }

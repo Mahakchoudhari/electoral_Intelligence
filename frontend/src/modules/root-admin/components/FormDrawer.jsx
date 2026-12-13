@@ -36,10 +36,22 @@ export default function FormDrawer({
     const focusables = getFocusable(panel);
     (focusables[0] || panel)?.focus?.();
 
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused.current?.focus?.();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const panel = panelRef.current;
+
     const onKeyDown = (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        if (submitting) return;
         if (dirty) {
           const confirmed = window.confirm("You have unsaved changes. Discard them?");
           if (!confirmed) return;
@@ -63,20 +75,14 @@ export default function FormDrawer({
     };
 
     document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previouslyFocused.current?.focus?.();
     };
   }, [open, onClose, submitting, dirty]);
 
   if (!open) return null;
 
   const handleClose = () => {
-    if (submitting) return;
     if (dirty) {
       const confirmed = window.confirm("You have unsaved changes. Discard them?");
       if (!confirmed) return;
