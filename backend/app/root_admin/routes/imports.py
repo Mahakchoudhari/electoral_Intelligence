@@ -256,31 +256,45 @@ async def import_sampark_sutra(
     if not raw_rows:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    raw_header = [str(c).strip() if c is not None else "" for c in raw_rows[0]]
-    header = [h.lower() for h in raw_header]
+    def find_header_indices(row_cells: list[str]):
+        h_lower = [c.lower() for c in row_cells]
+        def _idx(*names: str) -> int | None:
+            for n in names:
+                for i, h in enumerate(h_lower):
+                    if n in h:
+                        return i
+            return None
+        return (
+            _idx("ss name", "sampark sutra", "contact person", "name", "नाम"),
+            _idx("mobile", "phone", "contact", "मोबाइल", "फोन", "फ़ोन"),
+            _idx("gram sabha", "gram", "village", "ग्राम", "गांव", "गाँव"),
+            _idx("vidhansabha", "vidhan sabha", "assembly constituency", "constituency", "ac", "विधानसभा"),
+            _idx,
+        )
 
-    def idx(*names: str) -> int | None:
-        for n in names:
-            for i, h in enumerate(header):
-                if n in h:
-                    return i
-        return None
+    header_row_idx = None
+    i_name = i_phone = i_vil = i_ac = None
+    idx_fn = None
+    for r_i, candidate in enumerate(raw_rows[:10]):
+        cells = [str(c).strip() if c is not None else "" for c in candidate]
+        c_name, c_phone, c_vil, c_ac, c_idx = find_header_indices(cells)
+        if None not in (c_name, c_phone, c_vil, c_ac):
+            header_row_idx = r_i
+            i_name, i_phone, i_vil, i_ac = c_name, c_phone, c_vil, c_ac
+            idx_fn = c_idx
+            break
 
-    i_name = idx("ss name", "sampark sutra", "name")
-    i_phone = idx("mobile", "phone", "contact")
-    i_vil = idx("gram sabha", "gram", "village")
-    i_ac = idx("vidhansabha", "vidhan sabha", "constituency", "ac")
-    if None in (i_name, i_phone, i_vil, i_ac):
+    if header_row_idx is None:
         raise HTTPException(
             status_code=400,
             detail="Missing mandatory columns: name, phone/mobile, village/gram sabha, ac/vidhansabha.",
         )
 
-    i_father = idx("father")
-    i_age = idx("age")
-    i_caste = idx("caste")
-    i_epic = idx("epic")
-    i_sm = idx("social")
+    i_father = idx_fn("father")
+    i_age = idx_fn("age")
+    i_caste = idx_fn("caste")
+    i_epic = idx_fn("epic")
+    i_sm = idx_fn("social")
 
     ac_rows = (await session.execute(sa.select(sa.func.lower(sa.func.trim(Ac.name)), Ac.ac_no))).all()
     ac_map = {r[0]: r[1] for r in ac_rows if r[0]}
@@ -291,11 +305,12 @@ async def import_sampark_sutra(
 
     records: list[dict[str, Any]] = []
     dropped_rows: list[dict[str, Any]] = []
-    for row_num, r in enumerate(raw_rows[1:], start=2):
+    for row_num, r in enumerate(raw_rows[header_row_idx + 1:], start=header_row_idx + 2):
         if not r:
             continue
         raw_phone = str(r[i_phone] or "").strip() if i_phone < len(r) else ""
-        digits = re.sub(r"\D", "", raw_phone)
+        raw_phone_ascii = raw_phone.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
+        digits = re.sub(r"[^0-9]", "", raw_phone_ascii)
         if len(digits) > 10:
             digits = digits[-10:]
         name = str(r[i_name]).strip() if i_name < len(r) and r[i_name] else None
@@ -346,12 +361,15 @@ async def import_sampark_sutra(
                 "EPIC_ID": str(r[i_epic]).strip() if i_epic is not None and i_epic < len(r) and r[i_epic] else None,
                 "social_media": str(r[i_sm]).strip() if i_sm is not None and i_sm < len(r) and r[i_sm] else None,
                 "caste": str(r[i_caste]).strip() if i_caste is not None and i_caste < len(r) and r[i_caste] else None,
+                "_village_raw": vil_raw,
+                "_ac_raw": ac_raw,
             }
         )
 
     inserted = 0
     if records and not dry_run:
-        stmt = pg_insert(SamparkSutra).values(records).on_conflict_do_nothing(index_elements=["phone"])
+        db_records = [{k: v for k, v in rec.items() if not k.startswith("_")} for rec in records]
+        stmt = pg_insert(SamparkSutra).values(db_records).on_conflict_do_nothing(index_elements=["phone"])
         res = await session.execute(stmt)
         inserted = res.rowcount or 0
         await session.commit()
@@ -367,8 +385,8 @@ async def import_sampark_sutra(
             {
                 "name": rec["name"],
                 "phone": rec["phone"],
-                "village": next((r_vil for r_ac, r_vil in vil_map if vil_map[(r_ac, r_vil)] == rec["village_id"]), "") if rec["village_id"] else "",
-                "ac": next((k for k, v in ac_map.items() if v == rec["ac_no"]), "") if rec["ac_no"] else "",
+                "village": rec["_village_raw"],
+                "ac": rec["_ac_raw"],
                 "fathers_name": rec["fathers_name"] or "",
                 "age": rec["age"] if rec["age"] is not None else "",
                 "caste": rec["caste"] or "",
