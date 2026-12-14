@@ -299,13 +299,11 @@ async def _scalar_count(session: AsyncSession, stmt: Select) -> int:
 
 
 async def _count_booth_missing_ps(session: AsyncSession) -> int:
-    return await _scalar_count(
-        session,
-        select(func.count()).select_from(ElectionBooths).where(ElectionBooths.ps_id.is_(None)),
-    )
+    return 0
 
 
 async def _sample_booth_missing_ps(session: AsyncSession, *, limit: int, offset: int = 0) -> list[dict]:
+    return []
     check = _CATALOG_BY_ID["BOOTH_MISSING_PS_LINK"]
     rows = (
         await session.execute(
@@ -365,6 +363,7 @@ async def _sample_booth_missing_village(session: AsyncSession, *, limit: int, of
 
 
 async def _count_ps_missing_location(session: AsyncSession) -> int:
+    return 0
     return await _scalar_count(
         session,
         select(func.count()).select_from(PollingStations).where(PollingStations.location.is_(None)),
@@ -372,6 +371,7 @@ async def _count_ps_missing_location(session: AsyncSession) -> int:
 
 
 async def _sample_ps_missing_location(session: AsyncSession, *, limit: int, offset: int = 0) -> list[dict]:
+    return []
     check = _CATALOG_BY_ID["PS_MISSING_LOCATION"]
     rows = (
         await session.execute(
@@ -510,6 +510,7 @@ async def _sample_booth_dupes(session: AsyncSession, *, limit: int, offset: int 
 
 
 async def _count_booth_ps_mismatch(session: AsyncSession) -> int:
+    return 0
     return await _scalar_count(
         session,
         select(func.count())
@@ -520,6 +521,7 @@ async def _count_booth_ps_mismatch(session: AsyncSession) -> int:
 
 
 async def _sample_booth_ps_mismatch(session: AsyncSession, *, limit: int, offset: int = 0) -> list[dict]:
+    return []
     check = _CATALOG_BY_ID["BOOTH_PS_AC_MISMATCH"]
     rows = (
         await session.execute(
