@@ -63,7 +63,7 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
     constituencies = await _count(session, Ac)
     villages = await _count(session, Villages)
     boundaries = await _count(session, VillageBoundaries)
-    polling_stations = 0
+    polling_stations = await _count(session, PollingStations)
     election_booths = int(
         (
             await session.execute(
