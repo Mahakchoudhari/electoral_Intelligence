@@ -138,14 +138,14 @@ export default function DashboardPage() {
 
         <div className="ra-stat-card">
           <div className="ra-stat-label">
-            <span>Election Booths</span>
+            <span>Stations & Booths</span>
             <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">
-            {m.electionBooths}
+            {m.pollingStations} / {m.electionBooths}
           </div>
           <div className="ra-stat-meta">
-            {m.electionBooths} unique election booths
+            {m.pollingStations} physical buildings · {m.electionBooths} election booths
           </div>
         </div>
 

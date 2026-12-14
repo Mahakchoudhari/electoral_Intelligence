@@ -1052,7 +1052,7 @@ async def poll_results(
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
                       eb.booth_no::text AS booth_no,
-                      'Booth ' || eb.booth_no AS booth_name,
+                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
@@ -1060,6 +1060,7 @@ async def poll_results(
                       COALESCE(br.valid_votes, 0) AS valid_votes,
                       COALESCE(br.votes_nota, br.votes_other_nota, 0) AS votes_nota
                FROM election_booths eb
+               LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
                LEFT JOIN villages v ON v.village_id = eb.village_id
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
@@ -1107,7 +1108,7 @@ async def poll_results(
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
                       eb.booth_no::text AS booth_no,
-                      'Booth ' || eb.booth_no AS booth_name,
+                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
@@ -1115,6 +1116,7 @@ async def poll_results(
                       COALESCE(br.valid_votes, 0) AS valid_votes,
                       COALESCE(br.votes_nota, br.votes_other_nota, 0) AS votes_nota
                FROM election_booths eb
+               LEFT JOIN polling_stations ps ON ps.ps_id = eb.ps_id
                LEFT JOIN villages v ON v.village_id = eb.village_id
                LEFT JOIN booth_results br ON br.booth_id = eb.booth_id
                WHERE eb.election_id = $1
