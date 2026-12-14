@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from electoral_db.models import (
@@ -63,8 +63,15 @@ async def dashboard_summary(session: AsyncSession, *, activity_limit: int = 8) -
     constituencies = await _count(session, Ac)
     villages = await _count(session, Villages)
     boundaries = await _count(session, VillageBoundaries)
-    polling_stations = await _count(session, PollingStations)
-    election_booths = await _count(session, ElectionBooths)
+    polling_stations = 0
+    election_booths = int(
+        (
+            await session.execute(
+                select(func.count(func.distinct(tuple_(ElectionBooths.ac_no, ElectionBooths.booth_no))))
+            )
+        ).scalar_one()
+        or 0
+    )
     elections = await _count(session, Elections)
     parties = await _count(session, Parties)
     candidates = await _count(session, Candidates)
