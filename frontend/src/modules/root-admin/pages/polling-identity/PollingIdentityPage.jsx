@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import Pagination from "../../components/Pagination.jsx";
+import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { DEFAULT_PAGE_SIZE } from "../../services/api/pagination.js";
 import { listConstituencyOptions, listDistrictOptions } from "../../services/api/geographyApi.js";
@@ -10,6 +11,34 @@ import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
 
 const EMPTY = [];
 const BATCH_MAX = 200;
+
+const STEPS = [
+  { id: 1, title: "Scope", hint: "District, AC & scan" },
+  { id: 2, title: "Jobs", hint: "Track identity jobs" },
+  { id: 3, title: "Review", hint: "Filter proposals" },
+  { id: 4, title: "Apply", hint: "Approve & commit" },
+];
+
+function shortJobId(jobId) {
+  if (!jobId) return "—";
+  return jobId.length > 8 ? `${jobId.slice(0, 8)}…` : jobId;
+}
+
+function jobStatusTone(status, cancelRequested) {
+  if (cancelRequested) return "warning";
+  if (status === "completed") return "success";
+  if (status === "failed") return "danger";
+  if (status === "cancelled") return "neutral";
+  if (status === "running" || status === "queued") return "info";
+  return "neutral";
+}
+
+function computeDefaultStep({ hasActiveJobs, proposalsTotal, jobsCount }) {
+  if (hasActiveJobs) return 2;
+  if (proposalsTotal > 0) return 3;
+  if (jobsCount > 0) return 2;
+  return 1;
+}
 
 function previewCell(row) {
   const p = row.preview || {};
@@ -76,6 +105,9 @@ export default function PollingIdentityPage() {
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [loadingScope, setLoadingScope] = useState(false);
   const [loadingBreakdown, setLoadingBreakdown] = useState(false);
+  const [activeStep, setActiveStep] = useState(1);
+  const [stepTouched, setStepTouched] = useState(false);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   const dataLoading = loadingJobs || loadingProposals || loadingScope;
 
@@ -230,6 +262,38 @@ export default function PollingIdentityPage() {
     [jobs]
   );
 
+  const stepComplete = useMemo(
+    () => ({
+      1: Boolean(ac),
+      2: jobs.length > 0 && !hasActiveJobs,
+      3: proposalsTotal > 0,
+      4: false,
+    }),
+    [ac, jobs.length, hasActiveJobs, proposalsTotal]
+  );
+
+  const goToStep = (stepId) => {
+    if (!ac && stepId > 1) return;
+    setStepTouched(true);
+    setActiveStep(stepId);
+  };
+
+  useEffect(() => {
+    setStepTouched(false);
+    if (!ac) setActiveStep(1);
+  }, [ac]);
+
+  useEffect(() => {
+    if (!ac || stepTouched || dataLoading) return;
+    setActiveStep(
+      computeDefaultStep({
+        hasActiveJobs,
+        proposalsTotal,
+        jobsCount: jobs.length,
+      })
+    );
+  }, [ac, stepTouched, dataLoading, hasActiveJobs, proposalsTotal, jobs.length]);
+
   useEffect(() => {
     if (!ac || !hasActiveJobs || streamHealthy) return undefined;
     let stopped = false;
@@ -336,6 +400,8 @@ export default function PollingIdentityPage() {
           ? `Reused queued identity job ${job.job_id}`
           : `Submitted identity job ${job.job_id}`
       );
+      setActiveStep(2);
+      setStepTouched(true);
       await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Failed to submit identity job");
@@ -569,6 +635,23 @@ export default function PollingIdentityPage() {
     },
   ];
 
+  const scopeCallout =
+    ac && scopeSummary ? (
+      <p className="ra-scope-callout" role="status">
+        <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
+        {loadingScope ? "…" : scopeSummary.unique_polling_stations} stations ·{" "}
+        {loadingScope ? "…" : scopeSummary.unique_booths} booths ·{" "}
+        {loadingScope ? "…" : scopeSummary.unique_villages} villages (current filters).
+      </p>
+    ) : ac && loadingScope && !scopeSummary ? (
+      <p className="ra-scope-callout ra-muted" role="status" aria-live="polite">
+        Loading scope summary…
+      </p>
+    ) : null;
+
+  const expectedApply = ac ? `APPLY AC ${ac}` : "APPLY AC n";
+  const expectedRollback = ac ? `ROLLBACK AC ${ac}` : "ROLLBACK AC n";
+
   return (
     <div className="ra-page">
       <header className="ra-page-header">
@@ -583,324 +666,512 @@ export default function PollingIdentityPage() {
 
       {error ? <div className="ra-alert ra-alert-error">{error}</div> : null}
 
-      <section className="ra-panel" style={{ display: "grid", gap: "0.75rem", marginBottom: "1rem" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
-          <label className="ra-form-field">
-            <span className="ra-form-label">District</span>
-            <select
-              className="ra-input"
-              value={district}
-              onChange={(e) => {
-                setDistrict(e.target.value);
-                setAc("");
-                setPage(1);
-                setSelected(new Set());
-              }}
+      <nav className="ra-stepper" aria-label="Polling identity workflow">
+        {STEPS.map((step) => {
+          const isActive = activeStep === step.id;
+          const isComplete = stepComplete[step.id];
+          const disabled = step.id > 1 && !ac;
+          return (
+            <button
+              key={step.id}
+              type="button"
+              className={[
+                "ra-stepper-item",
+                isActive ? "is-active" : "",
+                isComplete ? "is-complete" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              disabled={disabled}
+              aria-current={isActive ? "step" : undefined}
+              onClick={() => goToStep(step.id)}
             >
-              <option value="">Select district</option>
-              {districts.map((d) => (
-                <option key={d.district_code} value={d.district_code}>
-                  {d.name} ({d.district_code})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="ra-form-field">
-            <span className="ra-form-label">Assembly Constituency</span>
-            <select
-              className="ra-input"
-              value={ac}
-              disabled={!district}
-              onChange={(e) => {
-                setAc(e.target.value);
-                setPage(1);
-                setSelected(new Set());
-              }}
-            >
-              <option value="">{district ? "Select AC" : "Select a district first"}</option>
-              {acs.map((row) => (
-                <option key={row.ac_no} value={row.ac_no}>
-                  AC {row.ac_no} — {row.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="ra-form-field">
-            <span className="ra-form-label">AI mode</span>
-            <select className="ra-input" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
-              <option value="deterministic">Deterministic</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="full_ai">Full AI</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="ra-btn"
-            disabled={busy || !ac}
-            aria-busy={busyAction === "preview"}
-            onClick={previewScan}
-          >
-            {busyAction === "preview" ? "Running scan…" : "Preview AC scan"}
-          </button>
-          <button
-            type="button"
-            className="ra-btn ra-btn-primary"
-            disabled={busy || !ac}
-            aria-busy={busyAction === "submit"}
-            onClick={submitJob}
-          >
-            {busyAction === "submit" ? "Submitting…" : "Submit AC Identity Job"}
-          </button>
-          <button
-            type="button"
-            className="ra-btn"
-            disabled={busy || !ac || dataLoading}
-            aria-busy={dataLoading}
-            onClick={() => reload()}
-          >
-            {dataLoading ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-      </section>
+              <span className="ra-stepper-index" aria-hidden="true">
+                {isComplete && !isActive ? "✓" : step.id}
+              </span>
+              <span className="ra-stepper-label">
+                <strong>
+                  Step {step.id} — {step.title}
+                </strong>
+                <span>{step.hint}</span>
+              </span>
+            </button>
+          );
+        })}
+      </nav>
 
-      <section
-        className="ra-panel"
-        style={{ marginBottom: "1rem" }}
-        aria-busy={loadingJobs || undefined}
-      >
-        <h2>Recent jobs</h2>
-        {!ac ? (
-          <p className="ra-muted">Select an assembly constituency to view identity jobs.</p>
-        ) : loadingJobs && jobs.length === 0 ? (
-          <div style={{ display: "grid", gap: "10px" }} role="status" aria-live="polite">
-            <span className="ra-muted">Loading identity jobs…</span>
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="ra-skeleton-row" style={{ width: `${72 - i * 6}%` }} />
-            ))}
+      {activeStep === 1 ? (
+        <section className="ra-panel" style={{ display: "grid", gap: "0.75rem", marginBottom: "1rem" }}>
+          <h2>Choose scope</h2>
+          <p className="ra-muted" style={{ margin: 0 }}>
+            Pick district and assembly constituency, then preview findings or submit a full identity job.
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
+            <label className="ra-form-field">
+              <span className="ra-form-label">District</span>
+              <select
+                className="ra-input"
+                value={district}
+                onChange={(e) => {
+                  setDistrict(e.target.value);
+                  setAc("");
+                  setPage(1);
+                  setSelected(new Set());
+                }}
+              >
+                <option value="">Select district</option>
+                {districts.map((d) => (
+                  <option key={d.district_code} value={d.district_code}>
+                    {d.name} ({d.district_code})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ra-form-field">
+              <span className="ra-form-label">Assembly Constituency</span>
+              <select
+                className="ra-input"
+                value={ac}
+                disabled={!district}
+                onChange={(e) => {
+                  setAc(e.target.value);
+                  setPage(1);
+                  setSelected(new Set());
+                }}
+              >
+                <option value="">{district ? "Select AC" : "Select a district first"}</option>
+                {acs.map((row) => (
+                  <option key={row.ac_no} value={row.ac_no}>
+                    AC {row.ac_no} — {row.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ra-form-field">
+              <span className="ra-form-label">AI mode</span>
+              <select className="ra-input" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+                <option value="deterministic">Deterministic</option>
+                <option value="hybrid">Hybrid</option>
+                <option value="full_ai">Full AI</option>
+              </select>
+            </label>
           </div>
-        ) : jobs.length === 0 ? (
-          <p className="ra-muted">No identity jobs for this AC yet.</p>
-        ) : (
-          <ul className="ra-list">
-            {jobs.map((j) => {
-              const cancellable =
-                (j.status === "queued" || j.status === "running") && !j.cancel_requested;
-              return (
-                <li
-                  key={j.job_id}
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: "0.5rem",
-                    alignItems: "center",
-                    marginBottom: "0.35rem",
+          <div className="ra-action-row">
+            <button
+              type="button"
+              className="ra-btn ra-btn-primary"
+              disabled={busy || !ac}
+              aria-busy={busyAction === "submit"}
+              onClick={submitJob}
+            >
+              {busyAction === "submit" ? "Submitting…" : "Submit AC identity job"}
+            </button>
+            <button
+              type="button"
+              className="ra-btn"
+              disabled={busy || !ac}
+              aria-busy={busyAction === "preview"}
+              onClick={previewScan}
+            >
+              {busyAction === "preview" ? "Running scan…" : "Preview AC scan"}
+            </button>
+            <button
+              type="button"
+              className="ra-btn"
+              disabled={busy || !ac || dataLoading}
+              aria-busy={dataLoading}
+              onClick={() => reload()}
+            >
+              {dataLoading ? "Refreshing…" : "Refresh data"}
+            </button>
+            {ac ? (
+              <button type="button" className="ra-btn" disabled={!ac} onClick={() => goToStep(2)}>
+                Next: Jobs →
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {activeStep === 2 ? (
+        <section
+          className="ra-panel"
+          style={{ marginBottom: "1rem" }}
+          aria-busy={loadingJobs || undefined}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              marginBottom: "0.75rem",
+            }}
+          >
+            <h2 style={{ margin: 0 }}>Recent jobs</h2>
+            <div className="ra-action-row">
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={busy || !ac || dataLoading}
+                aria-busy={dataLoading}
+                onClick={() => reload()}
+              >
+                {dataLoading ? "Refreshing…" : "Refresh"}
+              </button>
+              <button type="button" className="ra-btn" onClick={() => goToStep(3)} disabled={!ac}>
+                Review proposals →
+              </button>
+            </div>
+          </div>
+          {!ac ? (
+            <p className="ra-muted">Complete Step 1 and select an assembly constituency.</p>
+          ) : loadingJobs && jobs.length === 0 ? (
+            <div style={{ display: "grid", gap: "10px" }} role="status" aria-live="polite">
+              <span className="ra-muted">Loading identity jobs…</span>
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="ra-skeleton-row" style={{ width: `${72 - i * 6}%` }} />
+              ))}
+            </div>
+          ) : jobs.length === 0 ? (
+            <p className="ra-muted">No identity jobs for this AC yet. Submit a job from Step 1.</p>
+          ) : (
+            <ul className="ra-list" style={{ listStyle: "none", padding: 0, margin: 0 }}>
+              {jobs.map((j) => {
+                const cancellable =
+                  (j.status === "queued" || j.status === "running") && !j.cancel_requested;
+                const progress = Math.min(100, Math.max(0, Number(j.progress) || 0));
+                const statusLabel = j.cancel_requested ? `${j.status} · cancel requested` : j.status;
+                return (
+                  <li key={j.job_id}>
+                    <article className="ra-job-card">
+                      <div className="ra-job-card-meta">
+                        <span className="ra-code" title={j.job_id}>
+                          Job {shortJobId(j.job_id)}
+                        </span>
+                        <StatusBadge tone={jobStatusTone(j.status, j.cancel_requested)}>
+                          {statusLabel}
+                        </StatusBadge>
+                        <span className="ra-muted" style={{ fontSize: "12px" }}>
+                          {j.phase || "—"}
+                        </span>
+                      </div>
+                      <div
+                        className="ra-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={progress}
+                        aria-label={`Job ${shortJobId(j.job_id)} progress`}
+                      >
+                        <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
+                      </div>
+                      <span className="ra-muted" style={{ fontSize: "12px", minWidth: "2.5rem" }}>
+                        {progress}%
+                      </span>
+                      {cancellable ? (
+                        <button
+                          type="button"
+                          className="ra-btn ra-btn-sm"
+                          disabled={busy}
+                          aria-busy={busyAction === "cancel"}
+                          onClick={() => cancelJob(j.job_id)}
+                        >
+                          Cancel
+                        </button>
+                      ) : null}
+                    </article>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : null}
+
+      {activeStep === 3 ? (
+        <section
+          className="ra-panel"
+          style={{ marginBottom: "1rem" }}
+          aria-busy={loadingProposals || loadingScope || undefined}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              marginBottom: "0.75rem",
+            }}
+          >
+            <h2 style={{ margin: 0 }}>Review proposals</h2>
+            <button
+              type="button"
+              className="ra-btn ra-btn-primary"
+              disabled={!ac}
+              onClick={() => goToStep(4)}
+            >
+              Continue to apply →
+            </button>
+          </div>
+          {scopeCallout}
+          <div
+            className="ra-filter-bar"
+            style={{ marginBottom: "0.75rem", alignItems: "flex-end" }}
+          >
+            <div className="ra-filter-controls">
+              <label className="ra-form-field" style={{ minWidth: "12rem" }}>
+                <span className="ra-form-label">Proposal status</span>
+                <select
+                  className="ra-input"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                    setSelected(new Set());
                   }}
                 >
-                  <span className="ra-code">{j.job_id}</span>
-                  <span>
-                    — {j.status}
-                    {j.cancel_requested ? " (cancel requested)" : ""} — {j.phase} ({j.progress}%)
-                  </span>
-                  {cancellable ? (
-                    <button
-                      type="button"
-                      className="ra-btn ra-btn-sm"
-                      disabled={busy}
-                      onClick={() => cancelJob(j.job_id)}
-                    >
-                      Cancel
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                  <option value="ALL">All</option>
+                  <option value="draft">draft</option>
+                  <option value="approved">approved</option>
+                  <option value="applied">applied</option>
+                  <option value="rejected">rejected</option>
+                  <option value="rolled_back">rolled_back</option>
+                </select>
+              </label>
+              <label className="ra-form-field" style={{ minWidth: "14rem" }}>
+                <span className="ra-form-label">Scan job</span>
+                <select
+                  className="ra-input"
+                  value={jobFilter}
+                  onChange={(e) => {
+                    setJobFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">All jobs</option>
+                  {jobs.map((j) => (
+                    <option key={j.job_id} value={j.job_id}>
+                      {shortJobId(j.job_id)} ({j.status})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="ra-collapse-trigger"
+                aria-expanded={showMoreFilters}
+                onClick={() => setShowMoreFilters((open) => !open)}
+              >
+                {showMoreFilters ? "Hide" : "More"} filters
+              </button>
+            </div>
+            <span className="ra-muted" style={{ fontSize: "12px" }}>
+              {selected.size > 0 ? `${selected.size} selected` : "Select rows to apply individually"}
+            </span>
+          </div>
+          {showMoreFilters ? (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "0.75rem",
+                alignItems: "end",
+                marginBottom: "0.75rem",
+              }}
+            >
+              <label className="ra-form-field">
+                <span className="ra-form-label">Proposal kind</span>
+                <select
+                  className="ra-input"
+                  value={kindFilter}
+                  onChange={(e) => {
+                    setKindFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">All kinds</option>
+                  <option value="normalize_station_name">normalize_station_name</option>
+                  <option value="set_booth_name">set_booth_name</option>
+                  <option value="set_locality_type">set_locality_type</option>
+                  <option value="link_station_locality">link_station_locality</option>
+                  <option value="link_booth_locality">link_booth_locality</option>
+                  <option value="unresolved_encoding">unresolved_encoding</option>
+                </select>
+              </label>
+              <label className="ra-form-field" style={{ minWidth: "14rem" }}>
+                <span className="ra-form-label">Encoding filter</span>
+                <select
+                  className="ra-input"
+                  value={encodingFilter}
+                  onChange={(e) => setEncodingFilter(e.target.value)}
+                >
+                  <option value="all">All findings</option>
+                  <option value="encoded">Any suspected encoding</option>
+                  <option value="krutidev_010_case_corrupted">Kruti + case corruption</option>
+                  <option value="krutidev_010">Kruti Dev 010</option>
+                  <option value="unicode_devanagari">Unicode Hindi (Devanagari)</option>
+                  <option value="mixed_devanagari_latin">Mixed Hindi + English</option>
+                  <option value="unresolved_legacy_latin">Unresolved legacy Latin</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={!ac || busy || loadingBreakdown}
+                aria-busy={loadingBreakdown}
+                onClick={loadBreakdown}
+              >
+                {loadingBreakdown ? "Loading…" : "Breakdown"}
+              </button>
+            </div>
+          ) : null}
+          <DataTable
+            columns={columns}
+            rows={visibleProposals}
+            getRowId={(row) => row.proposal_id}
+            loading={loadingProposals}
+            selectable
+            selectedIds={selected}
+            onToggleRow={toggleRow}
+            onToggleAll={toggleAllVisible}
+            onClearSelection={() => setSelected(new Set())}
+            emptyTitle="No proposals for this filter."
+          />
+          {showBreakdown && breakdown ? (
+            <pre className="ra-muted" style={{ fontSize: "11px", maxHeight: "200px", overflow: "auto" }}>
+              {JSON.stringify(
+                {
+                  total_rows: breakdown.total_rows,
+                  distinct_canonical_draft: breakdown.distinct_canonical_draft_corrections,
+                  duplicate_excess: breakdown.interpretation?.duplicate_excess,
+                  by_status: breakdown.by_status,
+                  by_kind: breakdown.by_kind,
+                  conflicts: breakdown.field_conflicts_among_active?.length,
+                },
+                null,
+                2
+              )}
+            </pre>
+          ) : null}
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            totalItems={proposalsTotal}
+            disabled={busy || !ac || loadingProposals}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </section>
+      ) : null}
 
-      <section
-        className="ra-panel"
-        style={{ marginBottom: "1rem" }}
-        aria-busy={loadingProposals || loadingScope || undefined}
-      >
-        {ac && loadingScope && !scopeSummary ? (
-          <p className="ra-muted" style={{ marginBottom: "0.75rem" }} role="status" aria-live="polite">
-            Loading scope summary…
-          </p>
-        ) : scopeSummary ? (
-          <p className="ra-muted" style={{ marginBottom: "0.75rem" }}>
-            Scope: {loadingScope ? "…" : eligibleBulkCount} eligible proposal(s) —{" "}
-            {loadingScope ? "…" : scopeSummary.unique_polling_stations} stations,{" "}
-            {loadingScope ? "…" : scopeSummary.unique_booths} booths,{" "}
-            {loadingScope ? "…" : scopeSummary.unique_villages} villages (filters applied).
-          </p>
-        ) : null}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end", marginBottom: "0.75rem" }}>
-          <label className="ra-form-field" style={{ minWidth: "14rem" }}>
-            <span className="ra-form-label">Scan job</span>
-            <select
-              className="ra-input"
-              value={jobFilter}
-              onChange={(e) => {
-                setJobFilter(e.target.value);
-                setPage(1);
-              }}
+      {activeStep === 4 ? (
+        <section className="ra-panel" style={{ marginBottom: "1rem" }} aria-busy={busy || undefined}>
+          <h2>Approve & apply</h2>
+          {scopeCallout}
+          <div className="ra-alert ra-alert-warning" style={{ marginBottom: "12px" }}>
+            Type <span className="ra-code">{expectedApply}</span> to approve or apply. Use{" "}
+            <span className="ra-code">{expectedRollback}</span> for rollback. Scoped actions use current
+            filters from Review (status, job, kind, encoding).
+          </div>
+          <div style={{ display: "grid", gap: "12px", marginBottom: "12px" }}>
+            <label className="ra-form-field">
+              <span className="ra-form-label">Reason</span>
+              <input className="ra-input" value={reason} onChange={(e) => setReason(e.target.value)} />
+            </label>
+            <label className="ra-form-field">
+              <span className="ra-form-label">Confirmation</span>
+              <input
+                className="ra-input"
+                placeholder={expectedApply}
+                value={confirmation}
+                onChange={(e) => setConfirmation(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="ra-action-group" style={{ marginBottom: "12px" }}>
+            <h3>
+              Selected proposals{" "}
+              <span className="ra-muted" style={{ fontWeight: 500 }}>
+                ({selected.size} row{selected.size === 1 ? "" : "s"})
+              </span>
+            </h3>
+            <p className="ra-form-hint" style={{ margin: 0 }}>
+              Requires rows checked on Review. Reject does not need confirmation text.
+            </p>
+            <div className="ra-action-row">
+              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("approve")}>
+                Approve selected
+              </button>
+              <button
+                type="button"
+                className="ra-btn ra-btn-primary"
+                disabled={busy || selected.size === 0}
+                onClick={() => runBatch("apply")}
+              >
+                Apply selected
+              </button>
+              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("reject")}>
+                Reject selected
+              </button>
+              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("rollback")}>
+                Rollback selected
+              </button>
+            </div>
+          </div>
+          <div className="ra-action-group">
+            <h3>
+              Scoped bulk{" "}
+              <span className="ra-muted" style={{ fontWeight: 500 }}>
+                ({loadingScope ? "…" : eligibleBulkCount} eligible with filters)
+              </span>
+            </h3>
+            <p className="ra-form-hint" style={{ margin: 0 }}>
+              Clear row selection first. Approve scoped works on <strong>draft</strong>; apply scoped
+              queues a worker for <strong>approved</strong> proposals.
+            </p>
+            <div className="ra-action-row">
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={busy || !ac || statusFilter !== "draft" || selected.size > 0}
+                aria-busy={busyAction === "approve-scoped"}
+                onClick={approveScopedBulk}
+              >
+                Approve scoped ({loadingScope ? "…" : eligibleBulkCount})
+              </button>
+              <button
+                type="button"
+                className="ra-btn ra-btn-primary"
+                disabled={busy || !ac || statusFilter !== "approved" || selected.size > 0}
+                aria-busy={busyAction === "apply-scoped"}
+                onClick={triggerAcApplyJob}
+              >
+                Apply scoped ({loadingScope ? "…" : eligibleBulkCount})
+              </button>
+            </div>
+          </div>
+          <div className="ra-action-row" style={{ marginTop: "12px" }}>
+            <button type="button" className="ra-btn" onClick={() => goToStep(3)}>
+              ← Back to review
+            </button>
+            <button
+              type="button"
+              className="ra-btn"
+              disabled={busy || !ac || dataLoading}
+              aria-busy={dataLoading}
+              onClick={() => reload()}
             >
-              <option value="">All jobs</option>
-              {jobs.map((j) => (
-                <option key={j.job_id} value={j.job_id}>
-                  {j.job_id.slice(0, 8)}… ({j.status})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="ra-form-field">
-            <span className="ra-form-label">Proposal kind</span>
-            <select
-              className="ra-input"
-              value={kindFilter}
-              onChange={(e) => {
-                setKindFilter(e.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="">All kinds</option>
-              <option value="normalize_station_name">normalize_station_name</option>
-              <option value="set_booth_name">set_booth_name</option>
-              <option value="set_locality_type">set_locality_type</option>
-              <option value="link_station_locality">link_station_locality</option>
-              <option value="link_booth_locality">link_booth_locality</option>
-              <option value="unresolved_encoding">unresolved_encoding</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="ra-btn"
-            disabled={!ac || busy || loadingBreakdown}
-            aria-busy={loadingBreakdown}
-            onClick={loadBreakdown}
-          >
-            {loadingBreakdown ? "Loading…" : "Breakdown"}
-          </button>
-          <label className="ra-form-field">
-            <span className="ra-form-label">Encoding filter</span>
-            <select
-              className="ra-input"
-              value={encodingFilter}
-              onChange={(e) => setEncodingFilter(e.target.value)}
-            >
-              <option value="all">All findings</option>
-              <option value="encoded">Any suspected encoding</option>
-              <option value="krutidev_010_case_corrupted">Kruti + case corruption</option>
-              <option value="krutidev_010">Kruti Dev 010</option>
-              <option value="unicode_devanagari">Unicode Hindi (Devanagari)</option>
-              <option value="mixed_devanagari_latin">Mixed Hindi + English</option>
-              <option value="unresolved_legacy_latin">Unresolved legacy Latin</option>
-            </select>
-          </label>
-          <label className="ra-form-field">
-            <span className="ra-form-label">Proposal status</span>
-            <select
-              className="ra-input"
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-                setSelected(new Set());
-              }}
-            >
-              <option value="ALL">All</option>
-              <option value="draft">draft</option>
-              <option value="approved">approved</option>
-              <option value="applied">applied</option>
-              <option value="rejected">rejected</option>
-              <option value="rolled_back">rolled_back</option>
-            </select>
-          </label>
-          <label className="ra-form-field" style={{ minWidth: "16rem", flex: 1 }}>
-            <span className="ra-form-label">Reason</span>
-            <input className="ra-input" value={reason} onChange={(e) => setReason(e.target.value)} />
-          </label>
-          <label className="ra-form-field" style={{ minWidth: "12rem" }}>
-            <span className="ra-form-label">Confirmation</span>
-            <input
-              className="ra-input"
-              placeholder={ac ? `APPLY AC ${ac}` : "APPLY AC n"}
-              value={confirmation}
-              onChange={(e) => setConfirmation(e.target.value)}
-            />
-          </label>
-          <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("approve")}>
-            Approve selected
-          </button>
-          <button
-            type="button"
-            className="ra-btn"
-            disabled={busy || !ac || statusFilter !== "draft" || selected.size > 0}
-            onClick={approveScopedBulk}
-            title="Approve every draft in the current job/kind scope (no apply)."
-          >
-            Approve scoped ({loadingScope ? "…" : eligibleBulkCount})
-          </button>
-          <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={() => runBatch("apply")}>
-            Apply selected
-          </button>
-          <button
-            type="button"
-            className="ra-btn ra-btn-primary"
-            disabled={busy || !ac || statusFilter !== "approved" || selected.size > 0}
-            onClick={triggerAcApplyJob}
-            title="Worker job: apply approved proposals in current job/kind scope."
-          >
-            Apply scoped ({loadingScope ? "…" : eligibleBulkCount})
-          </button>
-          <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("reject")}>
-            Reject
-          </button>
-          <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("rollback")}>
-            Rollback
-          </button>
-        </div>
-        <DataTable
-          columns={columns}
-          rows={visibleProposals}
-          getRowId={(row) => row.proposal_id}
-          loading={loadingProposals}
-          selectable
-          selectedIds={selected}
-          onToggleRow={toggleRow}
-          onToggleAll={toggleAllVisible}
-          onClearSelection={() => setSelected(new Set())}
-          emptyTitle="No proposals for this filter."
-        />
-        {showBreakdown && breakdown ? (
-          <pre className="ra-muted" style={{ fontSize: "11px", maxHeight: "200px", overflow: "auto" }}>
-            {JSON.stringify(
-              {
-                total_rows: breakdown.total_rows,
-                distinct_canonical_draft: breakdown.distinct_canonical_draft_corrections,
-                duplicate_excess: breakdown.interpretation?.duplicate_excess,
-                by_status: breakdown.by_status,
-                by_kind: breakdown.by_kind,
-                conflicts: breakdown.field_conflicts_among_active?.length,
-              },
-              null,
-              2
-            )}
-          </pre>
-        ) : null}
-        <Pagination
-          page={page}
-          pageSize={pageSize}
-          totalItems={proposalsTotal}
-          disabled={busy || !ac || loadingProposals}
-          onPageChange={setPage}
-          onPageSizeChange={(size) => {
-            setPageSize(size);
-            setPage(1);
-          }}
-        />
-      </section>
+              {dataLoading ? "Refreshing…" : "Refresh"}
+            </button>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
