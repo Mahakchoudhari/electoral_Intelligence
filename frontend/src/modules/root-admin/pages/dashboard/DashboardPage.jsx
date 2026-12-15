@@ -90,8 +90,8 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="ra-page-actions">
-          <button type="button" className="ra-btn" onClick={reload}>
-            Refresh
+          <button type="button" className="ra-btn" onClick={() => reload()} disabled={loading}>
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
           <Link to="/root-admin/users" className="ra-btn ra-btn-primary">
             Manage Users
@@ -156,7 +156,7 @@ export default function DashboardPage() {
           </div>
           <div className="ra-stat-value">{m.elections}</div>
           <div className="ra-stat-meta">
-            {m.parties} parties · {m.candidates} candidates · {m.boothResults} booth results
+            {m.boothResults} booth results
           </div>
         </div>
 
