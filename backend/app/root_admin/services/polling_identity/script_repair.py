@@ -15,7 +15,13 @@ from .text_keys import nfc, normalize_token, to_roman_match_key
 _LATIN = re.compile(r"[A-Za-z]")
 _ALL_CAPS_LATIN = re.compile(r"^[A-Z0-9\s|.;,:'\"ƒƑ\\/&()-]+$")
 _ROOM_EN = re.compile(
-    r"\b(?:ROOM|KAMRA|VIDYALAYA|VIDHALAYA|SCHOOL|PRIMARY|PRATHMIK|INTER|COLLEGE|BUILDING)\b",
+    r"\b(?:ROOM|KAMRA|VIDYALAYA|VIDHALAYA|VIDHALAYE|SCHOOL|PRIMARY|PRATHMIK|INTER|COLLEGE|BUILDING)\b",
+    re.I,
+)
+# Common ECI roll transliteration — Latin, not Kruti-in-disguise.
+_ECI_LATIN = re.compile(
+    r"\b(?:ROOM|KAMRA|KAKSH|BHAG|PURV|PURVI|PURVA|MADHYAMIK|VIDHALAY|VIDYALAY|VIDHALAYE|"
+    r"PRIMARY|PRATHMIK|INTER|COLLEGE|SCHOOL|NUMBER|GIC|G\.I\.C)\b",
     re.I,
 )
 _KRUTI_MARKER = re.compile(r"[|;ƒƑ]")
@@ -53,7 +59,7 @@ def _looks_readable_english(text: str) -> bool:
     raw = (text or "").strip()
     if not raw or _has_devanagari(raw):
         return False
-    if _ROOM_EN.search(raw):
+    if _ROOM_EN.search(raw) or _ECI_LATIN.search(raw):
         return True
     norm = normalize_token(raw)
     if not norm:
@@ -63,6 +69,11 @@ def _looks_readable_english(text: str) -> bool:
         # Short Latin phrases with vowels — likely intentional English/Hinglish labels
         vowel_words = sum(1 for w in words if re.search(r"[AEIOU]", w))
         return vowel_words >= max(1, len(words) // 2)
+    # Long ALL-CAPS ECI station blobs (e.g. PURV VIDHALAYE … KAKSH NUMBER 1 …)
+    if len(words) >= 4:
+        vowel_words = sum(1 for w in words if re.search(r"[AEIOU]", w))
+        if vowel_words >= max(2, int(len(words) * 0.35)):
+            return True
     return False
 
 
@@ -204,6 +215,14 @@ def repair_text_blob(text: str | None) -> ScriptRepairResult:
     roman = _to_roman(decoded)
     confidence = float(best["confidence"])
     verified = bool(best.get("verified_decode")) and confidence >= _MIN_DECODE_CONFIDENCE
+    # Kruti on lowercased ALL-CAPS often invents Devanagari from real English transliteration.
+    if (
+        verified
+        and best.get("encoding_type") == "krutidev_010_case_corrupted"
+        and _looks_readable_english(original)
+    ):
+        verified = False
+        confidence = min(confidence, 0.35)
 
     return ScriptRepairResult(
         original=original,

@@ -7,7 +7,7 @@ import json
 from .common import one
 
 # Bump when decoder/parser/script_repair behaviour changes.
-IDENTITY_DECODER_VERSION = "script_repair_v1_20261215"
+IDENTITY_DECODER_VERSION = "script_repair_v2_eci_latin_20261215"
 IDENTITY_PARSER_VERSION = "parser_v1"
 
 

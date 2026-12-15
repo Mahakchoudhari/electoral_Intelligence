@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -9,20 +10,111 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
-from .ai import parse_with_ai
+from .ai import IdentityParseOutput, parse_with_ai
 from .audit import scan_station_finding
-from .corrections import _append_conflict_evidence, public_proposal
 from .common import actor_id, one, rows
 from .analysis import proposals_has_correction_identity
 from .proposal_identity import correction_identity, proposed_after_value
+from .script_repair import _looks_readable_english
 from .text_keys import match_key
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_ai_retry")
 
 _AI_RETRY_KINDS = frozenset({"normalize_station_name", "set_booth_name", "set_locality_type"})
+
+
+@dataclass
+class RetryContext:
+    prop: dict[str, Any]
+    finding: dict[str, Any] | None
+    parse_blob: str
+    original_station_name: str
+    prior_preview: dict[str, Any]
+    prior_after: str | None
+    ac_no: int
+    ps_id: int | None
+    booth_id: int | None
+    village_id: int | None
+    kind: str
+
+
+async def load_retry_context(session: AsyncSession, *, proposal_id: UUID) -> RetryContext:
+    row = await one(
+        session,
+        "SELECT * FROM public.polling_identity_proposals WHERE proposal_id = :pid",
+        pid=proposal_id,
+    )
+    if not row:
+        raise HTTPException(404, "Proposal not found")
+    prop = dict(row)
+    if prop.get("status") != "draft":
+        raise HTTPException(409, f"Only draft corrections can be AI-retried (got {prop.get('status')})")
+    kind = str(prop.get("kind") or "")
+    if kind not in _AI_RETRY_KINDS:
+        raise HTTPException(400, f"AI retry is not supported for kind {kind!r}")
+
+    ac_no = int(prop["ac_no"])
+    ps_id = int(prop["ps_id"]) if prop.get("ps_id") is not None else None
+    booth_id = int(prop["booth_id"]) if prop.get("booth_id") is not None else None
+    village_id = int(prop["village_id"]) if prop.get("village_id") is not None else None
+
+    finding = await scan_station_finding(session, ac_no=ac_no, ps_id=ps_id) if ps_id else None
+    if finding is None and kind != "set_booth_name":
+        raise HTTPException(404, "Station not found for this correction")
+
+    prior_preview = dict(prop.get("preview") or {})
+    prior_after = proposed_after_value(kind, prior_preview)
+    original = (finding or {}).get("station_name") or prior_preview.get("before_station_name") or ""
+    repair = (finding or {}).get("script_repair") or {}
+    # Prefer live Latin label — not Kruti-mangled repaired_for_parse.
+    if original and _looks_readable_english(original):
+        parse_blob = str(original).strip()
+    else:
+        parse_blob = (repair.get("repaired_for_parse") or original or "").strip()
+
+    admin_notes = (
+        f"Human requested AI retry on proposal {proposal_id}. "
+        f"Prior proposed after-value: {prior_after!r}. "
+        "Output a sensible station/building label; do not emit garbled script. "
+        "Explain in rationale."
+    )
+    parse_blob = f"{parse_blob}\n\n[Admin context]\n{admin_notes}"
+
+    return RetryContext(
+        prop=prop,
+        finding=finding,
+        parse_blob=parse_blob,
+        original_station_name=str(original or ""),
+        prior_preview=prior_preview,
+        prior_after=prior_after,
+        ac_no=ac_no,
+        ps_id=ps_id,
+        booth_id=booth_id,
+        village_id=village_id,
+        kind=kind,
+    )
+
+
+async def invoke_retry_ai(
+    ctx: RetryContext,
+    *,
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+) -> IdentityParseOutput | None:
+    f = ctx.finding
+    return await parse_with_ai(
+        station_name=ctx.parse_blob,
+        booth_no=str(f["sample_booth_no"]) if f and f.get("sample_booth_no") is not None else None,
+        village_name=f.get("village_name") if f else None,
+        village_id=f.get("village_id") if f else ctx.village_id,
+        ac_no=ctx.ac_no,
+        provider=ai_provider,
+        model=ai_model,
+    )
 
 
 async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int) -> dict[str, Any] | None:
@@ -40,6 +132,25 @@ async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int)
     return dict(row) if row else None
 
 
+async def _append_conflict_evidence(session, proposal_id: UUID, other_id: str) -> None:
+    row = await one(
+        session,
+        "SELECT evidence FROM public.polling_identity_proposals WHERE proposal_id = :pid FOR UPDATE",
+        pid=proposal_id,
+    )
+    if not row:
+        return
+    mapped = dict(row)
+    ev = dict(mapped.get("evidence") or {})
+    raw_conflicts = ev.get("conflicts_with")
+    conflicts = [str(x) for x in raw_conflicts] if isinstance(raw_conflicts, list) else []
+    if other_id not in conflicts:
+        conflicts.append(other_id)
+    ev["conflicts_with"] = conflicts
+    ev["needs_review"] = True
+    await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(evidence=ev))
+
+
 async def _clear_conflict_flags(session, proposal_ids: list[UUID]) -> None:
     for pid in proposal_ids:
         row = await one(
@@ -49,7 +160,7 @@ async def _clear_conflict_flags(session, proposal_ids: list[UUID]) -> None:
         )
         if not row:
             continue
-        ev = dict(row.get("evidence") or {})
+        ev = dict(dict(row).get("evidence") or {})
         changed = False
         if "needs_review" in ev:
             ev.pop("needs_review", None)
@@ -92,109 +203,46 @@ async def _reconcile_entity_conflicts(
         **params,
     )
     if len(peers) < 2:
-        await _clear_conflict_flags(session, [p["proposal_id"] for p in peers])
+        await _clear_conflict_flags(session, [dict(p)["proposal_id"] for p in peers])
         return
-    pids = [p["proposal_id"] for p in peers]
+    pids = [dict(p)["proposal_id"] for p in peers]
     await _clear_conflict_flags(session, pids)
     for i, left in enumerate(peers):
-        left_after = proposed_after_value(kind, dict(left.get("preview") or {}))
+        left_m = dict(left)
+        left_after = proposed_after_value(kind, dict(left_m.get("preview") or {}))
         for right in peers[i + 1 :]:
-            right_after = proposed_after_value(kind, dict(right.get("preview") or {}))
+            right_m = dict(right)
+            right_after = proposed_after_value(kind, dict(right_m.get("preview") or {}))
             if left_after != right_after:
-                await _append_conflict_evidence(session, left["proposal_id"], str(right["proposal_id"]))
-                await _append_conflict_evidence(session, right["proposal_id"], str(left["proposal_id"]))
+                await _append_conflict_evidence(session, left_m["proposal_id"], str(right_m["proposal_id"]))
+                await _append_conflict_evidence(session, right_m["proposal_id"], str(left_m["proposal_id"]))
 
 
-async def retry_proposal_with_ai(
-    session,
+async def persist_retry_ai(
+    session: AsyncSession,
     *,
     proposal_id: UUID,
+    ctx: RetryContext,
+    ai_out: IdentityParseOutput,
     actor: dict[str, Any],
-    ai_provider: str | None = None,
-    ai_model: str | None = None,
 ) -> dict[str, Any]:
-    """Invoke AI for one draft row and refresh its preview from structured parse output."""
-    row = await one(
-        session,
-        "SELECT * FROM public.polling_identity_proposals WHERE proposal_id = :pid",
-        pid=proposal_id,
-    )
-    if not row:
-        raise HTTPException(404, "Proposal not found")
-    prop = dict(row)
-    if prop.get("status") != "draft":
-        raise HTTPException(409, f"Only draft corrections can be AI-retried (got {prop.get('status')})")
-    kind = str(prop.get("kind") or "")
-    if kind not in _AI_RETRY_KINDS:
-        raise HTTPException(400, f"AI retry is not supported for kind {kind!r}")
+    from .corrections import public_proposal
 
-    ac_no = int(prop["ac_no"])
-    ps_id = int(prop["ps_id"]) if prop.get("ps_id") is not None else None
-    booth_id = int(prop["booth_id"]) if prop.get("booth_id") is not None else None
-    village_id = int(prop["village_id"]) if prop.get("village_id") is not None else None
-
-    finding = await scan_station_finding(session, ac_no=ac_no, ps_id=ps_id) if ps_id else None
-    if finding is None and kind != "set_booth_name":
-        raise HTTPException(404, "Station not found for this correction")
-
-    repair = (finding or {}).get("script_repair") or {}
-    station_blob = repair.get("repaired_for_parse") or (finding or {}).get("station_name") or ""
-    prior_preview = dict(prop.get("preview") or {})
-    prior_after = proposed_after_value(kind, prior_preview)
-    notes = (
-        f"Human requested AI retry on proposal {proposal_id}. "
-        f"Prior proposed after-value: {prior_after!r}. "
-        "Produce the best correction; explain in rationale."
-    )
-    parse_blob = station_blob or prior_preview.get("before_station_name") or ""
-    if notes:
-        parse_blob = f"{parse_blob}\n\n[Admin context]\n{notes}"
-
-    # Do not hold a DB transaction open during provider HTTP (Neon idle-in-transaction).
-    await session.commit()
-
-    try:
-        ai_out = await parse_with_ai(
-            station_name=parse_blob,
-            booth_no=str(finding["sample_booth_no"]) if finding and finding.get("sample_booth_no") is not None else None,
-            village_name=finding.get("village_name") if finding else None,
-            village_id=finding.get("village_id") if finding else village_id,
-            ac_no=ac_no,
-            provider=ai_provider,
-            model=ai_model,
-        )
-    except TypeError as exc:
-        # Back-compat if deployed ai.py lacks optional kwargs.
-        logger.warning("parse_with_ai retry failed (%s); retrying without admin context", exc)
-        ai_out = await parse_with_ai(
-            station_name=station_blob or prior_preview.get("before_station_name") or "",
-            booth_no=str(finding["sample_booth_no"]) if finding and finding.get("sample_booth_no") is not None else None,
-            village_name=finding.get("village_name") if finding else None,
-            village_id=finding.get("village_id") if finding else village_id,
-            ac_no=ac_no,
-            provider=ai_provider,
-            model=ai_model,
-        )
-
-    if ai_out is None:
-        raise HTTPException(
-            503,
-            "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
-        )
-
-    preview = dict(prior_preview)
+    kind = ctx.kind
+    preview = dict(ctx.prior_preview)
+    prop = ctx.prop
     evidence = dict(prop.get("evidence") or {})
-    original = (finding or {}).get("station_name") or preview.get("before_station_name") or ""
+    original = ctx.original_station_name
 
     if kind == "normalize_station_name":
-        if not ps_id:
+        if not ctx.ps_id:
             raise HTTPException(400, "normalize_station_name requires ps_id")
         station_name = (ai_out.station_name or "").strip()
         if not station_name:
             raise HTTPException(422, "AI did not return a station_name")
         if match_key(station_name) == match_key(original):
             raise HTTPException(422, "AI proposed the same name as the current DB value")
-        clash = await _name_collision(session, ac_no=ac_no, name=station_name, exclude_ps_id=ps_id)
+        clash = await _name_collision(session, ac_no=ctx.ac_no, name=station_name, exclude_ps_id=ctx.ps_id)
         preview.update(
             {
                 "before_station_name": original,
@@ -206,17 +254,21 @@ async def retry_proposal_with_ai(
         confidence = min(float(ai_out.confidence), 0.55) if clash else float(ai_out.confidence)
         reason = (ai_out.rationale or "AI retry")[:2000]
     elif kind == "set_booth_name":
-        if not booth_id:
+        if not ctx.booth_id:
             raise HTTPException(400, "set_booth_name requires booth_id")
         booth_name = (ai_out.booth_name or "").strip() or None
         if booth_name is None:
             raise HTTPException(422, "AI did not return a booth_name")
-        before = preview.get("before_booth_name")
-        preview.update({"before_booth_name": before, "after_booth_name": booth_name})
+        preview.update(
+            {
+                "before_booth_name": preview.get("before_booth_name"),
+                "after_booth_name": booth_name,
+            }
+        )
         confidence = float(ai_out.confidence)
         reason = (ai_out.rationale or "AI retry")[:2000]
-    else:  # set_locality_type
-        if not village_id:
+    else:
+        if not ctx.village_id:
             raise HTTPException(400, "set_locality_type requires village_id")
         loc_type = ai_out.locality_type or "unknown"
         preview.update(
@@ -229,12 +281,13 @@ async def retry_proposal_with_ai(
         reason = (ai_out.rationale or "AI retry")[:2000]
 
     evidence["ai"] = ai_out.model_dump()
-    retries = list(evidence.get("ai_retries") or [])
+    raw_retries = evidence.get("ai_retries")
+    retries = list(raw_retries) if isinstance(raw_retries, list) else []
     retries.append(
         {
             "at": datetime.now(timezone.utc).isoformat(),
             "by_root_admin_id": actor_id(actor),
-            "prior_after": prior_after,
+            "prior_after": ctx.prior_after,
         }
     )
     evidence["ai_retries"] = retries[-10:]
@@ -245,18 +298,18 @@ async def retry_proposal_with_ai(
     has_ident_col = await proposals_has_correction_identity(session)
     if has_ident_col:
         ident = correction_identity(
-            ac_no=ac_no,
+            ac_no=ctx.ac_no,
             kind=kind,
-            ps_id=ps_id,
-            booth_id=booth_id,
-            village_id=village_id,
+            ps_id=ctx.ps_id,
+            booth_id=ctx.booth_id,
+            village_id=ctx.village_id,
             preview=preview,
         )
 
     locked = await one(
         session,
         """
-        SELECT * FROM public.polling_identity_proposals
+        SELECT status FROM public.polling_identity_proposals
         WHERE proposal_id = :pid FOR UPDATE
         """,
         pid=proposal_id,
@@ -279,7 +332,7 @@ async def retry_proposal_with_ai(
                   AND status IN ('draft', 'approved')
                 """
             ),
-            {"ac": ac_no, "ident": ident, "pid": proposal_id},
+            {"ac": ctx.ac_no, "ident": ident, "pid": proposal_id},
         )
 
     values: dict[str, Any] = {
@@ -295,7 +348,6 @@ async def retry_proposal_with_ai(
     try:
         await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(**values))
     except IntegrityError as exc:
-        await session.rollback()
         logger.warning("AI retry correction_identity conflict for %s: %s", proposal_id, exc)
         raise HTTPException(
             409,
@@ -304,15 +356,47 @@ async def retry_proposal_with_ai(
 
     await _reconcile_entity_conflicts(
         session,
-        ac_no=ac_no,
+        ac_no=ctx.ac_no,
         kind=kind,
-        ps_id=ps_id,
-        booth_id=booth_id,
-        village_id=village_id,
+        ps_id=ctx.ps_id,
+        booth_id=ctx.booth_id,
+        village_id=ctx.village_id,
     )
     fresh = await one(
         session,
         "SELECT * FROM public.polling_identity_proposals WHERE proposal_id = :pid",
         pid=proposal_id,
     )
-    return public_proposal(dict(fresh))
+    if not fresh:
+        raise HTTPException(500, "Proposal missing after AI retry update")
+    out = public_proposal(dict(fresh))
+    if not out:
+        raise HTTPException(500, "Could not serialize proposal after AI retry")
+    return out
+
+
+async def retry_proposal_with_ai(
+    session: AsyncSession,
+    *,
+    proposal_id: UUID,
+    actor: dict[str, Any],
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+) -> dict[str, Any]:
+    """Load context, call AI (caller should commit before invoke), persist."""
+    ctx = await load_retry_context(session, proposal_id=proposal_id)
+    ai_out = await invoke_retry_ai(ctx, ai_provider=ai_provider, ai_model=ai_model)
+    if ai_out is None:
+        raise HTTPException(
+            503,
+            "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
+        )
+    return await persist_retry_ai(session, proposal_id=proposal_id, ctx=ctx, ai_out=ai_out, actor=actor)
+
+
+__all__ = [
+    "load_retry_context",
+    "invoke_retry_ai",
+    "persist_retry_ai",
+    "retry_proposal_with_ai",
+]

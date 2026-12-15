@@ -1,6 +1,7 @@
 """Root Admin Polling Identity HTTP API — separate from GIS geometry repairs."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 from uuid import UUID
 
@@ -13,7 +14,12 @@ from ..services.polling_identity import corrections
 from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity.audit import scan_ac
-from ..services.polling_identity.ai_retry import retry_proposal_with_ai
+from ..services.polling_identity.ai_retry import (
+    invoke_retry_ai,
+    load_retry_context,
+    persist_retry_ai,
+)
+
 from ..services.polling_identity.scan_summary import summarize_findings
 from ..services.polling_identity.common import (
     actor_id,
@@ -28,6 +34,7 @@ from ..services.polling_identity.queue import get_identity_queue
 
 router = APIRouter(prefix="/polling-identity", tags=["Polling Identity"])
 _queue = get_identity_queue()
+logger = logging.getLogger("electoral_intelligence.polling_identity_routes")
 
 
 class JobCreateRequest(BaseModel):
@@ -314,18 +321,32 @@ async def retry_proposal_ai(
     if not cfg.get("enabled"):
         raise HTTPException(503, "AI is not enabled for this environment")
     try:
-        updated = await retry_proposal_with_ai(
+        ctx = await load_retry_context(session, proposal_id=proposal_id)
+        await session.commit()
+        ai_out = await invoke_retry_ai(
+            ctx, ai_provider=body.ai_provider, ai_model=body.ai_model
+        )
+        if ai_out is None:
+            raise HTTPException(
+                503,
+                "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
+            )
+        updated = await persist_retry_ai(
             session,
             proposal_id=proposal_id,
+            ctx=ctx,
+            ai_out=ai_out,
             actor=actor,
-            ai_provider=body.ai_provider,
-            ai_model=body.ai_model,
         )
         await session.commit()
         return updated
     except HTTPException:
         await session.rollback()
         raise
+    except Exception as exc:
+        await session.rollback()
+        logger.exception("retry-ai failed for proposal_id=%s", proposal_id)
+        raise HTTPException(503, f"AI retry failed: {type(exc).__name__}") from exc
 
 
 @router.post("/proposals/approve-scoped")

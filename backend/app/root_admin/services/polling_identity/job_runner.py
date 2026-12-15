@@ -191,7 +191,17 @@ async def draft_proposals_for_finding(
         if prop:
             created.append(prop)
 
-    decoded_name = (repair.get("decoded_unicode") or "").strip() if repair.get("verified_decode") else ""
+    from .script_repair import _looks_readable_english
+
+    skip_kruti_draft = (
+        repair.get("encoding_type") in ("krutidev_010", "krutidev_010_case_corrupted")
+        and _looks_readable_english(original)
+    )
+    decoded_name = (
+        ""
+        if skip_kruti_draft
+        else ((repair.get("decoded_unicode") or "").strip() if repair.get("verified_decode") else "")
+    )
     if decoded_name and match_key(decoded_name) != match_key(original):
         clash = await _name_collision(session, ac_no=ac_no, name=decoded_name, exclude_ps_id=ps_id)
         preview = {
