@@ -215,6 +215,7 @@ def preserved(before, after, kind):
         "ac_boundary_transfer": {"ac", "boundaries"},
         "district_assignment_fix": {"boundaries", "versions"},
         "blank_name_repair": {"boundaries", "links"},
+        "orphan_blank_boundary_retire": {"boundaries", "links"},
         "composite_ac_repair": {"ac", "boundaries", "links", "versions"},
         # P2–P7 NEW_PLAN_KINDS
         "geometry_repair": {"boundaries", "versions"},

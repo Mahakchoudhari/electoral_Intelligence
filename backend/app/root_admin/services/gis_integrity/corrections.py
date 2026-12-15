@@ -136,7 +136,7 @@ async def _record_repair_history(
 
 
 async def retained(session, ac_no, kind, ids, village_id=None):
-    if kind in ("duplicate_cleanup", "blank_name_repair", "composite_ac_repair"):
+    if kind in ("duplicate_cleanup", "blank_name_repair", "orphan_blank_boundary_retire", "composite_ac_repair"):
         query = "SELECT b.* FROM village_boundaries b WHERE b.ac_no=:ac AND b.objectid<>ALL(:ids)"
     elif kind in (
         "district_assignment_fix",
@@ -433,6 +433,38 @@ async def _verify_blank_name_issues(s, ac_no: int, blank_issues: list[dict]) -> 
                 "links_to_insert": [lnk for lnk in old_links if int(lnk["village_id"]) not in existing_on_target],
             }
         )
+    return items
+
+
+async def _verify_orphan_blank_retire_issues(s, ac_no: int, blank_issues: list[dict]) -> list[dict]:
+    """Manual-review blank-name rows with no verified canonical target — delete only after review."""
+    oids = sorted({int(i["entity_id"]) for i in blank_issues})
+    cur = await boundary_batch(s, oids)
+    deps = await dependencies(s, oids)
+    items = []
+    for issue in blank_issues:
+        oid = int(issue["entity_id"])
+        b = cur.get(oid)
+        ev = issue.get("details") or {}
+        if not b or int(b["ac_no"]) != ac_no:
+            raise HTTPException(409, f"Blank-name boundary #{oid} no longer belongs to AC {ac_no}")
+        if ev.get("fingerprint") and b["fingerprint"] != ev["fingerprint"]:
+            raise HTTPException(409, "Blank-name boundary changed since audit")
+        if b["village_id"] is not None or str(b["name"] or "").strip():
+            raise HTTPException(409, f"Boundary #{oid} is no longer an unlinked blank-name row")
+        non_link_deps = [d for d in deps.get(oid, []) if d.get("table") != "village_boundary_village_links"]
+        if non_link_deps:
+            raise HTTPException(409, f"Non-link dependencies prevent deleting blank boundary #{oid}")
+        old_links = [
+            serialize(r)
+            for r in await rows(
+                s,
+                "SELECT boundary_objectid, village_id, source_csv_labels, source_election_years, match_method, created_at "
+                "FROM public.village_boundary_village_links WHERE boundary_objectid=:oid ORDER BY village_id",
+                oid=oid,
+            )
+        ]
+        items.append({"row": dict(b), "old_links": old_links})
     return items
 
 
@@ -1230,6 +1262,45 @@ async def preview(runtime, actor, request):
                 after_link=request.village_id,
             )
 
+        elif kind == "orphan_blank_boundary_retire":
+            if any(i["status"] != "open" for i in selected):
+                raise HTTPException(409, "Only open issues may enter a retire preview")
+            if any(i["category"] != "blank_name_boundary" for i in selected):
+                raise HTTPException(422, "orphan_blank_boundary_retire accepts blank_name_boundary issues only")
+            if any(i["eligible"] for i in selected):
+                raise HTTPException(422, "Use blank_name_repair for verified eligible blank-name issues")
+            orphan_items = await _verify_orphan_blank_retire_issues(s, ac_no, selected)
+            deleted_oids = [int(item["row"]["objectid"]) for item in orphan_items]
+            snapshot = {
+                "before": before,
+                "rows": [],
+                "canonical": {},
+                "entity_ids": deleted_oids,
+                "deleted_objectids": deleted_oids,
+                "orphan_blank_items": orphan_items,
+                "resolved_issue_ids": issue_ids,
+                "retained": await retained(s, ac_no, kind, deleted_oids, None),
+            }
+            summary = {
+                "kind": kind,
+                "affected_records": len(deleted_oids),
+                "same_ac_copies": 0,
+                "cross_ac_copies": 0,
+                "boundaries_before": before["boundaries"]["count"],
+                "boundaries_after": before["boundaries"]["count"] - len(deleted_oids),
+                "blank_rows_retired": len(orphan_items),
+                "links_removed": sum(len(x["old_links"]) for x in orphan_items),
+                "historical_elections": before["elections"],
+                "canonical_polygons_preserved": True,
+                "geometry_changes": False,
+                "source_reassignment": False,
+                "manual_evidence": request.reason,
+                "village_id": None,
+                "entity_id": None,
+                "before_link": None,
+                "after_link": None,
+            }
+
         elif kind in ("ac_boundary_transfer", "blank_name_repair", "district_assignment_fix", "composite_ac_repair"):
             # Partition selected eligible issues by category
             if any(not i["eligible"] or i["status"] != "open" for i in selected):
@@ -1586,7 +1657,9 @@ async def pre_validate_snapshot(s, plan) -> dict:
         if t_base["elections"] != transfer["target_baseline_before"]["elections"]:
             stale_reasons.append(f"Target AC {transfer['target_ac_no']} election baseline changed since preview")
 
-    blank_oid_set = {int(bi["row"]["objectid"]) for bi in snap.get("blank_items", [])}
+    blank_oid_set = {int(bi["row"]["objectid"]) for bi in snap.get("blank_items", [])} | {
+        int(bi["row"]["objectid"]) for bi in snap.get("orphan_blank_items", [])
+    }
     del_ids = snap.get("deleted_objectids", [])
     deps_now = await dependencies(s, del_ids) if del_ids else {}
     fk_clear = not any(
@@ -2335,6 +2408,71 @@ async def execute(s, actor, plan_id, request, rollback=False):
             if deleted.rowcount != len(ids):
                 raise HTTPException(409, "Affected row count changed")
 
+    elif kind == "orphan_blank_boundary_retire":
+        deleted_oids = snap.get("deleted_objectids", [])
+        orphan_items = snap.get("orphan_blank_items", [])
+        if rollback:
+            restore_rows = [bi["row"]["original"] for bi in orphan_items]
+            if restore_rows:
+                restore_oids = [int(r["objectid"]) for r in restore_rows]
+                if await one(s, "SELECT 1 FROM village_boundaries WHERE objectid=ANY(:ids) LIMIT 1", ids=restore_oids):
+                    raise HTTPException(409, "Rollback object ID collision; nothing overwritten")
+                await s.execute(
+                    text(
+                        "INSERT INTO public.village_boundaries SELECT * FROM jsonb_populate_recordset(NULL::public.village_boundaries,CAST(:records AS jsonb))"
+                    ),
+                    {"records": json.dumps(restore_rows)},
+                )
+            for bi in orphan_items:
+                for old_l in bi.get("old_links", []):
+                    await s.execute(
+                        text(
+                            "INSERT INTO public.village_boundary_village_links(boundary_objectid, village_id, source_csv_labels, source_election_years, match_method, created_at) "
+                            "VALUES (:oid, :vid, :labels, :years, :mm, COALESCE(:cat, now())) ON CONFLICT (boundary_objectid, village_id) DO NOTHING"
+                        ),
+                        {
+                            "oid": int(old_l["boundary_objectid"]),
+                            "vid": int(old_l["village_id"]),
+                            "labels": old_l["source_csv_labels"],
+                            "years": old_l["source_election_years"],
+                            "mm": old_l["match_method"],
+                            "cat": datetime.fromisoformat(old_l["created_at"]) if isinstance(old_l.get("created_at"), str) else old_l.get("created_at"),
+                        },
+                    )
+        else:
+            open_issues = await rows(
+                s,
+                "SELECT issue_id FROM gis_integrity_issues WHERE audit_id=:audit AND issue_id=ANY(:ids) AND eligible=false AND status='open'",
+                audit=plan["audit_id"],
+                ids=[UUID(x) for x in plan["issue_ids"]],
+            )
+            if len(open_issues) != len(plan["issue_ids"]):
+                raise HTTPException(409, "Issue review or eligibility changed after preview; create a fresh plan")
+            await _verify_orphan_blank_retire_issues(
+                s,
+                ac_no,
+                [
+                    {
+                        "entity_id": int(bi["row"]["objectid"]),
+                        "details": {"fingerprint": bi["row"]["fingerprint"]},
+                    }
+                    for bi in orphan_items
+                ],
+            )
+            for bi in orphan_items:
+                oid = int(bi["row"]["objectid"])
+                await s.execute(text("DELETE FROM public.village_boundary_village_links WHERE boundary_objectid=:oid"), {"oid": oid})
+            if deleted_oids:
+                deps_now = await dependencies(s, deleted_oids)
+                if any(deps_now.values()):
+                    raise HTTPException(409, "New dependencies detected on blank boundary rows; aborted")
+                deleted = await s.execute(
+                    text("DELETE FROM public.village_boundaries WHERE ac_no=:ac AND objectid=ANY(:ids)"),
+                    {"ac": ac_no, "ids": deleted_oids},
+                )
+                if deleted.rowcount != len(deleted_oids):
+                    raise HTTPException(409, "Affected boundary row count changed")
+
     elif kind in ("boundary_village_link", "booth_village_link"):
         village = await one(s, "SELECT md5(row_to_json(v)::text) fingerprint,ac_no FROM villages v WHERE village_id=:id", id=village_id)
         if not village or village["ac_no"] != ac_no or village["fingerprint"] != snap["village"]["fingerprint"]:
@@ -2598,7 +2736,17 @@ async def execute(s, actor, plan_id, request, rollback=False):
                 await _retained_new_kind(s, ac_no, boundary_ids=b_ids, booth_ids=eb_ids, link_pairs=lp) == snap["retained"]
             )
         else:
-            del_ids = snap.get("deleted_objectids", ids) if kind in ("blank_name_repair", "composite_ac_repair", "ac_boundary_transfer", "district_assignment_fix") else ids
+            del_ids = (
+                snap.get("deleted_objectids", ids)
+                if kind in (
+                    "blank_name_repair",
+                    "orphan_blank_boundary_retire",
+                    "composite_ac_repair",
+                    "ac_boundary_transfer",
+                    "district_assignment_fix",
+                )
+                else ids
+            )
             valid = preserved(snap["before"], after, kind) and await retained(s, ac_no, kind, del_ids, village_id) == snap["retained"]
             if transfer:
                 valid = valid and all(

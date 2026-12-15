@@ -136,6 +136,7 @@ EXISTING_PLAN_KINDS: tuple[str, ...] = (
     "ac_boundary_transfer",
     "district_assignment_fix",
     "blank_name_repair",
+    "orphan_blank_boundary_retire",
     "composite_ac_repair",
 )
 
@@ -157,6 +158,7 @@ PlanKind = Literal[
     "ac_boundary_transfer",
     "district_assignment_fix",
     "blank_name_repair",
+    "orphan_blank_boundary_retire",
     "composite_ac_repair",
     "geometry_repair",
     "srid_normalization",

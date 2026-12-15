@@ -88,7 +88,9 @@ function inferPreviewKind(selectedRows, target) {
   if (!cats.size) return "duplicate_cleanup";
   if ([...cats].every((c) => c === "cross_ac_duplicate" || c === "same_ac_duplicate")) return "duplicate_cleanup";
   if (cats.size === 1 && cats.has("ac_territory_transfer_candidate") && selectedRows.length === 1) return "ac_boundary_transfer";
-  if (cats.size === 1 && cats.has("blank_name_boundary")) return "blank_name_repair";
+  if (cats.size === 1 && cats.has("blank_name_boundary")) {
+    return selectedRows.every((r) => r.eligible) ? "blank_name_repair" : "orphan_blank_boundary_retire";
+  }
   if (cats.size === 1 && cats.has("district_ac_mismatch")) return "district_assignment_fix";
   if (cats.size === 1 && (cats.has("invalid_geometry") || cats.has("geometry_validity"))) return "geometry_repair";
   if (cats.size === 1 && cats.has("srid_mismatch")) return "srid_normalization";
@@ -101,6 +103,7 @@ function defaultPreviewReason(kind) {
   if (kind === "duplicate_cleanup") return "Remove only the independently verified redundant copies from this AC.";
   if (kind === "ac_boundary_transfer") return "Transfer only the independently verified external territory while retaining legitimate cross-district area.";
   if (kind === "blank_name_repair") return "Migrate valid links and retire verified blank-name boundary duplicates covered by same-AC canonicals.";
+  if (kind === "orphan_blank_boundary_retire") return "Delete unlinked blank-name boundary polygons after manual review when no verified canonical merge target exists.";
   if (kind === "district_assignment_fix") return "Align district_code on verified village boundaries without modifying geometries or booth mappings.";
   if (kind === "geometry_repair") return "Apply bounded topology/validity repair with baseline version capture and historical preservation checks.";
   if (kind === "srid_normalization") return "Normalize geometry SRID to EPSG:4326 with baseline version snapshot.";
@@ -618,7 +621,9 @@ export default function GisIntegrityPage() {
         <input
           type="checkbox"
           aria-label={`Select verified item ${r.entity_id}`}
-          disabled={!r.eligible || r.status !== "open" || busy}
+          disabled={
+            r.status !== "open" || busy || (!r.eligible && r.category !== "blank_name_boundary")
+          }
           checked={selected.has(r.issue_id)}
           onChange={() =>
             setSelected((old) => {
@@ -702,7 +707,27 @@ export default function GisIntegrityPage() {
     },
   ];
 
-  const manualColumns = columns.filter((c) => c.key !== "select");
+  const manualSelectColumn = {
+    key: "select",
+    label: "Select",
+    render: (r) => (
+      <input
+        type="checkbox"
+        aria-label={`Select manual-review item ${r.entity_id}`}
+        disabled={r.status !== "open" || busy || r.category !== "blank_name_boundary"}
+        checked={selected.has(r.issue_id)}
+        onChange={() =>
+          setSelected((old) => {
+            const n = new Set(old);
+            if (n.has(r.issue_id)) n.delete(r.issue_id);
+            else n.add(r.issue_id);
+            return n;
+          })
+        }
+      />
+    ),
+  };
+  const manualColumns = [manualSelectColumn, ...columns.filter((c) => c.key !== "select")];
 
   return (
     <div className="gi-page">
@@ -1176,7 +1201,29 @@ export default function GisIntegrityPage() {
               {audit?.status !== "completed" ? (
                 <p className="gi-empty">Load a completed audit to inspect items queued for manual review.</p>
               ) : (
-                <DataTable
+                <>
+                  <div className="gi-bulk">
+                    <button
+                      className="ra-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        setSelected(
+                          new Set(
+                            manualIssues.items
+                              .filter((i) => i.category === "blank_name_boundary" && i.status === "open")
+                              .map((i) => i.issue_id),
+                          ),
+                        )
+                      }
+                    >
+                      Select blank boundaries on this page
+                    </button>
+                    <button className="ra-btn ra-btn-primary" disabled={!selected.size || busy} onClick={() => ask("preview", "selected")}>
+                      Retire selected blanks ({selected.size})
+                    </button>
+                    {selected.size > 0 && <button className="ra-btn" onClick={() => setSelected(new Set())}>Clear selection</button>}
+                  </div>
+                  <DataTable
                   columns={manualColumns}
                   rows={manualIssues.items}
                   getRowId={(r) => r.issue_id}
@@ -1188,6 +1235,7 @@ export default function GisIntegrityPage() {
                   pageSize={20}
                   onPageChange={setManualPage}
                 />
+                </>
               )}
             </>
           )}
@@ -1808,6 +1856,18 @@ export default function GisIntegrityPage() {
                 </button>
               )}
               {detail.status === "open" && <button className="ra-btn" onClick={() => ask("review")}>Record manual review</button>}
+              {detail.category === "blank_name_boundary" && !detail.eligible && detail.status === "open" && (
+                <button
+                  className="ra-btn ra-btn-primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setSelected(new Set([detail.issue_id]));
+                    ask("preview", "selected", detail);
+                  }}
+                >
+                  Retire blank boundary
+                </button>
+              )}
               {detail.entity_type === "boundary" && !detail.eligible && (
                 <Link className="ra-btn" to={`/root-admin/geography/boundaries/${detail.entity_id}/edit`}>Open GIS Editor</Link>
               )}
