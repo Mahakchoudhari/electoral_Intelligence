@@ -9,6 +9,7 @@ import AccessDeniedPage from "../../shared/components/AccessDeniedPage.jsx";
 import RouteFallback from "../../shared/components/RouteFallback.jsx";
 import { ROUTES } from "./routes.js";
 
+const LandingPage = lazy(() => import("../../modules/auth/pages/LandingPage.jsx"));
 const CommonLoginPage = lazy(() => import("../../modules/auth/pages/CommonLoginPage.jsx"));
 const ChangePasswordPage = lazy(() => import("../../modules/auth/pages/ChangePasswordPage.jsx"));
 const AnalyticsRoutes = lazy(() => import("../../modules/analytics/routes/AnalyticsRoutes.jsx"));
@@ -34,7 +35,7 @@ function LegacyRootRedirect() {
     if (requestedGis) {
       return <Navigate to={`${ROUTES.login}?next=${encodeURIComponent(`${ROUTES.analyticsGis}${location.search}`)}`} replace />;
     }
-    return <Navigate to={ROUTES.login} replace />;
+    return <LandingPage />;
   }
 
   if (requestedGis && hasInterface(regularSession.user, "analytics")) {
