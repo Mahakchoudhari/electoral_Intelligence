@@ -489,11 +489,24 @@ export default function PollingIdentityPage() {
     }
   };
 
-  const approveScopedBulk = async () => {
+  const ensureApplyConfirmation = () => {
     if (confirmation.trim() !== expectedApply) {
-      setError(`Type exactly: ${expectedApply}`);
-      return;
+      const msg = `Type exactly: ${expectedApply}`;
+      setError(msg);
+      pushToast(msg);
+      return false;
     }
+    if (reason.trim().length < 10) {
+      const msg = "Reason must be at least 10 characters.";
+      setError(msg);
+      pushToast(msg);
+      return false;
+    }
+    return true;
+  };
+
+  const approveScopedBulk = async () => {
+    if (!ensureApplyConfirmation()) return;
     setBusy(true);
     setBusyAction("approve_scoped");
     try {
@@ -517,10 +530,7 @@ export default function PollingIdentityPage() {
   };
 
   const triggerAcApplyJob = async () => {
-    if (confirmation.trim() !== expectedApply) {
-      setError(`Type exactly: ${expectedApply}`);
-      return;
-    }
+    if (!ensureApplyConfirmation()) return;
     if (selected.size > 0) {
       if (statusFilter === "draft") {
         await runBatch("approve");
@@ -552,7 +562,9 @@ export default function PollingIdentityPage() {
       setActiveTab("jobs");
       await loadJobs({ fullDetail: true });
     } catch (err) {
-      setError(err?.message || "Failed to queue apply");
+      const msg = err?.message || "Failed to queue apply";
+      setError(msg);
+      pushToast(msg);
     } finally {
       setBusy(false);
       setBusyAction("");
@@ -1035,6 +1047,31 @@ function ReviewWorkspace({
         </label>
       </div>
 
+      {!isHistory ? (
+        <div className="pi-bulk-safety">
+          <p className="ra-form-hint" style={{ marginTop: 0 }}>
+            Bulk actions require confirmation. Type <span className="ra-code">{expectedApply}</span> below (even
+            for scoped apply with no rows selected).
+          </p>
+          <div style={{ display: "grid", gap: 12, maxWidth: 480 }}>
+            <label className="ra-form-field">
+              <span className="ra-form-label">Reason (min 10 characters)</span>
+              <input className="ra-input" value={reason} onChange={(e) => setReason(e.target.value)} />
+            </label>
+            <label className="ra-form-field">
+              <span className="ra-form-label">Confirmation</span>
+              <input
+                className="ra-input"
+                placeholder={expectedApply}
+                value={confirmation}
+                onChange={(e) => setConfirmation(e.target.value)}
+                autoComplete="off"
+              />
+            </label>
+          </div>
+        </div>
+      ) : null}
+
       <div className="pi-review-split">
         <div>
           {loading && proposals.length === 0 ? (
@@ -1127,10 +1164,6 @@ function ReviewWorkspace({
               </details>
               {!isHistory ? (
                 <div className="pi-actions-sticky">
-                  <label className="ra-form-field" style={{ width: "100%" }}>
-                    <span className="ra-form-label">Confirmation ({expectedApply})</span>
-                    <input className="ra-input" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />
-                  </label>
                   <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
                     {batchBusyLabel("approve", busyAction)}
                   </button>
@@ -1154,11 +1187,32 @@ function ReviewWorkspace({
             <div style={{ marginTop: 16 }}>
               <p className="ra-form-hint">Bulk scoped actions (current filters, no row selection):</p>
               <div className="ra-action-row">
-                <button type="button" className="ra-btn" disabled={step4ApplyGuard || statusFilter !== "draft"} onClick={onApproveScoped}>
+                <button
+                  type="button"
+                  className="ra-btn"
+                  disabled={step4ApplyGuard || statusFilter !== "draft"}
+                  title={statusFilter !== "draft" ? 'Set status filter to "draft"' : undefined}
+                  onClick={onApproveScoped}
+                >
                   Approve scoped ({eligibleBulkCount ?? "…"})
                 </button>
-                <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || statusFilter !== "approved"} onClick={onApplyScoped}>
-                  Queue apply job ({eligibleBulkCount ?? "…"})
+                <button
+                  type="button"
+                  className="ra-btn ra-btn-primary"
+                  disabled={step4ApplyGuard || statusFilter !== "approved"}
+                  title={
+                    step4ApplyGuard
+                      ? "An apply job is already in progress"
+                      : statusFilter !== "approved"
+                        ? 'Set status filter to "approved"'
+                        : `Requires confirmation: ${expectedApply}`
+                  }
+                  aria-busy={busyAction === "apply_scoped" || undefined}
+                  onClick={onApplyScoped}
+                >
+                  {busyAction === "apply_scoped"
+                    ? "Queuing apply job…"
+                    : `Queue apply job (${eligibleBulkCount ?? "…"})`}
                 </button>
               </div>
             </div>
