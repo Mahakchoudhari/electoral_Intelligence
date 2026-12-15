@@ -142,20 +142,37 @@ export default function PollingIdentityPage() {
       try {
         const j = await api.listIdentityJobs({
           ac_no: Number(ac),
-          limit: 20,
+          limit: 10,
           summary: true,
+          active_only: true,
         });
-        if (!stopped) setJobs(j.items || []);
+        if (stopped) return;
+        const active = j.items || [];
+        if (active.length === 0) {
+          await reload();
+          return;
+        }
+        setJobs((prev) => {
+          const touch = new Map(active.map((row) => [row.job_id, row]));
+          const merged = prev.map((row) =>
+            touch.has(row.job_id) ? { ...row, ...touch.get(row.job_id) } : row
+          );
+          for (const row of active) {
+            if (!merged.some((m) => m.job_id === row.job_id)) merged.unshift(row);
+          }
+          return merged;
+        });
       } catch {
         /* keep last snapshot on transient poll failures */
       }
     };
-    const timer = setInterval(pollJobs, 2000);
+    const timer = setInterval(pollJobs, 5000);
+    void pollJobs();
     return () => {
       stopped = true;
       clearInterval(timer);
     };
-  }, [ac, hasActiveJobs]);
+  }, [ac, hasActiveJobs, reload]);
 
   useEffect(() => {
     setPage(1);

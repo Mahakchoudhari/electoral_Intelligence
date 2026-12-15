@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -47,12 +48,26 @@ __all__ = [
 CONFIRM_APPLY = "APPLY AC {ac_no}"
 CONFIRM_ROLLBACK = "ROLLBACK AC {ac_no}"
 
+_SCHEMA_OK_UNTIL: float | None = None
+_SCHEMA_CACHE_TTL_SECONDS = 300.0
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _invalidate_schema_cache() -> None:
+    global _SCHEMA_OK_UNTIL
+    _SCHEMA_OK_UNTIL = None
+
+
 async def ensure_schema(session) -> None:
+    """Verify migration prerequisites once per process (cached) — safe for UI job polling."""
+    global _SCHEMA_OK_UNTIL
+    now = time.monotonic()
+    if _SCHEMA_OK_UNTIL is not None and now < _SCHEMA_OK_UNTIL:
+        return
+
     ok = await session.scalar(
         text(
             "SELECT to_regclass('public.polling_identity_jobs') IS NOT NULL "
@@ -65,12 +80,14 @@ async def ensure_schema(session) -> None:
         )
     )
     if not ok:
+        _invalidate_schema_cache()
         raise HTTPException(
             503,
             "Polling Identity requires Alembic migration legacy_20261215_02 "
             "(election_booths.booth_name + polling_identity_* tables). "
             "No automatic migration is performed.",
         )
+    _SCHEMA_OK_UNTIL = now + _SCHEMA_CACHE_TTL_SECONDS
 
 
 def proposal_digest(payload: dict) -> str:

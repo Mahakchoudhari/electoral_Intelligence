@@ -137,6 +137,10 @@ async def list_jobs(
         default=False,
         description="Return slim rows for UI polling (no payload/result/error/lease fields).",
     ),
+    active_only: bool = Query(
+        default=False,
+        description="Only queued/running jobs (for lightweight progress polling).",
+    ),
     actor=Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
@@ -146,7 +150,9 @@ async def list_jobs(
     if ac_no is not None:
         clauses.append("ac_no = :ac")
         params["ac"] = ac_no
-    if status_filter:
+    if active_only:
+        clauses.append("status IN ('queued', 'running')")
+    elif status_filter:
         clauses.append("status = :st")
         params["st"] = status_filter
     columns = _JOB_LIST_SUMMARY_SELECT if summary else "*"
