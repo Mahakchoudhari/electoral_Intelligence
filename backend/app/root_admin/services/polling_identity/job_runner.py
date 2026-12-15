@@ -1016,6 +1016,7 @@ async def _execute_apply_ac_job(
     beat = asyncio.create_task(_beat_loop(), name=f"identity-apply-lease-{job_id}")
     approved_bulk = 0
     applied = 0
+    skipped = 0
     try:
         await progress_cb(0, phase=f"AC {ac_no}: prepare apply", pct=3)
         async with _identity_db_session(runtime, db_sem) as session:
@@ -1059,15 +1060,20 @@ async def _execute_apply_ac_job(
                     job_id=scoped_job_uuid,
                     kind=scope_kind,
                     encoding_filter=scope_encoding,
+                    conflict_policy="reject_and_continue",
                 )
             if row is None:
                 break
-            applied += 1
-            if applied == 1 or applied % 25 == 0 or applied == to_apply:
-                pct = 8 + int(87 * min(1.0, applied / max(1, to_apply)))
+            if row.get("skipped"):
+                skipped += 1
+            else:
+                applied += 1
+            processed = applied + skipped
+            if processed == 1 or processed % 25 == 0 or processed >= to_apply:
+                pct = 8 + int(87 * min(1.0, processed / max(1, to_apply)))
                 await progress_cb(
                     applied,
-                    phase=f"AC {ac_no}: applied {applied}/{max(to_apply, applied)}",
+                    phase=f"AC {ac_no}: applied {applied}, skipped {skipped} (of ~{to_apply})",
                     pct=min(95, pct),
                 )
 
@@ -1077,6 +1083,7 @@ async def _execute_apply_ac_job(
             "mode": mode,
             "approved_bulk": approved_bulk,
             "applied": applied,
+            "skipped": skipped,
             "targeted": to_apply,
         }
         async with _identity_db_session(runtime, db_sem) as session:

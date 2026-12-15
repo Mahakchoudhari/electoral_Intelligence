@@ -654,6 +654,16 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(400, "after_station_name required")
         ps_id = proposal["ps_id"]
         ac_no = int(proposal["ac_no"])
+        cur = await one(
+            session,
+            "SELECT ps_id, name FROM public.polling_stations WHERE ps_id = :pid AND ac_no = :ac",
+            pid=ps_id,
+            ac=ac_no,
+        )
+        if not cur:
+            raise HTTPException(404, f"Station {ps_id} not found on AC {ac_no}")
+        if (cur.get("name") or "").strip() == new_name:
+            return {"renamed": False, "idempotent": True, "ps_id": ps_id, "name": new_name}
         clash = await one(
             session,
             """
@@ -1073,6 +1083,26 @@ async def approve_all_drafts_for_ac(
     return approved_count
 
 
+async def _reject_apply_conflict(
+    session,
+    *,
+    proposal_id: UUID,
+    actor: dict[str, Any],
+    detail: str,
+) -> None:
+    note = f"Apply skipped: {detail}"[:2000]
+    await session.execute(
+        update(P)
+        .where(P.c.proposal_id == proposal_id)
+        .values(
+            status="rejected",
+            rejected_by=actor_id(actor),
+            rejected_at=text("now()"),
+            reason=note,
+        )
+    )
+
+
 async def apply_one_approved_proposal(
     session,
     *,
@@ -1081,6 +1111,7 @@ async def apply_one_approved_proposal(
     job_id: UUID | None = None,
     kind: str | None = None,
     encoding_filter: str | None = None,
+    conflict_policy: str = "raise",
 ) -> dict[str, Any] | None:
     """Lock and apply the oldest approved proposal for an AC. Returns None when done."""
     from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
@@ -1115,39 +1146,50 @@ async def apply_one_approved_proposal(
         return None
     prop = dict(row)
     pid = prop["proposal_id"]
-    ev = prop.get("evidence") or {}
-    if isinstance(ev, dict) and ev.get("needs_review"):
-        raise HTTPException(409, f"Proposal {pid} is flagged for conflict review")
-    if not await _source_state_matches_preview(
-        session,
-        kind=prop["kind"],
-        ps_id=prop.get("ps_id"),
-        booth_id=prop.get("booth_id"),
-        village_id=prop.get("village_id"),
-        preview=dict(prop.get("preview") or {}),
-    ):
-        raise HTTPException(409, f"Proposal {pid} source drift — skip apply")
-    if prop.get("approved_at"):
-        approved_at = prop["approved_at"]
-        if getattr(approved_at, "tzinfo", None) is None:
-            from datetime import timezone as _tz
 
-            approved_at = approved_at.replace(tzinfo=_tz.utc)
-        if utcnow() - approved_at > timedelta(minutes=APPROVAL_TTL_MINUTES):
-            raise HTTPException(409, f"Proposal {pid} approval expired; re-approve")
+    async def _finish_apply() -> dict[str, Any]:
+        ev = prop.get("evidence") or {}
+        if isinstance(ev, dict) and ev.get("needs_review"):
+            raise HTTPException(409, f"Proposal {pid} is flagged for conflict review")
+        if not await _source_state_matches_preview(
+            session,
+            kind=prop["kind"],
+            ps_id=prop.get("ps_id"),
+            booth_id=prop.get("booth_id"),
+            village_id=prop.get("village_id"),
+            preview=dict(prop.get("preview") or {}),
+        ):
+            raise HTTPException(409, f"Proposal {pid} source drift — skip apply")
+        if prop.get("approved_at"):
+            approved_at = prop["approved_at"]
+            if getattr(approved_at, "tzinfo", None) is None:
+                from datetime import timezone as _tz
 
-    snap = await _snapshot_before(session, prop)
-    applied = await _apply_one(session, prop)
-    await session.execute(
-        update(P)
-        .where(P.c.proposal_id == pid)
-        .values(
-            status="applied",
-            snapshot=snap,
-            applied_at=text("now()"),
+                approved_at = approved_at.replace(tzinfo=_tz.utc)
+            if utcnow() - approved_at > timedelta(minutes=APPROVAL_TTL_MINUTES):
+                raise HTTPException(409, f"Proposal {pid} approval expired; re-approve")
+
+        snap = await _snapshot_before(session, prop)
+        applied = await _apply_one(session, prop)
+        await session.execute(
+            update(P)
+            .where(P.c.proposal_id == pid)
+            .values(
+                status="applied",
+                snapshot=snap,
+                applied_at=text("now()"),
+            )
         )
-    )
-    return {"proposal_id": str(pid), "status": "applied", "result": applied}
+        return {"proposal_id": str(pid), "status": "applied", "result": applied}
+
+    try:
+        return await _finish_apply()
+    except HTTPException as exc:
+        if conflict_policy != "reject_and_continue" or exc.status_code not in (400, 409):
+            raise
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        await _reject_apply_conflict(session, proposal_id=pid, actor=actor, detail=detail)
+        return {"proposal_id": str(pid), "status": "rejected", "skipped": True, "detail": detail}
 
 
 async def apply_all_approved_for_ac(
@@ -1178,10 +1220,16 @@ async def apply_all_approved_for_ac(
     applied_count = 0
     sample_results: list[dict[str, Any]] = []
     while True:
-        row = await apply_one_approved_proposal(session, actor=actor, ac_no=ac_no)
+        row = await apply_one_approved_proposal(
+            session,
+            actor=actor,
+            ac_no=ac_no,
+            conflict_policy="reject_and_continue",
+        )
         if row is None:
             break
-        applied_count += 1
+        if not row.get("skipped"):
+            applied_count += 1
         if len(sample_results) < 20:
             sample_results.append(row)
         if progress_cb and (applied_count % 25 == 0 or applied_count == 1):
