@@ -11,6 +11,7 @@ import { listConstituencies, listDistricts, listVillages } from "../../services/
 import { fetchCatalogPages } from "../../services/api/pagination.js";
 import * as api from "../../services/api/gisIntegrityApi.js";
 import { useJobEventStream } from "../../hooks/useJobEventStream.js";
+import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
 import IntegrityMap from "./IntegrityMap.jsx";
 import "./GisIntegrity.css";
 
@@ -239,6 +240,26 @@ export default function GisIntegrityPage() {
   const hasActiveInvestigations = investigations.items.some((inv) => ["queued", "running"].includes(inv.status));
 
   const onGisJobEvent = useCallback((envelope) => {
+    if (envelope?.domain && envelope.domain !== "gis") return;
+    const jobId = envelope?.job_id;
+    const payload = envelope?.payload || {};
+    if (envelope?.type === "job.progress" || envelope?.type === "job.phase" || envelope?.type === "job.started") {
+      if (!jobId) return;
+      setJobs((prev) => ({
+        ...prev,
+        items: (prev.items || []).map((row) =>
+          row.job_id === jobId
+            ? {
+                ...row,
+                progress: payload.progress ?? row.progress,
+                phase: payload.phase ?? row.phase,
+                status: row.status === "queued" ? "running" : row.status,
+              }
+            : row
+        ),
+      }));
+      return;
+    }
     if (["job.completed", "job.failed", "job.cancelled"].includes(envelope?.type)) {
       setRevision((v) => v + 1);
     }
@@ -246,42 +267,67 @@ export default function GisIntegrityPage() {
 
   const { streamHealthy: gisStreamHealthy } = useJobEventStream({
     acNo: ac ? Number(ac) : null,
-    domains: "gis",
+    domains: JOB_STREAM_DOMAINS,
     onEvent: onGisJobEvent,
     enabled: Boolean(ac),
   });
 
   useEffect(() => {
     let stopped = false;
-    const loadOps = () => Promise.all([
-      api.getWorkersStatus().catch(() => null),
-      api.listGisJobs({
-        page: jobsPage,
-        page_size: 10,
-        parent_only: true,
-        status: jobStatusFilter || undefined,
-        scope_type: jobScopeFilter || undefined,
-      }).catch(() => ({ items: [], total: 0 })),
-      api.listVerifiedExceptions({
-        ac_no: exScopeAll ? undefined : (ac || undefined),
-        exception_type: exTypeFilter || undefined,
-        active_only: exActiveOnly,
-        q: exSearch || undefined,
-      }).catch(() => ({ items: [] })),
-      api.getRepairHistory({ ac_no: ac || undefined, page: repairPage, page_size: 10 }).catch(() => ({ items: [], total: 0 })),
-    ]).then(([ws, jb, ex, rh]) => {
-      if (stopped) return;
-      if (ws) setWorkerStatus(ws);
-      if (jb) setJobs(jb);
-      if (ex) setExceptions(ex.items || []);
-      if (rh) setRepairHistory(rh);
-    });
-    loadOps();
-    if (!hasActiveJobs && !hasActiveInvestigations) return () => { stopped = true; };
-    const pollMs = gisStreamHealthy ? 30000 : 2000;
-    const timer = setInterval(loadOps, pollMs);
+    api.getWorkersStatus().then((ws) => { if (!stopped && ws) setWorkerStatus(ws); }).catch(() => {});
+    const workerTimer = setInterval(() => {
+      api.getWorkersStatus().then((ws) => { if (!stopped && ws) setWorkerStatus(ws); }).catch(() => {});
+    }, gisStreamHealthy ? 60000 : 15000);
+    return () => { stopped = true; clearInterval(workerTimer); };
+  }, [gisStreamHealthy]);
+
+  useEffect(() => {
+    let stopped = false;
+    api.listGisJobs({
+      page: jobsPage,
+      page_size: 10,
+      parent_only: true,
+      status: jobStatusFilter || undefined,
+      scope_type: jobScopeFilter || undefined,
+      ac_no: ac || undefined,
+    }).then((jb) => { if (!stopped && jb) setJobs(jb); }).catch(() => {});
+    return () => { stopped = true; };
+  }, [ac, jobsPage, jobStatusFilter, jobScopeFilter, revision]);
+
+  useEffect(() => {
+    if (!hasActiveJobs && !hasActiveInvestigations) return undefined;
+    if (gisStreamHealthy) return undefined;
+    let stopped = false;
+    const pollJobs = () => api.listGisJobs({
+      page: jobsPage,
+      page_size: 10,
+      parent_only: true,
+      status: jobStatusFilter || undefined,
+      scope_type: jobScopeFilter || undefined,
+      ac_no: ac || undefined,
+    }).then((jb) => { if (!stopped && jb) setJobs(jb); }).catch(() => {});
+    pollJobs();
+    const timer = setInterval(pollJobs, 5000);
     return () => { stopped = true; clearInterval(timer); };
-  }, [ac, jobsPage, jobStatusFilter, jobScopeFilter, exScopeAll, exTypeFilter, exActiveOnly, exSearch, repairPage, revision, hasActiveJobs, hasActiveInvestigations, gisStreamHealthy]);
+  }, [ac, jobsPage, jobStatusFilter, jobScopeFilter, hasActiveJobs, hasActiveInvestigations, gisStreamHealthy]);
+
+  useEffect(() => {
+    let stopped = false;
+    api.listVerifiedExceptions({
+      ac_no: exScopeAll ? undefined : (ac || undefined),
+      exception_type: exTypeFilter || undefined,
+      active_only: exActiveOnly,
+      q: exSearch || undefined,
+    }).then((ex) => { if (!stopped) setExceptions(ex?.items || []); }).catch(() => {});
+    return () => { stopped = true; };
+  }, [ac, exScopeAll, exTypeFilter, exActiveOnly, exSearch, revision]);
+
+  useEffect(() => {
+    let stopped = false;
+    api.getRepairHistory({ ac_no: ac || undefined, page: repairPage, page_size: 10 })
+      .then((rh) => { if (!stopped && rh) setRepairHistory(rh); }).catch(() => {});
+    return () => { stopped = true; };
+  }, [ac, repairPage, revision]);
 
   useEffect(() => {
     if (!district) return undefined;

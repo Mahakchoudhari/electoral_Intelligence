@@ -26,7 +26,7 @@ class SseClient:
 
 class JobEventHub:
     def __init__(self) -> None:
-        self._clients: set[SseClient] = set()
+        self._clients: list[SseClient] = []
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
 
@@ -60,11 +60,12 @@ class JobEventHub:
             ac_no=ac_no,
             domains=domains or frozenset({"gis", "polling_identity"}),
         )
-        self._clients.add(client)
+        self._clients.append(client)
         return client
 
     def unregister(self, client: SseClient) -> None:
-        self._clients.discard(client)
+        with contextlib.suppress(ValueError):
+            self._clients.remove(client)
 
     def _deliver(self, envelope: dict[str, Any]) -> None:
         domain = envelope.get("domain")

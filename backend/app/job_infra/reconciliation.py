@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -131,3 +132,67 @@ async def run_maintenance_reconciliation(session) -> int:
     n = await requeue_stale_reclaimable_jobs(session)
     n += await reconcile_undispatched_jobs(session)
     return n
+
+
+_MAINTENANCE_DEADLINE_SQL = text(
+    """
+    SELECT LEAST(
+      COALESCE(
+        (SELECT min(j.lease_expires_at)
+         FROM public.gis_jobs j
+         WHERE j.status = 'running' AND j.lease_expires_at IS NOT NULL),
+        'infinity'::timestamptz
+      ),
+      COALESCE(
+        (SELECT min(j.lease_expires_at)
+         FROM public.polling_identity_jobs j
+         WHERE j.status = 'running' AND j.lease_expires_at IS NOT NULL),
+        'infinity'::timestamptz
+      ),
+      COALESCE(
+        (SELECT min(j.next_run_at)
+         FROM public.gis_jobs j
+         WHERE j.status = 'queued'
+           AND j.cancel_requested = false
+           AND j.next_run_at > now()),
+        'infinity'::timestamptz
+      ),
+      COALESCE(
+        (SELECT min(j.next_run_at)
+         FROM public.polling_identity_jobs j
+         WHERE j.status = 'queued'
+           AND j.cancel_requested = false
+           AND j.next_run_at > now()),
+        'infinity'::timestamptz
+      )
+    ) AS next_at
+    """
+)
+
+
+async def seconds_until_maintenance_deadline(session) -> float | None:
+    """
+    Seconds until the next lease expiry or scheduled retry deserves a maintenance pass.
+    None when no timed jobs exist (maintenance may use adaptive idle backoff only).
+    """
+    if not await session.scalar(text("SELECT to_regclass('public.gis_jobs') IS NOT NULL")):
+        return None
+    row = await session.execute(_MAINTENANCE_DEADLINE_SQL)
+    next_at = row.scalar_one_or_none()
+    if next_at is None:
+        return None
+    if getattr(next_at, "year", 0) >= 9999:
+        return None
+    delta = (next_at - datetime.now(timezone.utc)).total_seconds()
+    if delta != delta:  # NaN
+        return None
+    # treat overdue as immediate
+    return max(0.0, float(delta))
+
+
+def cap_sleep_for_deadline(sleep_seconds: float, deadline_seconds: float | None) -> float:
+    """Never sleep past the next maintenance deadline (plus small jitter cushion)."""
+    if deadline_seconds is None:
+        return sleep_seconds
+    cushion = 0.25
+    return min(sleep_seconds, max(cushion, deadline_seconds + cushion))

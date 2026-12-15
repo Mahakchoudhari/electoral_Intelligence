@@ -30,6 +30,18 @@ function flushCoalesced(entry) {
 }
 
 function deliver(entry, envelope) {
+  const type = envelope?.type;
+  if (type === "job.completed" || type === "job.failed" || type === "job.cancelled") {
+    flushCoalesced(entry);
+    for (const listener of entry.listeners) {
+      try {
+        listener(envelope);
+      } catch {
+        /* subscriber */
+      }
+    }
+    return;
+  }
   if (envelope?.type === "job.progress" || envelope?.type === "job.phase") {
     entry.coalescePending = envelope;
     if (!entry.coalesceTimer) {

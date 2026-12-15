@@ -23,6 +23,7 @@ class JobInfraSettings:
     live_event_coalesce_seconds: float
     bullmq_gis_queue: str
     bullmq_identity_queue: str
+    change_aware_reuse_enabled: bool
 
     @property
     def redis_enabled(self) -> bool:
@@ -70,7 +71,12 @@ class JobInfraSettings:
             ),
             bullmq_gis_queue=os.getenv("BULLMQ_GIS_QUEUE", "electoral-gis-integrity").strip(),
             bullmq_identity_queue=os.getenv("BULLMQ_IDENTITY_QUEUE", "electoral-polling-identity").strip(),
+            change_aware_reuse_enabled=_env_truthy(os.getenv("GIS_CHANGE_AWARE_REUSE", "0")),
         )
+
+
+def _env_truthy(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 _settings: JobInfraSettings | None = None

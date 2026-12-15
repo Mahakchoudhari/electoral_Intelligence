@@ -6,6 +6,7 @@ import { DEFAULT_PAGE_SIZE } from "../../services/api/pagination.js";
 import { listConstituencyOptions, listDistrictOptions } from "../../services/api/geographyApi.js";
 import * as api from "../../services/api/pollingIdentityApi.js";
 import { useJobEventStream } from "../../hooks/useJobEventStream.js";
+import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
 
 const EMPTY = [];
 const BATCH_MAX = 200;
@@ -130,6 +131,7 @@ export default function PollingIdentityPage() {
 
   const onJobEvent = useCallback(
     (envelope) => {
+      if (envelope?.domain && envelope.domain !== "polling_identity") return;
       const jobId = envelope?.job_id;
       const payload = envelope?.payload || {};
       if (envelope?.type === "job.completed" || envelope?.type === "proposals.batch") {
@@ -160,7 +162,7 @@ export default function PollingIdentityPage() {
 
   const { streamHealthy } = useJobEventStream({
     acNo: ac ? Number(ac) : null,
-    domains: "polling_identity",
+    domains: JOB_STREAM_DOMAINS,
     onEvent: onJobEvent,
     enabled: Boolean(ac),
   });

@@ -25,6 +25,10 @@ from .text_keys import match_key
 from app.job_infra.live_events import publish_job_event
 from app.job_infra.settings import get_job_infra_settings
 
+from .dependency_manifest import (
+    compute_ac_dependency_manifest,
+    find_reusable_completed_job,
+)
 from .queue import PostgresIdentityQueue, get_identity_queue
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_jobs")
@@ -777,6 +781,54 @@ async def execute_claimed_job(
                     dc=int(district_code),
                 )
                 ac_targets = [int(r["ac_no"]) for r in ac_rows]
+        force_full = bool(payload.get("force_full_scan"))
+        reuse_enabled = get_job_infra_settings().change_aware_reuse_enabled
+        if reuse_enabled and not force_full and len(ac_targets) == 1:
+            ac_one = int(ac_targets[0])
+            async with _identity_db_session(runtime, db_sem) as session:
+                manifest = await compute_ac_dependency_manifest(session, ac_one)
+                prior = await find_reusable_completed_job(session, ac_one, manifest)
+                if prior:
+                    await session.execute(
+                        sa_text(
+                            """
+                            INSERT INTO public.polling_identity_proposals (
+                              proposal_id, job_id, ac_no, kind, status, ps_id, booth_id, village_id,
+                              confidence, source, evidence, preview, snapshot, reason, created_by
+                            )
+                            SELECT gen_random_uuid(), :jid, ac_no, kind, status, ps_id, booth_id, village_id,
+                                   confidence, source, evidence, preview, snapshot, reason, created_by
+                            FROM public.polling_identity_proposals
+                            WHERE job_id = :prior
+                            """
+                        ),
+                        {"jid": job_id, "prior": str(prior["job_id"])},
+                    )
+                    cnt = await session.scalar(
+                        sa_text("SELECT count(*) FROM public.polling_identity_proposals WHERE job_id = :jid"),
+                        {"jid": job_id},
+                    )
+                    await queue.complete(
+                        session,
+                        job_id=job_id,
+                        lease_id=lease_id,
+                        fencing_token=fencing,
+                        result={
+                            "execution_mode": "reused",
+                            "proposals": int(cnt or 0),
+                            "dependency_manifest": manifest,
+                            "reused_from_job_id": str(prior["job_id"]),
+                        },
+                    )
+                    await session.execute(
+                        sa_text(
+                            "UPDATE public.polling_identity_jobs SET payload = payload "
+                            "|| jsonb_build_object('dependency_manifest', CAST(:m AS jsonb), 'execution_mode', 'reused')"
+                        ),
+                        {"m": __import__("json").dumps(manifest)},
+                    )
+                    return
+
         async with _identity_db_session(runtime, db_sem) as session:
             cleared = await session.execute(
                 sa_text(

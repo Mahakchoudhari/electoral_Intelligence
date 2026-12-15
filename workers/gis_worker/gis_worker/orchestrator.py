@@ -22,6 +22,11 @@ from electoral_db.models import (
 )
 from app.root_admin.services.gis_integrity.ai_providers import AiConfig, AiProviderFactory
 from app.root_admin.services.gis_integrity.audit import inspect_ac
+from app.root_admin.services.gis_integrity.dependency_manifest import (
+    clone_issues_to_audit,
+    compute_ac_dependency_manifest,
+    find_reusable_completed_audit,
+)
 from app.root_admin.services.gis_integrity.common import one, rows
 from app.root_admin.services.gis_integrity.queue import (
     BaseQueueAdapter,
@@ -50,7 +55,11 @@ except ImportError:
 from app.job_infra.adaptive_backoff import AdaptiveBackoff
 from app.job_infra.dispatch_relay import notify_outbox_relay, outbox_relay_daemon
 from app.job_infra.metrics import incr
-from app.job_infra.reconciliation import run_maintenance_reconciliation
+from app.job_infra.reconciliation import (
+    cap_sleep_for_deadline,
+    run_maintenance_reconciliation,
+    seconds_until_maintenance_deadline,
+)
 from app.job_infra.settings import get_job_infra_settings
 from app.root_admin.services.gis_integrity.job_maintenance import reconcile_exhausted_stale_jobs
 
@@ -318,24 +327,73 @@ class GisWorkerOrchestrator:
                     .values(progress=min(85, value), phase=phase, heartbeat_at=text("now()"))
                 )
 
-        # Bounded spatial DB pass + Shapely CPU check off the event loop.
-        # Phase-1 anomaly checks (overlaps/gaps/slivers) need a longer statement timeout
-        # than the legacy 60s AC/district mismatch pass — especially for large ACs.
-        async with self.spatial_sem, self.db_sem:
-            async with self.runtime.session() as s:
-                async with s.begin():
-                    await s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-                    await s.execute(text("SET LOCAL row_security=off"))
-                    await s.execute(text("SET LOCAL statement_timeout='300s'"))
-                    before, summary, issues = await asyncio.wait_for(
-                        inspect_ac(s, ac_no, progress, mismatch_threshold_pct=threshold_pct),
-                        timeout=900,
-                    )
-                    ac_geojson = await s.scalar(
-                        text("SELECT ST_AsGeoJSON(gis_boundary) FROM public.ac WHERE ac_no=:ac"),
-                        {"ac": ac_no},
-                    )
-            local_geom_diag = await self.process_pool.inspect_geojson(ac_geojson)
+        force_full_scan = bool(payload.get("force_full_scan"))
+        reuse_enabled = get_job_infra_settings().change_aware_reuse_enabled
+        execution_mode = "full"
+        manifest: dict[str, Any] = {}
+        ai_summary: dict[str, Any] = {}
+        reused_issue_count = 0
+        async with self.db_sem, self.runtime.transaction() as s:
+            manifest = await compute_ac_dependency_manifest(s, ac_no)
+            reusable = None
+            if reuse_enabled and not force_full_scan and not is_post_correction:
+                reusable = await find_reusable_completed_audit(s, ac_no, manifest)
+            if reusable and reusable.get("audit_id"):
+                prior_audit = reusable["audit_id"]
+                prior_row = await one(
+                    s,
+                    "SELECT summary, baseline FROM public.gis_integrity_audits WHERE audit_id=:id",
+                    id=prior_audit,
+                )
+                reused_issue_count = await clone_issues_to_audit(
+                    s, source_audit_id=prior_audit, target_audit_id=audit_id
+                )
+                n = reused_issue_count
+                await progress(70, f"Reused {n} findings (dependencies unchanged)")
+                summary = dict(prior_row["summary"] or {})
+                summary["execution_mode"] = "reused_findings"
+                summary["reused_from_audit_id"] = str(prior_audit)
+                summary["reused_from_job_id"] = str(reusable["job_id"])
+                summary["dependency_manifest"] = manifest
+                before = prior_row.get("baseline") or {}
+                issues: list[dict[str, Any]] = []
+                local_geom_diag = summary.get("local_geometry_diagnostics") or {}
+                execution_mode = "reused"
+                await s.execute(
+                    update(J)
+                    .where(J.c.job_id == job_id)
+                    .values(payload={**(payload or {}), "dependency_manifest": manifest, "execution_mode": execution_mode})
+                )
+
+        if execution_mode == "reused":
+            clusters = []
+            ai_summary = {"skipped": True, "reason": "dependency_unchanged"}
+        else:
+            # Bounded spatial DB pass + Shapely CPU check off the event loop.
+            async with self.spatial_sem, self.db_sem:
+                async with self.runtime.session() as s:
+                    async with s.begin():
+                        await s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                        await s.execute(text("SET LOCAL row_security=off"))
+                        await s.execute(text("SET LOCAL statement_timeout='300s'"))
+                        before, summary, issues = await asyncio.wait_for(
+                            inspect_ac(s, ac_no, progress, mismatch_threshold_pct=threshold_pct),
+                            timeout=900,
+                        )
+                        ac_geojson = await s.scalar(
+                            text("SELECT ST_AsGeoJSON(gis_boundary) FROM public.ac WHERE ac_no=:ac"),
+                            {"ac": ac_no},
+                        )
+                local_geom_diag = await self.process_pool.inspect_geojson(ac_geojson)
+            summary = summary or {}
+            summary["execution_mode"] = "full"
+            summary["dependency_manifest"] = manifest
+            async with self.db_sem, self.runtime.transaction() as s:
+                await s.execute(
+                    update(J)
+                    .where(J.c.job_id == job_id)
+                    .values(payload={**(payload or {}), "dependency_manifest": manifest, "execution_mode": "full"})
+                )
 
         summary["local_geometry_diagnostics"] = local_geom_diag
         # A failed spatial check must not silently mark an AC as healthy.
@@ -344,59 +402,55 @@ class GisWorkerOrchestrator:
             summary["health_note"] = "One or more spatial checks failed; AC is not marked healthy."
 
         clusters: list[dict[str, Any]] = []
-        async with self.db_sem, self.runtime.transaction() as s:
-            await self.queue.report_progress(
-                s, job_id=job_id, lease_id=lease_id, fencing_token=fencing, progress=80, phase="Persisting spatial issues"
-            )
-            # Idempotent persistence on lease recovery / retry
-            await s.execute(text("DELETE FROM public.gis_integrity_issues WHERE audit_id=:id"), {"id": audit_id})
-            for offset in range(0, len(issues), 100):
-                batch = issues[offset : offset + 100]
-                if batch:
-                    await s.execute(insert(I), [{**i, "audit_id": audit_id} for i in batch])
-            if build_and_persist_clusters is not None and issues:
+        if execution_mode != "reused":
+            async with self.db_sem, self.runtime.transaction() as s:
                 await self.queue.report_progress(
-                    s, job_id=job_id, lease_id=lease_id, fencing_token=fencing, progress=82, phase="Clustering anomalies"
+                    s, job_id=job_id, lease_id=lease_id, fencing_token=fencing, progress=80, phase="Persisting spatial issues"
                 )
-                clusters = await build_and_persist_clusters(
+                await s.execute(text("DELETE FROM public.gis_integrity_issues WHERE audit_id=:id"), {"id": audit_id})
+                for offset in range(0, len(issues), 100):
+                    batch = issues[offset : offset + 100]
+                    if batch:
+                        await s.execute(insert(I), [{**i, "audit_id": audit_id} for i in batch])
+                if build_and_persist_clusters is not None and issues:
+                    await self.queue.report_progress(
+                        s, job_id=job_id, lease_id=lease_id, fencing_token=fencing, progress=82, phase="Clustering anomalies"
+                    )
+                    clusters = await build_and_persist_clusters(
+                        s,
+                        audit_id=audit_id,
+                        ac_no=ac_no,
+                        issues=issues,
+                    )
+            async with self.db_sem, self.runtime.transaction() as s:
+                await self.queue.report_progress(
                     s,
-                    audit_id=audit_id,
-                    ac_no=ac_no,
-                    issues=issues,
+                    job_id=job_id,
+                    lease_id=lease_id,
+                    fencing_token=fencing,
+                    progress=85,
+                    phase=f"Gathering evidence & AI investigation ({ai_mode})",
                 )
-        summary["clusters_count"] = len(clusters)
-
-        # Gather evidence & execute AI investigation WITHOUT open transactions
-        async with self.db_sem, self.runtime.transaction() as s:
-            await self.queue.report_progress(
-                s,
+            ai_kwargs: dict[str, Any] = dict(
+                runtime=self.runtime,
                 job_id=job_id,
-                lease_id=lease_id,
-                fencing_token=fencing,
-                progress=85,
-                phase=f"Gathering evidence & AI investigation ({ai_mode})",
+                audit_id=audit_id,
+                ac_no=ac_no,
+                issues=issues,
+                mode=ai_mode,
+                provider=ai_provider,
+                model=ai_model,
+                max_ai_issues=self.config.max_ai_issues_per_ac,
+                factory=self.ai_factory,
             )
-
-        ai_kwargs: dict[str, Any] = dict(
-            runtime=self.runtime,
-            job_id=job_id,
-            audit_id=audit_id,
-            ac_no=ac_no,
-            issues=issues,
-            mode=ai_mode,
-            provider=ai_provider,
-            model=ai_model,
-            max_ai_issues=self.config.max_ai_issues_per_ac,
-            factory=self.ai_factory,
-        )
-        # Dense ACs: prefer cluster-level AI when issue count exceeds per-AC AI budget.
-        if clusters and len(issues) > int(self.config.max_ai_issues_per_ac or 0):
-            ai_kwargs["clusters"] = clusters
-        try:
-            ai_summary = await execute_ai_investigation(**ai_kwargs)
-        except TypeError:
-            ai_kwargs.pop("clusters", None)
-            ai_summary = await execute_ai_investigation(**ai_kwargs)
+            if clusters and len(issues) > int(self.config.max_ai_issues_per_ac or 0):
+                ai_kwargs["clusters"] = clusters
+            try:
+                ai_summary = await execute_ai_investigation(**ai_kwargs)
+            except TypeError:
+                ai_kwargs.pop("clusters", None)
+                ai_summary = await execute_ai_investigation(**ai_kwargs)
+        summary["clusters_count"] = len(clusters)
         summary["ai_investigation"] = ai_summary
 
         comparison: dict[str, Any] = {}
@@ -792,6 +846,9 @@ class GisWorkerOrchestrator:
                 if settings.redis_enabled and created:
                     notify_outbox_relay()
                 sleep_for = backoff.on_work() if created else backoff.on_idle()
+                async with self.db_sem, self.runtime.transaction() as s_dead:
+                    deadline = await seconds_until_maintenance_deadline(s_dead)
+                sleep_for = cap_sleep_for_deadline(sleep_for, deadline)
             except Exception:
                 self._log.log(logging.WARNING, "Queue maintenance reconcile failed")
                 sleep_for = backoff.on_idle()
