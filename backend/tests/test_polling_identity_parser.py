@@ -53,6 +53,21 @@ class PollingIdentityParserTests(unittest.TestCase):
         self.assertEqual(result.station_name, "PRIMARY SCHOOL")
         self.assertTrue(result.ambiguous or result.confidence < 0.75)
 
+    def test_hindi_blob_splits_kamra_and_village(self):
+        result = parse_compound_name(
+            station_name="प्राथमिक विद्यालय कमरा १ गुजरपुर",
+            village_name="Gujerpur",
+        )
+        self.assertEqual(result.booth_name, "कमरा 1")
+        self.assertIn("विद्यालय", result.station_name or "")
+        self.assertGreaterEqual(result.confidence, 0.75)
+        self.assertEqual(result.locality_name, "Gujerpur")
+
+    def test_hindi_kamra_extraction(self):
+        booth, remainder = extract_room_label("प्राथमिक विद्यालय कमरा २ रामपुर")
+        self.assertEqual(booth, "कमरा 2")
+        self.assertIn("विद्यालय", remainder)
+
     def test_ambiguous_blob_without_room_or_village(self):
         result = parse_compound_name(
             station_name="COMPLEX BLOB WITHOUT CLEAR TOKENS XYZ",

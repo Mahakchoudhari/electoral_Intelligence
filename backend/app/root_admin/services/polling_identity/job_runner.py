@@ -20,7 +20,8 @@ from .corrections import (
     count_proposals_for_apply,
     insert_draft_proposal,
 )
-from .parser import normalize_token
+from .parser import normalize_token, parse_compound_name
+from .text_keys import match_key
 from .queue import PostgresIdentityQueue, get_identity_queue
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_jobs")
@@ -88,8 +89,12 @@ async def resolve_finding_with_ai(
     """Call Gemini/OpenAI outside any DB transaction (Neon idle-in-txn timeout is 5min)."""
     if not _finding_needs_ai(finding, ai_mode):
         return None
+    repair = finding.get("script_repair") or {}
+    if repair.get("encoding_type") == "unresolved_legacy_latin" and ai_mode != "full_ai":
+        return None
+    station_blob = repair.get("repaired_for_parse") or finding["station_name"]
     return await parse_with_ai(
-        station_name=finding["station_name"],
+        station_name=station_blob,
         booth_no=str(finding["sample_booth_no"]) if finding.get("sample_booth_no") is not None else None,
         village_name=finding.get("village_name"),
         village_id=finding.get("village_id"),
@@ -124,10 +129,14 @@ async def draft_proposals_for_finding(
     locality_type = parse.get("locality_type")
     rationale = parse.get("rationale") or ""
     evidence = dict(parse.get("evidence") or {})
+    repair = finding.get("script_repair") or {}
+    evidence["script_repair"] = repair
+    evidence["village_resolution"] = finding.get("village_resolution")
     evidence["finding"] = {
         "ps_id": finding["ps_id"],
         "has_room_token": finding.get("has_room_token"),
         "village_in_name": finding.get("village_in_name"),
+        "encoding_suspected": finding.get("encoding_suspected"),
     }
 
     if not skip_ai and ai_out is None:
@@ -149,7 +158,96 @@ async def draft_proposals_for_finding(
     ac_no = int(finding["ac_no"])
     original = (finding["station_name"] or "").strip()
 
-    if station_name and normalize_token(station_name) != normalize_token(original):
+    if repair.get("encoding_type") == "unresolved_legacy_latin":
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="unresolved_encoding",
+            created_by=created_by,
+            confidence=float(repair.get("encoding_confidence") or 0.2),
+            source="script_decode",
+            evidence=evidence,
+            preview={
+                "original_value": original,
+                "proposed_value": None,
+                "encoding_type": repair.get("encoding_type"),
+                "decoded_unicode": None,
+                "roman": None,
+                "requires_investigation": True,
+            },
+            reason="Legacy Latin blob could not be verified as Kruti Dev 010; manual source review required.",
+            ps_id=ps_id,
+            village_id=finding.get("village_id"),
+        )
+        created.append(prop)
+
+    decoded_name = (repair.get("decoded_unicode") or "").strip() if repair.get("verified_decode") else ""
+    if decoded_name and match_key(decoded_name) != match_key(original):
+        clash = await _name_collision(session, ac_no=ac_no, name=decoded_name, exclude_ps_id=ps_id)
+        preview = {
+            "before_station_name": original,
+            "after_station_name": decoded_name,
+            "encoding_type": repair.get("encoding_type"),
+            "decoded_unicode": decoded_name,
+            "roman": repair.get("roman"),
+            "match_method": repair.get("strategy"),
+            "collision_ps_id": int(clash["ps_id"]) if clash else None,
+            "conflict": bool(clash),
+        }
+        decode_conf = float(repair.get("encoding_confidence") or 0.7)
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="normalize_station_name",
+            created_by=created_by,
+            confidence=min(decode_conf, 0.55) if clash else decode_conf,
+            source="script_decode",
+            evidence=evidence,
+            preview=preview,
+            reason=f"Verified script decode ({repair.get('strategy')})."[:2000],
+            ps_id=ps_id,
+            village_id=finding.get("village_id"),
+        )
+        created.append(prop)
+
+    enc = repair.get("encoding_type") or ""
+    parsed_building = (parse.get("station_name") or "").strip()
+    if (
+        enc in ("unicode_devanagari", "mixed_devanagari_latin")
+        and parsed_building
+        and match_key(parsed_building) != match_key(original)
+    ):
+        clash = await _name_collision(session, ac_no=ac_no, name=parsed_building, exclude_ps_id=ps_id)
+        preview = {
+            "before_station_name": original,
+            "after_station_name": parsed_building,
+            "encoding_type": enc,
+            "decoded_unicode": repair.get("decoded_unicode"),
+            "roman": repair.get("roman"),
+            "collision_ps_id": int(clash["ps_id"]) if clash else None,
+            "conflict": bool(clash),
+        }
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="normalize_station_name",
+            created_by=created_by,
+            confidence=max(conf, 0.75),
+            source="script_decode",
+            evidence=evidence,
+            preview=preview,
+            reason="Hindi/Devanagari compound split — building name only."[:2000],
+            ps_id=ps_id,
+            village_id=finding.get("village_id"),
+        )
+        created.append(prop)
+
+    if station_name and match_key(station_name) != match_key(original) and (
+        not decoded_name or match_key(station_name) != match_key(decoded_name)
+    ):
         clash = await _name_collision(session, ac_no=ac_no, name=station_name.strip(), exclude_ps_id=ps_id)
         preview = {
             "before_station_name": original,
@@ -263,7 +361,230 @@ async def draft_proposals_for_finding(
         )
         created.append(prop)
 
+    for br in finding.get("booth_repairs") or []:
+        booth_id = int(br["booth_id"])
+        b_repair = br.get("script_repair") or {}
+        decoded_bn = (b_repair.get("decoded_unicode") or "").strip()
+        before_bn = None
+        for b in finding.get("booths") or []:
+            if int(b["booth_id"]) == booth_id:
+                before_bn = b.get("booth_name")
+                break
+        after_bn = None
+        if decoded_bn and b_repair.get("verified_decode"):
+            after_bn = decoded_bn
+        elif decoded_bn and b_repair.get("encoding_type") in (
+            "unicode_devanagari",
+            "mixed_devanagari_latin",
+        ):
+            parsed_bn = parse_compound_name(
+                station_name=b_repair.get("repaired_for_parse") or decoded_bn,
+                village_name=None,
+            )
+            after_bn = parsed_bn.booth_name or parsed_bn.station_name
+        if not after_bn or (before_bn and match_key(after_bn) == match_key(before_bn)):
+            if b_repair.get("encoding_type") == "unresolved_legacy_latin":
+                prop = await insert_draft_proposal(
+                    session,
+                    job_id=job_id,
+                    ac_no=ac_no,
+                    kind="unresolved_encoding",
+                    created_by=created_by,
+                    confidence=float(b_repair.get("encoding_confidence") or 0.2),
+                    source="script_decode",
+                    evidence={**evidence, "booth_script_repair": b_repair},
+                    preview={
+                        "original_value": before_bn,
+                        "proposed_value": None,
+                        "encoding_type": b_repair.get("encoding_type"),
+                        "requires_investigation": True,
+                    },
+                    reason="Booth label encoding unresolved.",
+                    ps_id=ps_id,
+                    booth_id=booth_id,
+                    village_id=finding.get("village_id"),
+                )
+                created.append(prop)
+            continue
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="set_booth_name",
+            created_by=created_by,
+            confidence=float(b_repair.get("encoding_confidence") or 0.7),
+            source="script_decode",
+            evidence={**evidence, "booth_script_repair": b_repair},
+            preview={
+                "before_booth_name": before_bn,
+                "after_booth_name": after_bn,
+                "encoding_type": b_repair.get("encoding_type"),
+                "decoded_unicode": decoded_bn or after_bn,
+                "roman": b_repair.get("roman"),
+                "booth_no": br.get("booth_no"),
+            },
+            reason="Booth label script repair / Hindi split."[:2000],
+            ps_id=ps_id,
+            booth_id=booth_id,
+            village_id=finding.get("village_id"),
+        )
+        created.append(prop)
+
+    created.extend(
+        await _draft_village_proposals(
+            session,
+            job_id=job_id,
+            finding=finding,
+            created_by=created_by,
+            evidence=evidence,
+            ps_id=ps_id,
+            ac_no=ac_no,
+        )
+    )
+
     return created
+
+
+async def _draft_village_proposals(
+    session,
+    *,
+    job_id: UUID,
+    finding: dict[str, Any],
+    created_by: int,
+    evidence: dict[str, Any],
+    ps_id: int,
+    ac_no: int,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    vr = finding.get("village_resolution") or {}
+    best = vr.get("best")
+    if vr.get("conflict") and best:
+        detail = vr.get("conflict_detail") or {}
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="investigate_village_conflict",
+            created_by=created_by,
+            confidence=float(best.get("confidence") or 0.5),
+            source="script_decode",
+            evidence={**evidence, "conflict_detail": detail},
+            preview={
+                "original_value": detail.get("existing_village_name"),
+                "proposed_value": detail.get("proposed_village_name"),
+                "after_village_id": best.get("village_id"),
+                "match_method": best.get("match_method"),
+                "candidate_villages": vr.get("candidates"),
+                "conflict": True,
+                "requires_investigation": True,
+            },
+            reason="Parsed locality conflicts with an existing verified association; investigation required.",
+            ps_id=ps_id,
+            village_id=detail.get("existing_village_id"),
+        )
+        out.append(prop)
+        return out
+
+    if not best:
+        return out
+
+    match_method = str(best.get("match_method") or "")
+    match_conf = float(best.get("confidence") or 0)
+    target_vid = int(best["village_id"])
+    strong_name_match = match_method in (
+        "exact_normalized",
+        "transliteration_exact",
+        "fuzzy_normalized",
+    )
+
+    if finding.get("village_id") is None and strong_name_match and match_conf >= 0.85:
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="link_station_locality",
+            created_by=created_by,
+            confidence=match_conf,
+            source="script_decode" if finding.get("encoding_suspected") else "deterministic",
+            evidence=evidence,
+            preview={
+                "before_village_id": None,
+                "after_village_id": target_vid,
+                "village_name": best.get("village_name"),
+                "match_method": match_method,
+                "candidate_villages": vr.get("candidates"),
+            },
+            reason=f"Link station to village via {match_method}.",
+            ps_id=ps_id,
+            village_id=target_vid,
+        )
+        out.append(prop)
+
+    from .village_resolve import resolution_as_dict, resolve_from_name_blob
+
+    booths = finding.get("booths") or await _booths_for_station(session, ps_id)
+    exact_methods = frozenset({"exact_normalized", "transliteration_exact"})
+
+    for booth in booths:
+        if booth.get("village_id") is not None:
+            continue
+        booth_id = int(booth["booth_id"])
+        booth_no = booth.get("booth_no")
+        booth_label = (booth.get("booth_name") or "").strip()
+
+        booth_vr = None
+        booth_best = None
+        if len(booths) == 1 and match_method in exact_methods and match_conf >= 0.88:
+            booth_best = best
+            booth_vr = vr
+        elif booth_label:
+            booth_vr = resolution_as_dict(
+                await resolve_from_name_blob(session, ac_no=ac_no, blob=booth_label, ps_id=ps_id)
+            )
+            booth_best = booth_vr.get("best")
+        else:
+            continue
+
+        if not booth_best:
+            continue
+        b_method = str(booth_best.get("match_method") or "")
+        b_conf = float(booth_best.get("confidence") or 0)
+        if b_method not in exact_methods or b_conf < 0.88:
+            continue
+        b_vid = int(booth_best["village_id"])
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="link_booth_locality",
+            created_by=created_by,
+            confidence=b_conf,
+            source="script_decode" if finding.get("encoding_suspected") else "deterministic",
+            evidence={
+                **evidence,
+                "booth_no": booth_no,
+                "booth_resolution": booth_vr,
+                "evidence_scope": "single_booth" if len(booths) == 1 else "booth_name_blob",
+            },
+            preview={
+                "before_village_id": None,
+                "after_village_id": b_vid,
+                "village_name": booth_best.get("village_name"),
+                "match_method": b_method,
+                "booth_no": booth_no,
+                "candidate_villages": booth_vr.get("candidates") if booth_vr else vr.get("candidates"),
+            },
+            reason=(
+                f"Link booth {booth_no} via per-booth evidence ({b_method}), "
+                "not blind PS fan-out."
+            )[:2000],
+            ps_id=ps_id,
+            booth_id=booth_id,
+            village_id=b_vid,
+        )
+        out.append(prop)
+
+    return out
 
 
 def serialize_safe(row: dict[str, Any]) -> dict[str, Any]:

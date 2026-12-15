@@ -12,6 +12,7 @@ from ..dependencies import get_database_session, require_root_admin
 from ..services.polling_identity import corrections
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity.audit import scan_ac
+from ..services.polling_identity.scan_summary import summarize_findings
 from ..services.polling_identity.common import (
     actor_id,
     ensure_schema,
@@ -89,7 +90,12 @@ async def preview_scan(
 ) -> dict[str, Any]:
     await ensure_schema(session)
     findings = await scan_ac(session, ac_no=ac_no)
-    return {"ac_no": ac_no, "count": len(findings), "findings": findings[:500]}
+    return {
+        "ac_no": ac_no,
+        "count": len(findings),
+        "summary": summarize_findings(findings),
+        "findings": findings[:500],
+    }
 
 
 @router.post("/jobs", status_code=202)

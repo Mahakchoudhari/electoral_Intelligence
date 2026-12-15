@@ -67,7 +67,7 @@ async def ensure_schema(session) -> None:
     if not ok:
         raise HTTPException(
             503,
-            "Polling Identity requires Alembic migration legacy_20261215_01 "
+            "Polling Identity requires Alembic migration legacy_20261215_02 "
             "(election_booths.booth_name + polling_identity_* tables). "
             "No automatic migration is performed.",
         )

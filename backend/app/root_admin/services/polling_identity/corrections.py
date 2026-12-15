@@ -11,6 +11,7 @@ from sqlalchemy import insert, text, update
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
 from ..audit import record_admin_audit
+from .script_repair import proposal_blocks_bulk_apply
 from .common import (
     CONFIRM_APPLY,
     CONFIRM_ROLLBACK,
@@ -29,8 +30,11 @@ PROPOSAL_KINDS = frozenset(
         "normalize_station_name",
         "set_booth_name",
         "link_station_locality",
+        "link_booth_locality",
         "set_locality_type",
         "merge_duplicate_station",
+        "investigate_village_conflict",
+        "unresolved_encoding",
     }
 )
 
@@ -188,6 +192,16 @@ async def approve(
             raise HTTPException(404, f"Proposal {pid} not found for AC {ac_no}")
         if row["status"] not in ("draft", "approved"):
             raise HTTPException(409, f"Proposal {pid} status is {row['status']}")
+        prop = dict(row)
+        if proposal_blocks_bulk_apply(
+            prop["kind"],
+            float(prop["confidence"]) if prop.get("confidence") is not None else None,
+            prop.get("preview") or {},
+        ):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} ({prop['kind']}) requires individual investigation before approval",
+            )
         await session.execute(
             update(P)
             .where(P.c.proposal_id == pid)
@@ -272,6 +286,25 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         if not row:
             raise HTTPException(404, f"Station {proposal['ps_id']} not found")
         snap["station"] = serialize(row)
+    elif kind in ("link_booth_locality", "investigate_village_conflict") and proposal.get("booth_id"):
+        row = await one(
+            session,
+            """
+            SELECT booth_id, election_id, ac_no, booth_no, booth_name, ps_id, village_id
+            FROM public.election_booths WHERE booth_id=:id FOR UPDATE
+            """,
+            id=proposal["booth_id"],
+        )
+        if not row:
+            raise HTTPException(404, f"Booth {proposal['booth_id']} not found")
+        snap["booth"] = serialize(row)
+    elif kind == "unresolved_encoding" and proposal.get("ps_id"):
+        row = await one(
+            session,
+            "SELECT ps_id, ac_no, name, village_id FROM public.polling_stations WHERE ps_id=:id",
+            id=proposal["ps_id"],
+        )
+        snap["station"] = serialize(row) if row else {}
     elif kind == "set_booth_name" and proposal.get("booth_id"):
         row = await one(
             session,
@@ -308,6 +341,12 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
 async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
     kind = proposal["kind"]
     preview = proposal.get("preview") or {}
+    if kind in ("investigate_village_conflict", "unresolved_encoding"):
+        raise HTTPException(
+            409,
+            f"Proposal kind {kind} is informational only; resolve via follow-up proposals or reject.",
+        )
+
     if kind == "normalize_station_name":
         new_name = (preview.get("after_station_name") or "").strip()
         if not new_name:
@@ -363,6 +402,18 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
         if not village_id:
             raise HTTPException(400, "after_village_id required")
         village_id = int(village_id)
+        station = await one(
+            session,
+            "SELECT ps_id, ac_no, village_id FROM public.polling_stations WHERE ps_id=:id FOR UPDATE",
+            id=ps_id,
+        )
+        if not station:
+            raise HTTPException(404, f"Station {ps_id} not found")
+        if station["village_id"] is not None:
+            raise HTTPException(
+                409,
+                f"Station {ps_id} already has village_id={station['village_id']}; refused overwrite",
+            )
         village = await one(
             session,
             "SELECT village_id, ac_no, name FROM public.villages WHERE village_id=:id",
@@ -377,6 +428,49 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             {"vid": village_id, "pid": ps_id},
         )
         return {"ps_id": ps_id, "village_id": village_id, "village_name": village["name"]}
+
+    if kind == "link_booth_locality":
+        booth_id = proposal["booth_id"]
+        village_id = preview.get("after_village_id") or proposal.get("village_id")
+        if not village_id:
+            raise HTTPException(400, "after_village_id required")
+        village_id = int(village_id)
+        booth = await one(
+            session,
+            """
+            SELECT booth_id, ac_no, booth_no, village_id, ps_id
+            FROM public.election_booths WHERE booth_id=:id FOR UPDATE
+            """,
+            id=booth_id,
+        )
+        if not booth:
+            raise HTTPException(404, f"Booth {booth_id} not found")
+        if int(booth["ac_no"]) != int(proposal["ac_no"]):
+            raise HTTPException(400, "booth ac_no must match proposal ac_no")
+        if booth["village_id"] is not None:
+            raise HTTPException(
+                409,
+                f"Booth {booth_id} already has village_id={booth['village_id']}; refused overwrite",
+            )
+        village = await one(
+            session,
+            "SELECT village_id, ac_no, name FROM public.villages WHERE village_id=:id",
+            id=village_id,
+        )
+        if not village:
+            raise HTTPException(404, f"Locality {village_id} not found")
+        if int(village["ac_no"]) != int(proposal["ac_no"]):
+            raise HTTPException(400, "locality ac_no must match proposal ac_no")
+        await session.execute(
+            text("UPDATE public.election_booths SET village_id = :vid WHERE booth_id = :bid"),
+            {"vid": village_id, "bid": booth_id},
+        )
+        return {
+            "booth_id": booth_id,
+            "booth_no": booth["booth_no"],
+            "village_id": village_id,
+            "village_name": village["name"],
+        }
 
     if kind == "set_locality_type":
         village_id = proposal["village_id"]
@@ -398,6 +492,9 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
 async def _rollback_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
     kind = proposal["kind"]
     snap = proposal.get("snapshot") or {}
+    if kind in ("investigate_village_conflict", "unresolved_encoding"):
+        return {"noop": True, "kind": kind}
+
     if kind == "normalize_station_name":
         before = snap.get("station") or {}
         if not before.get("ps_id") or before.get("name") is None:
@@ -432,6 +529,16 @@ async def _rollback_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             {"vid": before.get("village_id"), "pid": before["ps_id"]},
         )
         return {"ps_id": before["ps_id"], "village_id": before.get("village_id")}
+
+    if kind == "link_booth_locality":
+        before = snap.get("booth") or {}
+        if not before.get("booth_id"):
+            raise HTTPException(409, "missing booth snapshot for rollback")
+        await session.execute(
+            text("UPDATE public.election_booths SET village_id = :vid WHERE booth_id = :id"),
+            {"vid": before.get("village_id"), "id": before["booth_id"]},
+        )
+        return {"booth_id": before["booth_id"], "village_id": before.get("village_id")}
 
     if kind == "set_locality_type":
         before = snap.get("village") or {}
@@ -565,18 +672,38 @@ async def approve_all_drafts_for_ac(
     reason: str,
 ) -> int:
     check_apply_confirmation(confirmation, ac_no)
-    res = await session.execute(
-        update(P)
-        .where(P.c.ac_no == ac_no, P.c.status == "draft")
-        .values(
-            status="approved",
-            approved_by=actor_id(actor),
-            approved_at=text("now()"),
-            rejected_by=None,
-            rejected_at=None,
-        )
+    drafts = await rows(
+        session,
+        """
+        SELECT proposal_id, kind, confidence, preview
+        FROM public.polling_identity_proposals
+        WHERE ac_no = :ac AND status = 'draft'
+        FOR UPDATE
+        """,
+        ac=ac_no,
     )
-    approved_count = int(res.rowcount or 0)
+    approved_ids: list[str] = []
+    for row in drafts:
+        prop = dict(row)
+        if proposal_blocks_bulk_apply(
+            prop["kind"],
+            float(prop["confidence"]) if prop.get("confidence") is not None else None,
+            prop.get("preview") or {},
+        ):
+            continue
+        await session.execute(
+            update(P)
+            .where(P.c.proposal_id == prop["proposal_id"])
+            .values(
+                status="approved",
+                approved_by=actor_id(actor),
+                approved_at=text("now()"),
+                rejected_by=None,
+                rejected_at=None,
+            )
+        )
+        approved_ids.append(str(prop["proposal_id"]))
+    approved_count = len(approved_ids)
     if approved_count:
         await record_admin_audit(
             session,

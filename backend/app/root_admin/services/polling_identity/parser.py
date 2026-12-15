@@ -4,6 +4,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .text_keys import (
+    ascii_digits,
+    has_devanagari,
+    keys_align,
+    match_key,
+    nfc,
+    normalize_token,
+    tail_token,
+)
+
 _ROOM_PATTERNS = (
     re.compile(
         r"\b(?:ROOM|KAMRA)\s*(?:NO\.?|NUMBER|#)?\s*([A-Z0-9]+)\b",
@@ -11,16 +21,16 @@ _ROOM_PATTERNS = (
     ),
     re.compile(r"\bKAMRA\s+([A-Z0-9]+)\b", re.I),
 )
+_DEVA_ROOM_PATTERNS = (
+    re.compile(
+        r"(कमरा|कक्ष)\s*(?:संख्या|नं\.?|नंबर|#)?\s*([0-9०-९]+)",
+        re.UNICODE,
+    ),
+    re.compile(r"(कमरा|कक्ष)\s+([0-9०-९]+)", re.UNICODE),
+)
 
 _WS = re.compile(r"\s+")
 _PUNCT = re.compile(r"[.,;:]+")
-
-
-def normalize_token(value: str | None) -> str:
-    if not value:
-        return ""
-    cleaned = _PUNCT.sub(" ", value.upper())
-    return _WS.sub(" ", cleaned).strip()
 
 
 @dataclass
@@ -37,7 +47,7 @@ class ParseResult:
 
 def extract_room_label(blob: str) -> tuple[str | None, str]:
     """Return (booth_name, blob_with_room_removed)."""
-    text = blob or ""
+    text = nfc(blob)
     for pattern in _ROOM_PATTERNS:
         match = pattern.search(text)
         if not match:
@@ -47,29 +57,63 @@ def extract_room_label(blob: str) -> tuple[str | None, str]:
         remainder = (text[: match.start()] + " " + text[match.end() :]).strip()
         remainder = _WS.sub(" ", remainder)
         return booth_name, remainder
+    for pattern in _DEVA_ROOM_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        room_no = ascii_digits(match.group(2).strip())
+        label = match.group(1)
+        booth_name = f"{label} {room_no}"
+        remainder = (text[: match.start()] + " " + text[match.end() :]).strip()
+        remainder = _WS.sub(" ", remainder)
+        return booth_name, remainder
     return None, text.strip()
 
 
 def strip_village_suffix(blob: str, village_name: str | None) -> tuple[str | None, str]:
-    """If blob ends with the linked village name, strip it."""
+    """If blob ends with the linked village name, strip it (Latin or Devanagari)."""
     if not village_name:
         return None, blob
-    norm_blob = normalize_token(blob)
-    norm_village = normalize_token(village_name)
+    text = nfc(blob)
+    village = village_name.strip()
+    norm_village = normalize_token(village)
     if not norm_village or len(norm_village) < 2:
         return None, blob
-    if norm_blob == norm_village:
-        return village_name.strip(), ""
-    if norm_blob.endswith(" " + norm_village) or norm_blob.endswith(norm_village):
-        # Strip using original casing length via regex on original blob
-        pattern = re.compile(
-            r"[,\s]*" + re.escape(village_name.strip()) + r"\s*$",
-            re.I,
-        )
-        remainder = pattern.sub("", blob).strip()
-        remainder = _WS.sub(" ", remainder)
-        return village_name.strip(), remainder
+
+    if not has_devanagari(text):
+        norm_blob = normalize_token(text)
+        if norm_blob == norm_village:
+            return village, ""
+        if norm_blob.endswith(" " + norm_village) or norm_blob.endswith(norm_village):
+            pattern = re.compile(r"[,\s]*" + re.escape(village) + r"\s*$", re.I)
+            remainder = _WS.sub(" ", pattern.sub("", text).strip())
+            return village, remainder
+
+    tail = tail_token(text)
+    if tail and keys_align(tail, village):
+        pattern = re.compile(r"[,\s]*" + re.escape(tail) + r"\s*$", re.UNICODE)
+        remainder = _WS.sub(" ", pattern.sub("", text).strip())
+        return village, remainder
+
+    vk = match_key(village)
+    bk = match_key(text)
+    if vk and bk and (bk == vk or bk.endswith(" " + vk)):
+        if tail:
+            pattern = re.compile(r"[,\s]*" + re.escape(tail) + r"\s*$", re.UNICODE)
+            remainder = _WS.sub(" ", pattern.sub("", text).strip())
+            return village, remainder
+
     return None, blob
+
+
+def locality_tail_hint(decoded: str | None, parse_locality: str | None = None) -> str | None:
+    if parse_locality:
+        return parse_locality
+    text = (decoded or "").strip()
+    if not text:
+        return None
+    tail = tail_token(text)
+    return tail
 
 
 def parse_compound_name(
@@ -85,7 +129,7 @@ def parse_compound_name(
       PRATHMIK VIDHALAYA ROOM NO. 1 SAIDPURA + village SAIDPURA
       → station=PRATHMIK VIDHALAYA, booth_name=ROOM NO 1, locality=SAIDPURA
     """
-    raw = (station_name or "").strip()
+    raw = nfc(station_name)
     if not raw:
         return ParseResult(rationale="empty station name", confidence=0.0)
 
@@ -117,8 +161,11 @@ def parse_compound_name(
     building = _WS.sub(" ", building).strip(" -,/")
     evidence["building"] = building
 
+    building_key = match_key(building)
+    raw_key = match_key(raw)
+
     # High confidence when we got room + village suffix + non-empty building
-    if booth_name and locality and building and normalize_token(building) != normalize_token(raw):
+    if booth_name and locality and building and building_key and building_key != raw_key:
         return ParseResult(
             station_name=building,
             booth_name=booth_name,
@@ -131,7 +178,7 @@ def parse_compound_name(
         )
 
     # Room only (village already linked or no suffix match)
-    if booth_name and building and normalize_token(building) != normalize_token(raw):
+    if booth_name and building and building_key and building_key != raw_key:
         conf = 0.78 if locality or village_name else 0.65
         return ParseResult(
             station_name=building,
@@ -147,7 +194,7 @@ def parse_compound_name(
         )
 
     # Village suffix only (no room)
-    if locality and building and normalize_token(building) != normalize_token(raw):
+    if locality and building and building_key and building_key != raw_key:
         return ParseResult(
             station_name=building,
             booth_name=None,

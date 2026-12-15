@@ -21,9 +21,28 @@ function previewCell(row) {
     return `${p.before_locality_type || "—"} → ${p.after_locality_type || "—"}`;
   }
   if (row.kind === "link_station_locality") {
-    return `village_id → ${p.after_village_id || "—"}`;
+    const vn = p.village_name ? ` (${p.village_name})` : "";
+    return `village_id → ${p.after_village_id || "—"}${vn}`;
+  }
+  if (row.kind === "link_booth_locality") {
+    return `booth ${p.booth_no || "?"} → vil ${p.after_village_id || "—"} (${p.match_method || "—"})`;
+  }
+  if (row.kind === "investigate_village_conflict") {
+    return `conflict: ${p.original_value || "—"} vs ${p.proposed_value || "?"}`;
+  }
+  if (row.kind === "unresolved_encoding") {
+    return `unresolved: ${p.original_value || "—"}`;
+  }
+  if (p.decoded_unicode) {
+    return `${p.before_station_name || "—"} → ${p.decoded_unicode}`;
   }
   return JSON.stringify(p).slice(0, 120);
+}
+
+function encodingLabel(row) {
+  const sr = row.evidence?.script_repair;
+  if (!sr) return "—";
+  return sr.encoding_type || "—";
 }
 
 export default function PollingIdentityPage() {
@@ -44,6 +63,7 @@ export default function PollingIdentityPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [aiMode, setAiMode] = useState("hybrid");
+  const [encodingFilter, setEncodingFilter] = useState("all");
 
   useEffect(() => {
     let stopped = false;
@@ -141,6 +161,22 @@ export default function PollingIdentityPage() {
     setPage(1);
     setSelected(new Set());
   }, [ac, statusFilter]);
+
+  const previewScan = async () => {
+    if (!ac) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.scanPollingIdentityAc(Number(ac));
+      pushToast(
+        `Scan: ${res.count} findings — encodings: ${JSON.stringify(res.summary?.by_encoding_type || {})}`
+      );
+    } catch (err) {
+      setError(err?.message || "Scan failed");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submitJob = async () => {
     if (!ac) {
@@ -288,6 +324,17 @@ export default function PollingIdentityPage() {
     }
   };
 
+  const visibleProposals = useMemo(() => {
+    if (encodingFilter === "all") return proposals;
+    if (encodingFilter === "encoded") {
+      return proposals.filter((r) => {
+        const t = r.evidence?.script_repair?.encoding_type;
+        return t && !["readable_english", "unicode_devanagari", "readable_latin"].includes(t);
+      });
+    }
+    return proposals.filter((r) => r.evidence?.script_repair?.encoding_type === encodingFilter);
+  }, [proposals, encodingFilter]);
+
   const toggleRow = (proposalId) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -298,7 +345,7 @@ export default function PollingIdentityPage() {
   };
 
   const toggleAllVisible = () => {
-    const visibleIds = proposals.map((row) => row.proposal_id);
+    const visibleIds = visibleProposals.map((row) => row.proposal_id);
     const allVisible = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
     setSelected((prev) => {
       const next = new Set(prev);
@@ -313,6 +360,11 @@ export default function PollingIdentityPage() {
 
   const columns = [
     { key: "kind", label: "Kind", render: (r) => <span className="ra-code">{r.kind}</span> },
+    {
+      key: "encoding",
+      label: "Encoding",
+      render: (r) => <span className="ra-muted">{encodingLabel(r)}</span>,
+    },
     { key: "status", label: "Status", render: (r) => r.status },
     {
       key: "confidence",
@@ -342,8 +394,8 @@ export default function PollingIdentityPage() {
         <div>
           <h1>Polling Identity</h1>
           <p className="ra-muted">
-            Parse compound station blobs into station name, booth_name (room label), and locality type.
-            Never rewrites ECI booth_no. Separate from GIS geometry repairs.
+            Script repair (Kruti Dev / case corruption), compound-name parsing, and village linking.
+            Never rewrites ECI booth_no. Informational proposals (conflicts, unresolved encoding) require manual review.
           </p>
         </div>
       </header>
@@ -400,6 +452,9 @@ export default function PollingIdentityPage() {
               <option value="full_ai">Full AI</option>
             </select>
           </label>
+          <button type="button" className="ra-btn" disabled={busy || !ac} onClick={previewScan}>
+            Preview AC scan
+          </button>
           <button type="button" className="ra-btn ra-btn-primary" disabled={busy || !ac} onClick={submitJob}>
             Submit AC Identity Job
           </button>
@@ -453,6 +508,22 @@ export default function PollingIdentityPage() {
 
       <section className="ra-panel" style={{ marginBottom: "1rem" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end", marginBottom: "0.75rem" }}>
+          <label className="ra-form-field">
+            <span className="ra-form-label">Encoding filter</span>
+            <select
+              className="ra-input"
+              value={encodingFilter}
+              onChange={(e) => setEncodingFilter(e.target.value)}
+            >
+              <option value="all">All findings</option>
+              <option value="encoded">Any suspected encoding</option>
+              <option value="krutidev_010_case_corrupted">Kruti + case corruption</option>
+              <option value="krutidev_010">Kruti Dev 010</option>
+              <option value="unicode_devanagari">Unicode Hindi (Devanagari)</option>
+              <option value="mixed_devanagari_latin">Mixed Hindi + English</option>
+              <option value="unresolved_legacy_latin">Unresolved legacy Latin</option>
+            </select>
+          </label>
           <label className="ra-form-field">
             <span className="ra-form-label">Proposal status</span>
             <select
@@ -519,7 +590,7 @@ export default function PollingIdentityPage() {
         </div>
         <DataTable
           columns={columns}
-          rows={proposals}
+          rows={visibleProposals}
           getRowId={(row) => row.proposal_id}
           selectable
           selectedIds={selected}

@@ -47,7 +47,7 @@ class PollingIdentityWorkflowTests(unittest.TestCase):
         hashed, salt = hash_password_with_new_salt("Polling-identity-local-2026!")
         with psycopg.connect(URL) as c:
             ver = c.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert ver == "legacy_20261215_01", ver
+            assert ver == "legacy_20261215_02", ver
             c.execute(
                 """
                 INSERT INTO root_admins(root_admin_id, username, hashed_password, salt)

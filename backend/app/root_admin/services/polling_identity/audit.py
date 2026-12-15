@@ -1,20 +1,59 @@
-"""AC-scoped scan for compound polling station names needing identity repair."""
+"""AC-scoped scan for compound / encoded polling station names needing identity repair."""
 from __future__ import annotations
 
 import re
 from typing import Any
 
 from .common import rows
-from .parser import normalize_token, parse_compound_name
+from .parser import locality_tail_hint, parse_compound_name
+from .script_repair import repair_as_dict
+from .text_keys import has_devanagari, keys_align, tail_token
+from .village_resolve import resolution_as_dict, resolve_locality
 
 _ROOM_HINT = re.compile(r"\b(?:ROOM|KAMRA)\b", re.I)
+_DEVANAGARI_ROOM = re.compile(r"(?:कमरा|कक्ष)\s*(?:संख्या|नं|#)?\s*[\d०-९]+", re.UNICODE)
+
+
+def _finding_needed(
+    *,
+    name: str,
+    repair: dict[str, Any],
+    has_room: bool,
+    village_in_name: bool,
+    station_village_id: int | None,
+    booth_rows: list[dict[str, Any]],
+) -> bool:
+    encoding_type = repair.get("encoding_type") or ""
+    if repair.get("altered") or encoding_type in (
+        "krutidev_010",
+        "krutidev_010_case_corrupted",
+        "unresolved_legacy_latin",
+    ):
+        return True
+    if has_room or village_in_name:
+        return True
+    if encoding_type in ("unicode_devanagari", "mixed_devanagari_latin") and has_devanagari(name):
+        if station_village_id is None or has_room:
+            return True
+    if station_village_id is None and any(r.get("village_id") is None for r in booth_rows):
+        return True
+    if any((r.get("booth_name") or "").strip() for r in booth_rows):
+        for r in booth_rows:
+            bn = (r.get("booth_name") or "").strip()
+            br = repair_as_dict(bn)
+            if br.get("altered") or br.get("encoding_type") in (
+                "krutidev_010",
+                "krutidev_010_case_corrupted",
+                "unresolved_legacy_latin",
+                "unicode_devanagari",
+                "mixed_devanagari_latin",
+            ):
+                return True
+    return False
 
 
 async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
-    """
-    Return candidate rows where polling_stations.name looks compound
-    (room tokens and/or village suffix present).
-    """
+    """Return stations needing script repair, parsing, and/or village resolution."""
     stations = await rows(
         session,
         """
@@ -25,27 +64,7 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
             ps.village_id,
             v.name AS village_name,
             v.locality_type,
-            (
-                SELECT eb.booth_id
-                FROM public.election_booths eb
-                WHERE eb.ps_id = ps.ps_id
-                ORDER BY eb.election_id DESC, eb.booth_id
-                LIMIT 1
-            ) AS sample_booth_id,
-            (
-                SELECT eb.booth_no
-                FROM public.election_booths eb
-                WHERE eb.ps_id = ps.ps_id
-                ORDER BY eb.election_id DESC, eb.booth_id
-                LIMIT 1
-            ) AS sample_booth_no,
-            (
-                SELECT eb.booth_name
-                FROM public.election_booths eb
-                WHERE eb.ps_id = ps.ps_id
-                ORDER BY eb.election_id DESC, eb.booth_id
-                LIMIT 1
-            ) AS sample_booth_name
+            (ps.location IS NOT NULL) AS has_station_coords
         FROM public.polling_stations ps
         LEFT JOIN public.villages v ON v.village_id = ps.village_id
         WHERE ps.ac_no = :ac
@@ -54,49 +73,119 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
         ac=ac_no,
     )
 
+    booth_by_ps: dict[int, list[dict[str, Any]]] = {}
+    booth_rows = await rows(
+        session,
+        """
+        SELECT DISTINCT ON (eb.ps_id, eb.booth_id)
+            eb.ps_id,
+            eb.booth_id,
+            eb.booth_no,
+            eb.booth_name,
+            eb.village_id,
+            v.name AS village_name
+        FROM public.election_booths eb
+        LEFT JOIN public.villages v ON v.village_id = eb.village_id
+        WHERE eb.ac_no = :ac
+          AND eb.ps_id IS NOT NULL
+        ORDER BY eb.ps_id, eb.booth_id, eb.election_id DESC
+        """,
+        ac=ac_no,
+    )
+    for row in booth_rows:
+        ps_id = int(row["ps_id"])
+        booth_by_ps.setdefault(ps_id, []).append(dict(row))
+
     findings: list[dict[str, Any]] = []
     for row in stations:
         name = (row["station_name"] or "").strip()
         village_name = row["village_name"]
-        has_room = bool(_ROOM_HINT.search(name))
+        ps_id = int(row["ps_id"])
+        booths = booth_by_ps.get(ps_id, [])
+
+        repair = repair_as_dict(name)
+        parse_blob = repair.get("repaired_for_parse") or name
+        has_room = bool(_ROOM_HINT.search(name)) or bool(_DEVANAGARI_ROOM.search(parse_blob))
         village_in_name = False
         if village_name:
-            village_in_name = normalize_token(name).endswith(
-                " " + normalize_token(village_name)
-            ) or normalize_token(name) == normalize_token(village_name)
+            village_in_name = keys_align(parse_blob, village_name) or keys_align(name, village_name)
+            if not village_in_name:
+                tail = tail_token(parse_blob) or tail_token(name)
+                village_in_name = bool(tail and keys_align(tail, village_name))
 
-        # Skip clean names: no room token, name doesn't end with village, booth_name already set
-        if not has_room and not village_in_name:
-            continue
-        if (
-            not has_room
-            and village_in_name
-            and row.get("sample_booth_name")
-            and normalize_token(name) != normalize_token(village_name)
+        station_village_id = int(row["village_id"]) if row["village_id"] is not None else None
+        if not _finding_needed(
+            name=name,
+            repair=repair,
+            has_room=has_room,
+            village_in_name=village_in_name,
+            station_village_id=station_village_id,
+            booth_rows=booths,
         ):
-            # Already partially cleaned except village suffix — still a candidate
-            pass
+            continue
 
-        parsed = parse_compound_name(station_name=name, village_name=village_name)
+        parsed = parse_compound_name(station_name=parse_blob, village_name=village_name)
+        locality_token = locality_tail_hint(repair.get("decoded_unicode"), parsed.locality_name)
+        village_resolution = await resolve_locality(
+            session,
+            ac_no=int(row["ac_no"]),
+            locality_token=locality_token,
+            ps_id=ps_id,
+            linked_village_id=station_village_id,
+            linked_village_name=village_name,
+        )
+
+        booth_repairs = []
+        for b in booths:
+            bn = (b.get("booth_name") or "").strip()
+            if not bn:
+                continue
+            br = repair_as_dict(bn)
+            if br.get("encoding_type") not in (
+                "readable_english",
+                "readable_latin",
+                "empty",
+            ) or br.get("altered"):
+                booth_repairs.append(
+                    {
+                        "booth_id": int(b["booth_id"]),
+                        "booth_no": b.get("booth_no"),
+                        "script_repair": br,
+                    }
+                )
+
+        sample = booths[0] if booths else {}
         findings.append(
             {
-                "ps_id": int(row["ps_id"]),
+                "ps_id": ps_id,
                 "ac_no": int(row["ac_no"]),
                 "station_name": name,
-                "village_id": int(row["village_id"]) if row["village_id"] is not None else None,
+                "village_id": station_village_id,
                 "village_name": village_name,
                 "locality_type": row["locality_type"],
-                "sample_booth_id": int(row["sample_booth_id"])
-                if row["sample_booth_id"] is not None
-                else None,
-                "sample_booth_no": row["sample_booth_no"],
-                "sample_booth_name": row["sample_booth_name"],
+                "has_station_coords": bool(row.get("has_station_coords")),
+                "sample_booth_id": int(sample["booth_id"]) if sample.get("booth_id") else None,
+                "sample_booth_no": sample.get("booth_no"),
+                "sample_booth_name": sample.get("booth_name"),
+                "booths": booths,
+                "booth_repairs": booth_repairs,
                 "has_room_token": has_room,
                 "village_in_name": village_in_name,
+                "encoding_suspected": repair.get("encoding_type")
+                not in (
+                    "readable_english",
+                    "unicode_devanagari",
+                    "mixed_devanagari_latin",
+                    "readable_latin",
+                    "empty",
+                )
+                and repair.get("altered"),
+                "script_repair": repair,
+                "village_resolution": resolution_as_dict(village_resolution),
                 "parse": {
                     "station_name": parsed.station_name,
                     "booth_name": parsed.booth_name,
-                    "locality_name": parsed.locality_name,
+                    "locality_name": parsed.locality_name or locality_token,
                     "locality_type": parsed.locality_type,
                     "confidence": parsed.confidence,
                     "ambiguous": parsed.ambiguous,

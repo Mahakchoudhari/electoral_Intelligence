@@ -8,8 +8,11 @@ _PROPOSAL_KINDS = (
     "normalize_station_name",
     "set_booth_name",
     "link_station_locality",
+    "link_booth_locality",
     "set_locality_type",
     "merge_duplicate_station",
+    "investigate_village_conflict",
+    "unresolved_encoding",
 )
 
 _PROPOSAL_STATUSES = (
@@ -186,7 +189,7 @@ PROPOSALS = sa.Table(
         name="polling_identity_proposals_status_check",
     ),
     sa.CheckConstraint(
-        "source IN ('deterministic','ai','hybrid','manual')",
+        "source IN ('deterministic','ai','hybrid','manual','script_decode')",
         name="polling_identity_proposals_source_check",
     ),
     sa.CheckConstraint("confidence >= 0 AND confidence <= 1", name="polling_identity_proposals_confidence_check"),

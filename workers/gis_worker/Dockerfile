@@ -18,7 +18,9 @@ RUN pip install --upgrade pip \
         "fastapi>=0.115.0" \
         "httpx>=0.28.1" \
         "pydantic>=2.0.0" \
-        "python-multipart>=0.0.9"
+        "python-multipart>=0.0.9" \
+        "indic-transliteration>=2.3.117" \
+        "krutidev-unicode>=1.0.1"
 
 WORKDIR /app/workers/gis_worker
 
