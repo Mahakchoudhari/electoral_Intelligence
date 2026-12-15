@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import os
 import hmac
 import hashlib
@@ -45,6 +47,11 @@ from .graphql import graphql_router
 from .agent_router import agent_router
 from .root_admin.router import router as root_admin_router
 from .root_admin.services.gis_integrity.worker import IntegrityWorker
+from .job_infra.bullmq_bridge import close_bullmq_queues
+from .job_infra.dispatch_relay import outbox_relay_daemon
+from .job_infra.redis_client import close_redis, redis_ping
+from .job_infra.settings import get_job_infra_settings
+from .job_infra.sse_hub import get_job_event_hub
 
 logger = logging.getLogger("electoral_intelligence.api")
 
@@ -68,13 +75,37 @@ async def lifespan(application: FastAPI):
             application.state.gis_integrity_worker.start()
         else:
             application.state.gis_integrity_worker = None
+        application.state.job_relay_stop = asyncio.Event()
+        application.state.job_relay_task = None
+        settings = get_job_infra_settings()
+        if settings.redis_enabled:
+            hub = get_job_event_hub()
+            await hub.start()
+            if settings.api_runs_outbox_relay(embedded_worker=embedded):
+                application.state.job_relay_task = asyncio.create_task(
+                    outbox_relay_daemon(runtime, stop_event=application.state.job_relay_stop),
+                    name="api-outbox-relay",
+                )
     else:
         application.state.database_runtime = None
         application.state.gis_integrity_worker = None
         application.state.gis_embedded_worker = False
+        application.state.job_relay_stop = None
+        application.state.job_relay_task = None
     try:
         yield
     finally:
+        if getattr(application.state, "job_relay_stop", None) is not None:
+            application.state.job_relay_stop.set()
+        relay_task = getattr(application.state, "job_relay_task", None)
+        if relay_task is not None:
+            relay_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await relay_task
+        with contextlib.suppress(Exception):
+            await get_job_event_hub().stop()
+        await close_bullmq_queues()
+        await close_redis()
         if application.state.database_runtime is not None:
             if application.state.gis_integrity_worker is not None:
                 await application.state.gis_integrity_worker.stop()
@@ -558,4 +589,5 @@ async def health_check(request: Request):
     runtime = getattr(request.app.state, "database_runtime", None)
     if runtime is not None:
         payload["database_pool"] = runtime.pool_status()
+    payload["job_queue"] = await redis_ping()
     return payload

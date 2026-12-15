@@ -13,6 +13,15 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from electoral_db.models import GIS_JOBS_TABLE as J
+
+from app.job_infra.queue_hooks import (
+    on_job_enqueued,
+    on_job_started,
+    on_progress,
+    on_terminal,
+    should_persist_progress_pg,
+)
+from app.job_infra.settings import get_job_infra_settings
 from .common import one, rows, serialize
 
 
@@ -146,6 +155,14 @@ class PostgresQueueAdapter(BaseQueueAdapter):
         )
         try:
             row = (await session.execute(stmt)).mappings().one()
+            data = dict(row)
+            await on_job_enqueued(
+                session,
+                domain="gis",
+                job_id=data["job_id"],
+                dispatch_generation=int(data.get("dispatch_generation") or 1),
+                ac_no=int(data["ac_no"]) if data.get("ac_no") is not None else None,
+            )
             return {**serialize(row), "deduplicated": False}
         except IntegrityError:
             if idempotency_key:
@@ -210,7 +227,68 @@ class PostgresQueueAdapter(BaseQueueAdapter):
             worker_id=worker_id,
             lease_secs=int(lease_seconds),
         )
-        return dict(row) if row else None
+        if row:
+            claimed = dict(row)
+            await on_job_started("gis", claimed)
+            return claimed
+        return None
+
+    async def claim_by_id(
+        self,
+        session,
+        *,
+        job_id: UUID,
+        worker_id: str,
+        lease_seconds: int = 90,
+        dispatch_generation: int | None = None,
+    ) -> dict[str, Any] | None:
+        lease_id = uuid4()
+        gen_clause = "AND j.dispatch_generation = :gen" if dispatch_generation is not None else ""
+        params: dict[str, Any] = {
+            "jid": job_id,
+            "lease_id": lease_id,
+            "worker_id": worker_id,
+            "lease_secs": int(lease_seconds),
+        }
+        if dispatch_generation is not None:
+            params["gen"] = int(dispatch_generation)
+        row = await one(
+            session,
+            f"""
+            UPDATE public.gis_jobs j
+            SET status = 'running',
+                attempt = j.attempt + 1,
+                fencing_token = j.fencing_token + 1,
+                lease_id = :lease_id,
+                worker_id = :worker_id,
+                heartbeat_at = now(),
+                lease_expires_at = now() + make_interval(secs => :lease_secs),
+                started_at = COALESCE(j.started_at, now()),
+                progress = GREATEST(j.progress, 2),
+                phase = CASE WHEN j.status = 'running'
+                    THEN 'Recovered after lease expiry'
+                    ELSE 'Claimed by GIS worker' END,
+                error = NULL
+            WHERE j.job_id = :jid
+              AND (
+                (j.status = 'queued' AND j.cancel_requested = false AND j.next_run_at <= now())
+                OR (
+                    j.status = 'running'
+                    AND j.lease_expires_at IS NOT NULL
+                    AND j.lease_expires_at < now()
+                    AND j.attempt < j.max_attempts
+                )
+              )
+              {gen_clause}
+            RETURNING j.*
+            """,
+            **params,
+        )
+        if row:
+            claimed = dict(row)
+            await on_job_started("gis", claimed)
+            return claimed
+        return None
 
     async def heartbeat(self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, lease_seconds: int = 90) -> bool:
         row = await one(
@@ -232,26 +310,52 @@ class PostgresQueueAdapter(BaseQueueAdapter):
     async def report_progress(
         self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, progress: int, phase: str
     ) -> None:
-        row = await one(
-            session,
-            """
-            UPDATE public.gis_jobs
-            SET progress = :prog,
-                phase = :phase,
-                heartbeat_at = now()
-            WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
-            RETURNING cancel_requested
-            """,
-            jid=job_id,
-            lid=lease_id,
-            ft=fencing_token,
-            prog=max(0, min(100, int(progress))),
-            phase=phase[:200],
-        )
+        prog = max(0, min(100, int(progress)))
+        phase_s = phase[:200]
+        force_pg = prog >= 100
+        persist_pg = await should_persist_progress_pg(job_id, force=force_pg)
+        if persist_pg:
+            row = await one(
+                session,
+                """
+                UPDATE public.gis_jobs
+                SET progress = :prog,
+                    phase = :phase,
+                    heartbeat_at = now()
+                WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
+                RETURNING cancel_requested, ac_no
+                """,
+                jid=job_id,
+                lid=lease_id,
+                ft=fencing_token,
+                prog=prog,
+                phase=phase_s,
+            )
+        else:
+            row = await one(
+                session,
+                """
+                UPDATE public.gis_jobs
+                SET heartbeat_at = now()
+                WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
+                RETURNING cancel_requested, ac_no
+                """,
+                jid=job_id,
+                lid=lease_id,
+                ft=fencing_token,
+            )
         if row is None:
             raise LeaseLostError(f"Lost lease/fencing token on gis_job {job_id}")
         if row["cancel_requested"]:
             raise JobCancelledError(f"Cancellation requested on gis_job {job_id}")
+        await on_progress(
+            "gis",
+            job_id=job_id,
+            progress=prog,
+            phase=phase_s,
+            ac_no=int(row["ac_no"]) if row.get("ac_no") is not None else None,
+            seq=prog,
+        )
 
     async def complete(
         self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, result: dict[str, Any], audit_id: UUID | None = None
@@ -270,6 +374,14 @@ class PostgresQueueAdapter(BaseQueueAdapter):
                 finished_at=text("now()"),
             )
         )
+        if res.rowcount == 1:
+            await on_terminal(
+                "gis",
+                job_id=job_id,
+                event_type="job.completed",
+                ac_no=None,
+                payload={"progress": 100},
+            )
         return res.rowcount == 1
 
     async def fail_or_retry(
@@ -287,21 +399,39 @@ class PostgresQueueAdapter(BaseQueueAdapter):
         err_short = str(error)[:2000]
         if int(cur["attempt"]) < int(cur["max_attempts"]):
             backoff_sec = min(300, 5 * (2 ** (int(cur["attempt"]) - 1)))
-            await session.execute(
+            updated = await one(
+                session,
                 text(
                     """
-                    UPDATE public.gis_jobs
+                    UPDATE public.gis_jobs j
                     SET status = 'queued',
+                        dispatch_generation = j.dispatch_generation + 1,
                         next_run_at = now() + make_interval(secs => :backoff),
                         lease_id = NULL,
                         lease_expires_at = NULL,
                         phase = :phase,
                         error = :err
                     WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft
+                    RETURNING j.dispatch_generation, j.ac_no
                     """
                 ),
-                {"backoff": backoff_sec, "phase": f"Retry scheduled in {backoff_sec}s", "err": err_short, "jid": job_id, "lid": lease_id, "ft": fencing_token},
+                {
+                    "backoff": backoff_sec,
+                    "phase": f"Retry scheduled in {backoff_sec}s",
+                    "err": err_short,
+                    "jid": job_id,
+                    "lid": lease_id,
+                    "ft": fencing_token,
+                },
             )
+            if updated:
+                await on_job_enqueued(
+                    session,
+                    domain="gis",
+                    job_id=job_id,
+                    dispatch_generation=int(updated["dispatch_generation"]),
+                    ac_no=int(updated["ac_no"]) if updated.get("ac_no") is not None else None,
+                )
             return "requeued"
         await session.execute(
             update(J)
@@ -315,6 +445,7 @@ class PostgresQueueAdapter(BaseQueueAdapter):
                 finished_at=text("now()"),
             )
         )
+        await on_terminal("gis", job_id=job_id, event_type="job.failed", ac_no=None, payload={"error": err_short})
         return "failed"
 
     async def mark_cancelled(self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, reason: str) -> bool:
@@ -330,29 +461,26 @@ class PostgresQueueAdapter(BaseQueueAdapter):
                 finished_at=text("now()"),
             )
         )
+        if res.rowcount == 1:
+            await on_terminal(
+                "gis",
+                job_id=job_id,
+                event_type="job.cancelled",
+                ac_no=None,
+                payload={"reason": reason[:500]},
+            )
         return res.rowcount == 1
 
 
-class RedisOptionalQueueAdapter(PostgresQueueAdapter):
-    """
-    Optional Redis adapter extending PostgresQueueAdapter for push-wakeup notifications
-    when GIS_QUEUE_BACKEND=redis is explicitly configured after benchmarking.
-    Falls back cleanly to pure PostgreSQL polling if Redis is unconfigured.
-    """
+class RedisDispatchQueueAdapter(PostgresQueueAdapter):
+    """PostgreSQL-authoritative queue with outbox + BullMQ dispatch when redis is enabled."""
 
     backend_name = "redis"
 
-    def __init__(self, redis_url: str | None = None):
-        self.redis_url = redis_url or os.getenv("REDIS_URL", "").strip()
-
-    async def enqueue(self, session, **kwargs) -> dict[str, Any]:
-        job = await super().enqueue(session, **kwargs)
-        # Hook point for Redis XADD/PUBLISH wakeup when redis client is configured.
-        return job
+    def __init__(self) -> None:
+        settings = get_job_infra_settings()
+        self.backend_name = "redis" if settings.redis_enabled else "postgres"
 
 
 def get_queue_adapter() -> BaseQueueAdapter:
-    backend = os.getenv("GIS_QUEUE_BACKEND", "postgres").strip().lower()
-    if backend == "redis":
-        return RedisOptionalQueueAdapter()
-    return PostgresQueueAdapter()
+    return RedisDispatchQueueAdapter()

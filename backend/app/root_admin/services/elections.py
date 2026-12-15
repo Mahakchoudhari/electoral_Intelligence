@@ -29,6 +29,7 @@ from electoral_db.models import (
 )
 
 from .audit import record_admin_audit
+from .geography import _is_active_where
 
 MAX_PAGE_SIZE = 100
 
@@ -103,11 +104,15 @@ async def list_elections(
     q: str | None = None,
     election_year: int | None = None,
     election_type: str | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(Elections.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -157,6 +162,7 @@ async def list_elections(
             Elections.election_year,
             Elections.election_type,
             Elections.election_name,
+            Elections.is_active,
             func.coalesce(booth_sq.c.booth_count, 0).label("booth_count"),
             func.coalesce(booth_sq.c.ac_count, 0).label("ac_count"),
             func.coalesce(result_sq.c.result_count, 0).label("result_count"),
@@ -193,6 +199,7 @@ async def list_elections(
         item["display_name"] = _display_election_name(item)
         item["year_type_locked"] = item["booth_count"] > 0 or item["result_count"] > 0
         item["deletion_allowed"] = False
+        item["is_active"] = bool(item.get("is_active", True))
         items.append(item)
 
     return {
@@ -239,6 +246,7 @@ async def get_election(session: AsyncSession, election_id: int) -> dict[str, Any
                 Elections.election_year,
                 Elections.election_type,
                 Elections.election_name,
+                Elections.is_active,
             ).where(Elections.election_id == election_id)
         )
     ).mappings().first()
@@ -254,6 +262,7 @@ async def get_election(session: AsyncSession, election_id: int) -> dict[str, Any
     item["display_name"] = _display_election_name(item)
     item["year_type_locked"] = booth_count > 0 or result_count > 0
     item["deletion_allowed"] = False
+    item["is_active"] = bool(item.get("is_active", True))
     return item
 
 
@@ -264,6 +273,7 @@ async def create_election(
     election_year: int,
     election_type: str,
     election_name: str | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned_type = election_type.strip().lower()
     if not cleaned_type:
@@ -286,6 +296,7 @@ async def create_election(
         election_year=election_year,
         election_type=cleaned_type,
         election_name=election_name,
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -320,6 +331,7 @@ async def update_election(
     election_year: int | None = None,
     election_type: str | None = None,
     election_name: str | None = None,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = await _require_election(session, election_id)
     before = await get_election(session, election_id)
@@ -353,6 +365,8 @@ async def update_election(
         raise ValueError(
             f"An election for year={record.election_year} type={record.election_type} already exists."
         )
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     await session.flush()
     after = await get_election(session, election_id)
@@ -395,6 +409,7 @@ def _party_item(row: Any) -> dict[str, Any]:
         "candidate_count": int(row.get("candidate_count") or 0),
         "nomination_count": int(row.get("nomination_count") or 0),
         "deletion_allowed": False,
+        "is_active": bool(row.get("is_active", True)),
     }
 
 
@@ -402,11 +417,15 @@ async def list_parties(
     session: AsyncSession,
     *,
     q: str | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(Parties.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -440,6 +459,7 @@ async def list_parties(
             Parties.party_id,
             Parties.name,
             Parties.abbreviation,
+            Parties.is_active,
             func.coalesce(cand_sq.c.candidate_count, 0).label("candidate_count"),
             func.coalesce(nom_sq.c.nomination_count, 0).label("nomination_count"),
         )
@@ -490,7 +510,7 @@ async def get_party(session: AsyncSession, party_id: int) -> dict[str, Any] | No
     )
     row = (
         await session.execute(
-            select(Parties.party_id, Parties.name, Parties.abbreviation).where(
+            select(Parties.party_id, Parties.name, Parties.abbreviation, Parties.is_active).where(
                 Parties.party_id == party_id
             )
         )
@@ -506,6 +526,7 @@ async def create_party(
     acting_root_admin: dict[str, Any],
     name: str,
     abbreviation: str | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned = name.strip()
     abbr = abbreviation.strip().upper() if abbreviation else None
@@ -525,7 +546,7 @@ async def create_party(
         if abbr_conflict is not None:
             raise ValueError(f'A party with abbreviation "{abbr}" already exists.')
 
-    record = Parties(name=cleaned, abbreviation=abbr)
+    record = Parties(name=cleaned, abbreviation=abbr, is_active=bool(is_active))
     session.add(record)
     await session.flush()
 
@@ -558,6 +579,7 @@ async def update_party(
     name: str | None = None,
     abbreviation: str | None = None,
     clear_abbreviation: bool = False,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = await _require_party(session, party_id)
     before = await get_party(session, party_id)
@@ -576,6 +598,8 @@ async def update_party(
         if conflict is not None:
             raise ValueError(f'A party named "{cleaned}" already exists.')
         record.name = cleaned
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     if clear_abbreviation:
         record.abbreviation = None
@@ -635,6 +659,7 @@ def _candidate_item(row: Any) -> dict[str, Any]:
         "nomination_count": int(row.get("nomination_count") or 0),
         "party_locked": int(row.get("nomination_count") or 0) > 0,
         "deletion_allowed": False,
+        "is_active": bool(row.get("is_active", True)),
     }
 
 
@@ -643,11 +668,15 @@ async def list_candidates(
     *,
     q: str | None = None,
     party_id: int | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(Candidates.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -675,6 +704,7 @@ async def list_candidates(
             Candidates.candidate_id,
             Candidates.name,
             Candidates.party_id,
+            Candidates.is_active,
             Parties.name.label("party_name"),
             Parties.abbreviation.label("party_abbreviation"),
             func.coalesce(nom_sq.c.nomination_count, 0).label("nomination_count"),
@@ -723,6 +753,7 @@ async def get_candidate(session: AsyncSession, candidate_id: int) -> dict[str, A
                 Candidates.candidate_id,
                 Candidates.name,
                 Candidates.party_id,
+                Candidates.is_active,
                 Parties.name.label("party_name"),
                 Parties.abbreviation.label("party_abbreviation"),
             )
@@ -741,6 +772,7 @@ async def create_candidate(
     acting_root_admin: dict[str, Any],
     name: str,
     party_id: int | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned = name.strip()
     if not cleaned:
@@ -748,7 +780,7 @@ async def create_candidate(
     if party_id is not None:
         await _require_party(session, party_id)
 
-    record = Candidates(name=cleaned, party_id=party_id)
+    record = Candidates(name=cleaned, party_id=party_id, is_active=bool(is_active))
     session.add(record)
     await session.flush()
 
@@ -781,6 +813,7 @@ async def update_candidate(
     name: str | None = None,
     party_id: int | None = None,
     clear_party_id: bool = False,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = await _require_candidate(session, candidate_id)
     before = await get_candidate(session, candidate_id)
@@ -801,6 +834,8 @@ async def update_candidate(
     elif party_id is not None:
         await _require_party(session, party_id)
         record.party_id = party_id
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     await session.flush()
     after = await get_candidate(session, candidate_id)

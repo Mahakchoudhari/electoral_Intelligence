@@ -5,6 +5,11 @@ import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { validateGeoJsonGeometry } from "../../services/geometryValidation.js";
@@ -63,6 +68,7 @@ export default function BoundariesPage() {
   const [search, setSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [linkFilter, setLinkFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [form, setForm] = useState({
@@ -74,6 +80,7 @@ export default function BoundariesPage() {
     alternate_name: "",
     reason: "",
     geometry: SAMPLE_POLYGON,
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -98,7 +105,7 @@ export default function BoundariesPage() {
     };
   }, []);
 
-  const filterKey = `${search}|${acFilter}|${linkFilter}`;
+  const filterKey = `${search}|${acFilter}|${linkFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -119,6 +126,7 @@ export default function BoundariesPage() {
         q: search || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         linked,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       });
@@ -155,6 +163,7 @@ export default function BoundariesPage() {
     setSearch("");
     setAcFilter("ALL");
     setLinkFilter("ALL");
+    setActiveFilter("ALL");
   };
 
   const openCreate = () => {
@@ -167,6 +176,7 @@ export default function BoundariesPage() {
       alternate_name: "",
       reason: "Create boundary parcel from Root Admin list",
       geometry: SAMPLE_POLYGON,
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -193,6 +203,7 @@ export default function BoundariesPage() {
         alternate_name: form.alternate_name.trim() || undefined,
         reason: form.reason.trim() || undefined,
         geometry,
+        is_active: form.is_active !== false,
       });
       const created = result?.boundary || result;
       const objectid = created?.objectid;
@@ -316,6 +327,11 @@ export default function BoundariesPage() {
       ),
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -402,6 +418,13 @@ export default function BoundariesPage() {
               { value: "LINKED", label: "Linked to Village" },
               { value: "UNLINKED", label: "Unlinked (Missing FK)" },
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: setActiveFilter,
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -541,6 +564,11 @@ export default function BoundariesPage() {
             onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))}
           />
         </div>
+        <CatalogActiveField
+          id="ra-bnd-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
         <div className="ra-form-field">
           <label className="ra-form-label" htmlFor="ra-bnd-geom">geometry (GeoJSON Polygon/MultiPolygon)</label>
           <textarea

@@ -51,6 +51,9 @@ export async function saveCandidate(payload, isEdit = false) {
     } else if (Number.isFinite(partyId) && partyId > 0) {
       body.party_id = partyId;
     }
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(payload.is_active);
+    }
     return rootAdminRequest(`/api/root-admin/candidates/${encodeURIComponent(candidateId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -62,6 +65,7 @@ export async function saveCandidate(payload, isEdit = false) {
     body: JSON.stringify({
       name,
       party_id: Number.isFinite(partyId) && partyId > 0 ? partyId : null,
+      is_active: payload.is_active !== false,
     }),
   });
 }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ async def list_elections(
     q: str | None = Query(default=None, max_length=100),
     election_year: int | None = Query(default=None, ge=1950, le=2100),
     election_type: str | None = Query(default=None, max_length=64),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -43,6 +44,7 @@ async def list_elections(
         q=q,
         election_year=election_year,
         election_type=election_type,
+        is_active=is_active,
         page=page,
         page_size=page_size,
     )
@@ -73,6 +75,7 @@ async def create_election(
             election_year=payload.election_year,
             election_type=payload.election_type,
             election_name=payload.election_name,
+            is_active=payload.is_active,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -93,6 +96,7 @@ async def patch_election(
             election_year=payload.election_year,
             election_type=payload.election_type,
             election_name=payload.election_name,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -124,10 +128,13 @@ async def list_parties(
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
     q: str | None = Query(default=None, max_length=100),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
-    return await elections_service.list_parties(session, q=q, page=page, page_size=page_size)
+    return await elections_service.list_parties(
+        session, q=q, is_active=is_active, page=page, page_size=page_size
+    )
 
 
 @router.get("/parties/{party_id}")
@@ -154,6 +161,7 @@ async def create_party(
             acting_root_admin=root_admin,
             name=payload.name,
             abbreviation=payload.abbreviation,
+            is_active=payload.is_active,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -174,6 +182,7 @@ async def patch_party(
             name=payload.name,
             abbreviation=payload.abbreviation,
             clear_abbreviation=payload.clear_abbreviation,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -203,11 +212,12 @@ async def list_candidates(
     session: AsyncSession = Depends(get_database_session),
     q: str | None = Query(default=None, max_length=100),
     party_id: int | None = Query(default=None, gt=0),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
     return await elections_service.list_candidates(
-        session, q=q, party_id=party_id, page=page, page_size=page_size
+        session, q=q, party_id=party_id, is_active=is_active, page=page, page_size=page_size
     )
 
 
@@ -237,6 +247,7 @@ async def create_candidate(
             acting_root_admin=root_admin,
             name=payload.name,
             party_id=payload.party_id,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -259,6 +270,7 @@ async def patch_candidate(
             name=payload.name,
             party_id=payload.party_id,
             clear_party_id=payload.clear_party_id,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

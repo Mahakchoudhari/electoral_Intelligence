@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 class PollingStationCreateIn(BaseModel):
     ac_no: int = Field(gt=0)
     name: str = Field(min_length=1, max_length=500)
+    is_active: bool = True
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
     village_id: int | None = Field(default=None, gt=0)
@@ -22,6 +23,7 @@ class PollingStationCreateIn(BaseModel):
 
 
 class PollingStationUpdateIn(BaseModel):
+    is_active: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=500)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
@@ -43,6 +45,7 @@ class PollingStationUpdateIn(BaseModel):
 class ElectionBoothCreateIn(BaseModel):
     election_id: int = Field(gt=0)
     ac_no: int = Field(gt=0)
+    is_active: bool = True
     booth_no: str = Field(min_length=1, max_length=64)
     booth_name: str | None = Field(default=None, max_length=200)
     ps_id: int | None = Field(default=None, gt=0)
@@ -78,6 +81,7 @@ class ElectionBoothCreateIn(BaseModel):
 class ElectionBoothUpdateIn(BaseModel):
     """Safe mapping corrections only — election_id, ac_no, booth_no are immutable."""
 
+    is_active: bool | None = None
     booth_name: str | None = Field(default=None, max_length=200)
     clear_booth_name: bool = False
     ps_id: int | None = Field(default=None, gt=0)

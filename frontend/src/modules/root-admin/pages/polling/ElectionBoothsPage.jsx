@@ -4,6 +4,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { fetchCatalogPages } from "../../services/api/pagination.js";
@@ -25,6 +30,7 @@ export default function ElectionBoothsPage() {
   const [search, setSearch] = useState("");
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -36,6 +42,7 @@ export default function ElectionBoothsPage() {
     booth_no: "",
     booth_name: "",
     village_id: "",
+    is_active: true,
   });
   const [formStations, setFormStations] = useState(EMPTY_ROWS);
   const [formVillages, setFormVillages] = useState(EMPTY_ROWS);
@@ -63,7 +70,7 @@ export default function ElectionBoothsPage() {
     };
   }, []);
 
-  const filterKey = `${search}|${electionFilter}|${acFilter}`;
+  const filterKey = `${search}|${electionFilter}|${acFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -83,6 +90,7 @@ export default function ElectionBoothsPage() {
         q: search || undefined,
         election_id: electionFilter !== "ALL" ? electionFilter : undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -98,7 +106,11 @@ export default function ElectionBoothsPage() {
     }
     try {
       const [stations, villages] = await Promise.all([
-        fetchCatalogPages(listPollingStations, { ac_no: acNo }, { maxItems: 500, maxPages: 5 }),
+        fetchCatalogPages(
+          listPollingStations,
+          { ac_no: acNo, is_active: "true" },
+          { maxItems: 500, maxPages: 5 }
+        ),
         fetchCatalogPages(
           listVillages,
           {  ac_no: acNo },
@@ -125,6 +137,7 @@ export default function ElectionBoothsPage() {
       booth_no: "",
       booth_name: "",
       village_id: "",
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -141,6 +154,7 @@ export default function ElectionBoothsPage() {
       booth_no: String(row.booth_no),
       booth_name: row.booth_name != null ? String(row.booth_name) : "",
       village_id: row.village_id != null ? String(row.village_id) : "",
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -241,6 +255,11 @@ export default function ElectionBoothsPage() {
         ),
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -292,6 +311,7 @@ export default function ElectionBoothsPage() {
           setSearch("");
           setElectionFilter("ALL");
           setAcFilter("ALL");
+          setActiveFilter("ALL");
           setPage(1);
         }}
         filters={[
@@ -323,6 +343,16 @@ export default function ElectionBoothsPage() {
               { value: "ALL", label: "All Constituencies" },
               ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: (v) => {
+              setActiveFilter(v);
+              setPage(1);
+            },
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -471,6 +501,11 @@ export default function ElectionBoothsPage() {
           </select>
         </div>
 
+        <CatalogActiveField
+          id="ra-eb-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
         <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
           Locality mappings are scoped to the booth’s constituency.
         </p>

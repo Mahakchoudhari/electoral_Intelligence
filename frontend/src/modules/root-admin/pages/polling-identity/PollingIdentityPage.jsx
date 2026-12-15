@@ -5,6 +5,7 @@ import { useRootAdminToast } from "../../hooks/useToast.js";
 import { DEFAULT_PAGE_SIZE } from "../../services/api/pagination.js";
 import { listConstituencyOptions, listDistrictOptions } from "../../services/api/geographyApi.js";
 import * as api from "../../services/api/pollingIdentityApi.js";
+import { useJobEventStream } from "../../hooks/useJobEventStream.js";
 
 const EMPTY = [];
 const BATCH_MAX = 200;
@@ -127,6 +128,43 @@ export default function PollingIdentityPage() {
     reload();
   }, [reload]);
 
+  const onJobEvent = useCallback(
+    (envelope) => {
+      const jobId = envelope?.job_id;
+      const payload = envelope?.payload || {};
+      if (envelope?.type === "job.completed" || envelope?.type === "proposals.batch") {
+        reload();
+        return;
+      }
+      if (!jobId) return;
+      if (envelope.type === "job.progress" || envelope.type === "job.phase" || envelope.type === "job.started") {
+        setJobs((prev) =>
+          prev.map((row) =>
+            row.job_id === jobId
+              ? {
+                  ...row,
+                  progress: payload.progress ?? row.progress,
+                  phase: payload.phase ?? row.phase,
+                  status: row.status === "queued" ? "running" : row.status,
+                }
+              : row
+          )
+        );
+      }
+      if (envelope.type === "job.failed" || envelope.type === "job.cancelled") {
+        reload();
+      }
+    },
+    [reload]
+  );
+
+  const { streamHealthy } = useJobEventStream({
+    acNo: ac ? Number(ac) : null,
+    domains: "polling_identity",
+    onEvent: onJobEvent,
+    enabled: Boolean(ac),
+  });
+
   const hasActiveJobs = useMemo(
     () =>
       jobs.some(
@@ -136,7 +174,7 @@ export default function PollingIdentityPage() {
   );
 
   useEffect(() => {
-    if (!ac || !hasActiveJobs) return undefined;
+    if (!ac || !hasActiveJobs || streamHealthy) return undefined;
     let stopped = false;
     const pollJobs = async () => {
       try {
@@ -172,7 +210,7 @@ export default function PollingIdentityPage() {
       stopped = true;
       clearInterval(timer);
     };
-  }, [ac, hasActiveJobs, reload]);
+  }, [ac, hasActiveJobs, reload, streamHealthy]);
 
   useEffect(() => {
     setPage(1);

@@ -5,6 +5,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { fetchCatalogPages } from "../../services/api/pagination.js";
@@ -18,6 +23,7 @@ export default function ConstituenciesPage() {
   const [districts, setDistricts] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
   const [districtFilter, setDistrictFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -28,6 +34,7 @@ export default function ConstituenciesPage() {
     geojson_name: "",
     lat: "",
     lng: "",
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -46,7 +53,7 @@ export default function ConstituenciesPage() {
     };
   }, []);
 
-  const filterKey = `${search}|${districtFilter}`;
+  const filterKey = `${search}|${districtFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -64,6 +71,7 @@ export default function ConstituenciesPage() {
       listConstituencies({
         q: search || undefined,
         district_code: districtFilter !== "ALL" ? districtFilter : undefined,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -78,6 +86,7 @@ export default function ConstituenciesPage() {
   const resetFilters = () => {
     setSearch("");
     setDistrictFilter("ALL");
+    setActiveFilter("ALL");
   };
 
   const openCreate = () => {
@@ -89,6 +98,7 @@ export default function ConstituenciesPage() {
       geojson_name: "",
       lat: "",
       lng: "",
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -104,6 +114,7 @@ export default function ConstituenciesPage() {
       geojson_name: row.geojson_name || "",
       lng: coords[0] ?? "",
       lat: coords[1] ?? "",
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -168,6 +179,11 @@ export default function ConstituenciesPage() {
       ),
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (row) => <CatalogActiveStatus isActive={row.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (row) => (
@@ -223,6 +239,13 @@ export default function ConstituenciesPage() {
                 label: d.name,
               })),
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: setActiveFilter,
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -335,6 +358,11 @@ export default function ConstituenciesPage() {
             />
           </div>
         </div>
+        <CatalogActiveField
+          id="ra-ac-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((f) => ({ ...f, is_active }))}
+        />
       </FormDrawer>
     </div>
   );

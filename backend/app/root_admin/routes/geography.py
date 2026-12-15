@@ -28,11 +28,12 @@ async def list_districts(
     session: AsyncSession = Depends(get_database_session),
     q: str | None = Query(default=None, max_length=100),
     state_code: str | None = Query(default=None, max_length=32),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
     return await geography_service.list_districts(
-        session, q=q, state_code=state_code, page=page, page_size=page_size
+        session, q=q, state_code=state_code, is_active=is_active, page=page, page_size=page_size
     )
 
 
@@ -40,8 +41,9 @@ async def list_districts(
 async def district_options(
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
+    active_only: bool = Query(default=True),
 ) -> dict[str, Any]:
-    return await geography_service.district_options(session)
+    return await geography_service.district_options(session, active_only=active_only)
 
 
 @router.get("/districts/{district_code}")
@@ -76,6 +78,7 @@ async def create_district(
             state_code=payload.state_code,
             state_name=payload.state_name,
             source_properties=payload.source_properties,
+            is_active=payload.is_active,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -100,6 +103,7 @@ async def patch_district(
             clear_district_lgd=payload.clear_district_lgd,
             gis_boundary=payload.gis_boundary,
             reason=payload.reason,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -114,11 +118,17 @@ async def list_constituencies(
     session: AsyncSession = Depends(get_database_session),
     q: str | None = Query(default=None, max_length=100),
     district_code: int | None = Query(default=None),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
     return await geography_service.list_constituencies(
-        session, q=q, district_code=district_code, page=page, page_size=page_size
+        session,
+        q=q,
+        district_code=district_code,
+        is_active=is_active,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -127,8 +137,11 @@ async def constituency_options(
     _: dict[str, Any] = Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
     district_code: int | None = Query(default=None),
+    active_only: bool = Query(default=True),
 ) -> dict[str, Any]:
-    return await geography_service.constituency_options(session, district_code=district_code)
+    return await geography_service.constituency_options(
+        session, district_code=district_code, active_only=active_only
+    )
 
 
 @router.get("/constituencies/{ac_no}")
@@ -162,6 +175,7 @@ async def create_constituency(
             geojson_name=payload.geojson_name,
             lat=payload.lat,
             lng=payload.lng,
+            is_active=payload.is_active,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -189,6 +203,7 @@ async def patch_constituency(
             gis_boundary=payload.gis_boundary,
             clear_gis_boundary=payload.clear_gis_boundary,
             reason=payload.reason,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -205,6 +220,7 @@ async def list_villages(
     q: str | None = Query(default=None, max_length=100),
     ac_no: int | None = Query(default=None),
     district_code: int | None = Query(default=None),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -214,6 +230,7 @@ async def list_villages(
             q=q,
             ac_no=ac_no,
             district_code=district_code,
+            is_active=is_active,
             page=page,
             page_size=page_size,
         )
@@ -248,6 +265,7 @@ async def create_village(
             village_code=payload.village_code,
             sentiment=payload.sentiment,
             locality_type=payload.locality_type,
+            is_active=payload.is_active,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -319,6 +337,7 @@ async def patch_village(
             locality_type=payload.locality_type,
             clear_village_code=payload.clear_village_code,
             clear_sentiment=payload.clear_sentiment,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -61,6 +61,9 @@ export async function saveElection(payload, isEdit = false) {
       body.election_type = type;
       if (name !== undefined) body.election_name = name || null;
     }
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(payload.is_active);
+    }
     return rootAdminRequest(`/api/root-admin/elections/${encodeURIComponent(electionId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -73,6 +76,7 @@ export async function saveElection(payload, isEdit = false) {
       election_year: year,
       election_type: type,
       election_name: name || null,
+      is_active: payload.is_active !== false,
     }),
   });
 }

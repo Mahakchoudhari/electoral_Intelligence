@@ -4,6 +4,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { listParties, saveParty } from "../../services/rootAdminApi.js";
@@ -11,14 +16,15 @@ import { listParties, saveParty } from "../../services/rootAdminApi.js";
 export default function PartiesPage() {
   const { pushToast } = useRootAdminToast();
   const [search, setSearch] = useState("");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
-  const [form, setForm] = useState({ party_id: "", name: "", abbreviation: "" });
+  const [form, setForm] = useState({ party_id: "", name: "", abbreviation: "", is_active: true });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const filterKey = search;
+  const filterKey = `${search}|${activeFilter}`;
   const {
     rows,
     total,
@@ -36,6 +42,7 @@ export default function PartiesPage() {
     fetcher: ({ page: p, page_size }) =>
       listParties({
         q: search || undefined,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -45,7 +52,7 @@ export default function PartiesPage() {
 
   const openCreate = () => {
     setIsEdit(false);
-    setForm({ party_id: "", name: "", abbreviation: "" });
+    setForm({ party_id: "", name: "", abbreviation: "", is_active: true });
     setFormError("");
     setDrawerOpen(true);
   };
@@ -56,6 +63,7 @@ export default function PartiesPage() {
       party_id: String(row.party_id),
       name: row.name || "",
       abbreviation: row.abbreviation || "",
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -117,6 +125,11 @@ export default function PartiesPage() {
       render: (r) => r.nomination_count,
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -164,8 +177,21 @@ export default function PartiesPage() {
         searchPlaceholder="Search party name or abbreviation..."
         onReset={() => {
           setSearch("");
+          setActiveFilter("ALL");
           setPage(1);
         }}
+        filters={[
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: (v) => {
+              setActiveFilter(v);
+              setPage(1);
+            },
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
+          },
+        ]}
       />
 
       <DataTable
@@ -220,6 +246,11 @@ export default function PartiesPage() {
             maxLength={32}
           />
         </div>
+        <CatalogActiveField
+          id="ra-party-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
       </FormDrawer>
     </div>
   );

@@ -45,6 +45,7 @@ async def list_boundaries(
     ac_no: int | None = Query(default=None),
     district_code: int | None = Query(default=None),
     linked: bool | None = Query(default=None),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -54,6 +55,7 @@ async def list_boundaries(
         ac_no=ac_no,
         district_code=district_code,
         linked=linked,
+        is_active=is_active,
         page=page,
         page_size=page_size,
     )
@@ -125,6 +127,7 @@ async def create_boundary(
             alternate_name=payload.alternate_name,
             source_properties=payload.source_properties,
             reason=payload.reason,
+            is_active=payload.is_active,
         )
     except Exception as exc:  # noqa: BLE001 — mapped below
         raise _http_from_gis(exc) from exc
@@ -153,6 +156,7 @@ async def patch_boundary(
             clear_vil_lgd=payload.clear_vil_lgd,
             source_properties=payload.source_properties,
             reason=payload.reason,
+            is_active=payload.is_active,
         )
     except Exception as exc:  # noqa: BLE001
         raise _http_from_gis(exc) from exc

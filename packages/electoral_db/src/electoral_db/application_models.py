@@ -13,6 +13,20 @@ from .polling_identity_catalog import metadata as polling_identity_metadata
 metadata = sa.MetaData()
 for table in baseline_metadata.sorted_tables:
     table.to_metadata(metadata)
+for _catalog_table in (
+    "districts",
+    "ac",
+    "villages",
+    "village_boundaries",
+    "polling_stations",
+    "election_booths",
+    "elections",
+    "parties",
+    "candidates",
+):
+    metadata.tables[_catalog_table].append_column(
+        sa.Column("is_active", sa.Boolean(), server_default=sa.text("true"), nullable=False)
+    )
 for name, typ, default, nullable in [
     ("is_active", sa.Boolean(), sa.text("true"), False),
     ("is_blocked", sa.Boolean(), sa.text("false"), False),

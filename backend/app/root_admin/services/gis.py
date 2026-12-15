@@ -39,6 +39,7 @@ from electoral_db.models import (
 )
 
 from .audit import record_admin_audit
+from .geography import _is_active_where
 
 MAX_PAGE_SIZE = 100
 PREVIEW_TOLERANCE = 0.0003  # degrees ≈ ~30m at equator; keeps payloads small
@@ -394,12 +395,16 @@ async def list_boundaries(
     ac_no: int | None = None,
     district_code: int | None = None,
     linked: bool | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     """List village_boundaries metadata only — never ship full GeoJSON blobs."""
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(VillageBoundaries.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -438,6 +443,7 @@ async def list_boundaries(
             VillageBoundaries.vil_lgd,
             VillageBoundaries.name,
             VillageBoundaries.alternate_name,
+            VillageBoundaries.is_active,
             Villages.name.label("village_name"),
             Ac.name.label("ac_name"),
             Districts.name.label("district_name"),
@@ -489,6 +495,7 @@ async def list_boundaries(
                 "area_sq_km": None,
                 "version_no": int(row["version_no"] or 0),
                 "linked": row["village_id"] is not None,
+                "is_active": bool(row["is_active"]),
                 "gis_object": None,
             }
         )
@@ -549,6 +556,7 @@ async def get_boundary(
         VillageBoundaries.name,
         VillageBoundaries.alternate_name,
         VillageBoundaries.source_properties,
+        VillageBoundaries.is_active,
         Villages.name.label("village_name"),
         Ac.name.label("ac_name"),
         Districts.name.label("district_name"),
@@ -607,6 +615,7 @@ async def get_boundary(
         "area_sq_km": float(row["area_sq_km"]) if row["area_sq_km"] is not None else None,
         "version_no": version_no,
         "linked": row["village_id"] is not None,
+        "is_active": bool(row["is_active"]),
         "source_properties": row["source_properties"],
         "gis_object": gis_object,
         "geojson_mode": include_geojson,
@@ -656,6 +665,7 @@ async def create_boundary(
     alternate_name: str | None = None,
     source_properties: dict[str, Any] | None = None,
     reason: str | None = None,
+    is_active: bool = True,
     _commit: bool = True,
 ) -> dict[str, Any]:
     cleaned_name = (name or "").strip()
@@ -689,6 +699,7 @@ async def create_boundary(
         alternate_name=(alternate_name.strip() if alternate_name else None) or None,
         gis_object=geom_expr,
         source_properties=source_properties or {},
+        is_active=bool(is_active),
     )
     session.add(boundary)
     await session.flush()
@@ -743,6 +754,7 @@ async def update_boundary(
     clear_vil_lgd: bool = False,
     source_properties: dict[str, Any] | None = None,
     reason: str | None = None,
+    is_active: bool | None = None,
     change_type: str = "update",
     _commit: bool = True,
 ) -> dict[str, Any]:
@@ -821,6 +833,8 @@ async def update_boundary(
         boundary.vil_lgd = vil_lgd
     if source_properties is not None:
         boundary.source_properties = source_properties
+    if is_active is not None:
+        boundary.is_active = bool(is_active)
 
     await session.flush()
 

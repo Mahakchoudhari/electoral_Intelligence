@@ -5,6 +5,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { createDistrict, listDistricts, updateDistrict } from "../../services/rootAdminApi.js";
@@ -30,6 +35,7 @@ export default function DistrictsPage() {
 
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isCreate, setIsCreate] = useState(false);
@@ -39,11 +45,12 @@ export default function DistrictsPage() {
     name: "",
     state_code: "9",
     gis_boundary: "",
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const filterKey = `${search}|${stateFilter}`;
+  const filterKey = `${search}|${stateFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -62,6 +69,7 @@ export default function DistrictsPage() {
       listDistricts({
         q: search || undefined,
         state_code: stateFilter !== "ALL" ? stateFilter : undefined,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -72,6 +80,7 @@ export default function DistrictsPage() {
   const resetFilters = () => {
     setSearch("");
     setStateFilter("ALL");
+    setActiveFilter("ALL");
   };
 
   const openCreate = () => {
@@ -82,6 +91,7 @@ export default function DistrictsPage() {
       name: "",
       state_code: String(states[0]?.state_code || "9"),
       gis_boundary: SAMPLE_MULTIPOLYGON,
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -95,6 +105,7 @@ export default function DistrictsPage() {
       name: row.name,
       state_code: String(row.state_code || 9),
       gis_boundary: "",
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -165,6 +176,11 @@ export default function DistrictsPage() {
       ),
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -218,6 +234,13 @@ export default function DistrictsPage() {
               { value: "ALL", label: "All States" },
               ...states.map((s) => ({ value: String(s.state_code), label: s.state_name })),
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: setActiveFilter,
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -302,6 +325,11 @@ export default function DistrictsPage() {
             )}
           </select>
         </div>
+        <CatalogActiveField
+          id="ra-dist-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
         {isCreate && (
           <div className="ra-form-field">
             <label className="ra-form-label" htmlFor="ra-dist-geom">

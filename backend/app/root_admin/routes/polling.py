@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,7 @@ async def list_polling_stations(
     q: str | None = Query(default=None, max_length=100),
     ac_no: int | None = Query(default=None, gt=0),
     has_coords: str | None = Query(default=None, max_length=16),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -34,6 +35,7 @@ async def list_polling_stations(
         q=q,
         ac_no=ac_no,
         has_coords=has_coords,
+        is_active=is_active,
         page=page,
         page_size=page_size,
     )
@@ -66,6 +68,7 @@ async def create_polling_station(
             lat=payload.lat,
             lng=payload.lng,
             village_id=payload.village_id,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -91,6 +94,7 @@ async def patch_polling_station(
             clear_location=payload.clear_location,
             village_id=payload.village_id,
             clear_village_id=payload.clear_village_id,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -121,6 +125,7 @@ async def list_election_booths(
     ac_no: int | None = Query(default=None, gt=0),
     ps_id: int | None = Query(default=None, gt=0),
     village_id: int | None = Query(default=None, gt=0),
+    is_active: Literal["all", "true", "false"] = Query(default="all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -131,6 +136,7 @@ async def list_election_booths(
         ac_no=ac_no,
         ps_id=ps_id,
         village_id=village_id,
+        is_active=is_active,
         page=page,
         page_size=page_size,
     )
@@ -166,6 +172,7 @@ async def create_election_booth(
             village_id=payload.village_id,
             source_file=payload.source_file,
             source_line=payload.source_line,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -191,6 +198,7 @@ async def patch_election_booth(
             clear_ps_id=payload.clear_ps_id,
             village_id=payload.village_id,
             clear_village_id=payload.clear_village_id,
+            is_active=payload.is_active,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

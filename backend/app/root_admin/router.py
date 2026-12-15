@@ -16,6 +16,7 @@ from .routes import (
     imports,
     polling,
     polling_identity,
+    job_stream,
     results,
     settings,
     users,
@@ -35,6 +36,7 @@ router.include_router(gis.router)
 router.include_router(gis_integrity.router)
 router.include_router(polling.router)
 router.include_router(polling_identity.router)
+router.include_router(job_stream.router)
 router.include_router(elections.router)
 router.include_router(results.router)
 router.include_router(audit_logs.router)

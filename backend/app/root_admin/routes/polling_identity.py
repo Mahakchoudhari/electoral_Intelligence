@@ -21,6 +21,7 @@ from ..services.polling_identity.common import (
     serialize,
     serialize_job_summary,
 )
+from ...job_infra.dispatch_relay import notify_outbox_relay
 from ..services.polling_identity.queue import get_identity_queue
 
 router = APIRouter(prefix="/polling-identity", tags=["Polling Identity"])
@@ -119,6 +120,7 @@ async def create_job(
         payload={"source": "root_admin_ui"},
     )
     await session.commit()
+    notify_outbox_relay()
     return job
 
 
@@ -275,6 +277,7 @@ async def enqueue_apply_ac(
         },
     )
     await session.commit()
+    notify_outbox_relay()
     return {
         **job,
         "routing": "dedicated_worker",

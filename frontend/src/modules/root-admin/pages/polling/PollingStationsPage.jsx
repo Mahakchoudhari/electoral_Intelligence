@@ -4,6 +4,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { fetchCatalogPages } from "../../services/api/pagination.js";
@@ -23,6 +28,7 @@ export default function PollingStationsPage() {
   const [search, setSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [coordsFilter, setCoordsFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -33,6 +39,7 @@ export default function PollingStationsPage() {
     lat: "",
     lng: "",
     village_id: "",
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -69,7 +76,7 @@ export default function PollingStationsPage() {
     };
   }, [drawerOpen, form.ac_no]);
 
-  const filterKey = `${search}|${acFilter}|${coordsFilter}`;
+  const filterKey = `${search}|${acFilter}|${coordsFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -88,6 +95,7 @@ export default function PollingStationsPage() {
         q: search || undefined,
         ac_no: acFilter !== "ALL" ? acFilter : undefined,
         has_coords: coordsFilter,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -102,6 +110,7 @@ export default function PollingStationsPage() {
       lat: "",
       lng: "",
       village_id: "",
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -117,6 +126,7 @@ export default function PollingStationsPage() {
       lng: row.lng != null ? String(row.lng) : "",
       had_coords: Boolean(row.has_coords),
       village_id: row.village_id != null ? String(row.village_id) : "",
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -201,6 +211,11 @@ export default function PollingStationsPage() {
       render: (r) => <StatusBadge tone="info">{r.booth_count} booth(s)</StatusBadge>,
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -238,6 +253,7 @@ export default function PollingStationsPage() {
           setSearch("");
           setAcFilter("ALL");
           setCoordsFilter("ALL");
+          setActiveFilter("ALL");
         }}
         filters={[
           {
@@ -260,6 +276,13 @@ export default function PollingStationsPage() {
               { value: "MAPPED", label: "Mapped Coordinates" },
               { value: "MISSING", label: "Missing Coordinates" },
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: setActiveFilter,
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -373,6 +396,11 @@ export default function PollingStationsPage() {
             />
           </div>
         </div>
+        <CatalogActiveField
+          id="ra-ps-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
         <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
           Clear both coordinates to remove location on save. Clear locality to unlink village_id.
         </p>

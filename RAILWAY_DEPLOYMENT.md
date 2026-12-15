@@ -60,6 +60,13 @@ Neither backend runs Alembic or schema DDL during startup. Schema migrations are
 | `DB_POOL_RECYCLE` | Recommended | `280` (refresh connections before typical Neon idle cutoffs) |
 | `GIS_STATES_FILE` | Default set | `/app/INDIA/INDIA_STATES.geojson` (set in `backend/Dockerfile`) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Optional external LLM key for AI agent conversational mode |
+| `GIS_QUEUE_BACKEND` | Default `postgres` | Set `redis` after `legacy_20261215_03` + Redis is live (private `REDIS_URL`) |
+| `REDIS_URL` | When `GIS_QUEUE_BACKEND=redis` | Redis 6.2+ with auth; use Railway private networking |
+| `JOB_REDIS_KEY_PREFIX` | Recommended | Per-environment prefix e.g. `ei:preprod` |
+| `BULLMQ_GIS_QUEUE` / `BULLMQ_IDENTITY_QUEUE` | Optional | Defaults `electoral-gis-integrity` / `electoral-polling-identity` |
+| `JOB_OUTBOX_RELAY_OWNER` | Default `worker` | `worker` on GIS worker only; `api` if embedded worker; avoid `both` in prod |
+| `JOB_INFRA_METRICS` | Local benchmark only | Set `1` to expose `/api/root-admin/job-stream/metrics` |
+| `JOB_POSTGRES_CLAIM_IDLE_MAX_SECONDS` | Default `30` | Caps adaptive idle claim backoff (postgres backend) |
 
 **Connection budget (Analytics + Caller on one Neon database):**  
 `2 services × DB_POOL_MAX_SIZE(8) = 16` peak client connections per replica. Stay well under the Neon plan limit; raise max only after measuring `/health.database_pool` under load.

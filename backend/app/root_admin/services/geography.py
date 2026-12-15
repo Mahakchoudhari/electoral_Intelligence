@@ -39,6 +39,25 @@ def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
     return page, page_size
 
 
+def _is_active_filter(mode: str | None):
+    """Catalog list filter: all | true | false."""
+    cleaned = (mode or "all").strip().lower()
+    if cleaned in {"true", "1", "active", "yes"}:
+        return True
+    if cleaned in {"false", "0", "inactive", "no"}:
+        return False
+    return None
+
+
+def _is_active_where(column, mode: str | None):
+    which = _is_active_filter(mode)
+    if which is True:
+        return column.is_(True)
+    if which is False:
+        return column.is_(False)
+    return None
+
+
 def _has_geometry_expr(column):
     return column.isnot(None)
 
@@ -158,15 +177,18 @@ def _district_base_filters(
     return clauses
 
 
-async def district_options(session: AsyncSession) -> dict[str, Any]:
+async def district_options(
+    session: AsyncSession,
+    *,
+    active_only: bool = True,
+) -> dict[str, Any]:
     """Lean district dropdown payload — code/lgd/name only, no counts or geometry."""
-    rows = (
-        await session.execute(
-            select(Districts.district_code, Districts.district_lgd, Districts.name).order_by(
-                Districts.district_code.asc()
-            )
-        )
-    ).mappings().all()
+    statement = select(Districts.district_code, Districts.district_lgd, Districts.name).order_by(
+        Districts.district_code.asc()
+    )
+    if active_only:
+        statement = statement.where(Districts.is_active.is_(True))
+    rows = (await session.execute(statement)).mappings().all()
     items = [
         {
             "district_code": int(row["district_code"]),
@@ -183,11 +205,15 @@ async def list_districts(
     *,
     q: str | None = None,
     state_code: str | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = _district_base_filters(q=q, state_code=state_code)
+    active_clause = _is_active_where(Districts.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
 
     ac_count_sq = (
         select(Ac.district_code, func.count().label("ac_count"))
@@ -209,6 +235,7 @@ async def list_districts(
             Districts.name,
             Districts.state_code,
             Districts.state_name,
+            Districts.is_active,
             _has_geometry_expr(Districts.gis_boundary).label("has_geometry"),
             func.coalesce(ac_count_sq.c.ac_count, 0).label("ac_count"),
             func.coalesce(village_count_sq.c.village_count, 0).label("village_count"),
@@ -259,6 +286,7 @@ async def list_districts(
             "state_code": row["state_code"],
             "state_name": row["state_name"] or (f"State #{row['state_code']}" if row["state_code"] else None),
             "has_geometry": bool(row["has_geometry"]),
+            "is_active": bool(row["is_active"]),
             "ac_count": int(row["ac_count"] or 0),
             "village_count": int(row["village_count"] or 0),
             "gis_boundary": None,
@@ -306,6 +334,7 @@ async def get_district(
         Districts.name,
         Districts.state_code,
         Districts.state_name,
+        Districts.is_active,
         _has_geometry_expr(Districts.gis_boundary).label("has_geometry"),
     ]
     if include_geojson == "full":
@@ -327,6 +356,7 @@ async def get_district(
         "state_code": row["state_code"],
         "state_name": row["state_name"],
         "has_geometry": bool(row["has_geometry"]),
+        "is_active": bool(row["is_active"]),
         "ac_count": ac_count,
         "village_count": village_count,
         "gis_boundary": gis_boundary,
@@ -345,6 +375,7 @@ async def update_district(
     clear_district_lgd: bool = False,
     gis_boundary: dict[str, Any] | None = None,
     reason: str | None = None,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     district = (
         await session.execute(select(Districts).where(Districts.district_code == district_code))
@@ -365,6 +396,7 @@ async def update_district(
         "state_code": district.state_code,
         "state_name": district.state_name,
         "has_geometry": district.gis_boundary is not None,
+        "is_active": bool(district.is_active),
     }
 
     if name is not None:
@@ -394,6 +426,8 @@ async def update_district(
         district.gis_boundary = await _wkt_from_multipolygon_geojson(
             session, gis_boundary, field_name="gis_boundary"
         )
+    if is_active is not None:
+        district.is_active = bool(is_active)
 
     await session.flush()
     after = await get_district(
@@ -439,6 +473,7 @@ async def create_district(
     state_code: str | None = None,
     state_name: str | None = None,
     source_properties: dict[str, Any] | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned = (name or "").strip()
     if not cleaned:
@@ -477,6 +512,7 @@ async def create_district(
         state_name=(state_name.strip() or None) if state_name is not None else None,
         gis_boundary=geom,
         source_properties=props,
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -510,12 +546,17 @@ async def create_district(
 
 
 async def constituency_options(
-    session: AsyncSession, *, district_code: int | None = None,
+    session: AsyncSession,
+    *,
+    district_code: int | None = None,
+    active_only: bool = True,
 ) -> dict[str, Any]:
     """Complete small AC dropdown, without geometry or per-AC aggregates."""
     statement = select(Ac.ac_no, Ac.name, Ac.district_code).order_by(Ac.ac_no)
     if district_code is not None:
         statement = statement.where(Ac.district_code == district_code)
+    if active_only:
+        statement = statement.where(Ac.is_active.is_(True))
     rows = (await session.execute(statement)).mappings().all()
     items = [dict(row) for row in rows]
     return {"items": items, "total": len(items)}
@@ -526,11 +567,15 @@ async def list_constituencies(
     *,
     q: str | None = None,
     district_code: int | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(Ac.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -561,6 +606,7 @@ async def list_constituencies(
             Ac.district_code,
             Ac.geojson_name,
             Districts.name.label("district_name"),
+            Ac.is_active,
             _has_geometry_expr(Ac.gis_boundary).label("has_geometry"),
             _has_geometry_expr(Ac.location).label("has_location"),
             # List path skips ST_AsGeoJSON(location); detail endpoint still returns it.
@@ -595,6 +641,7 @@ async def list_constituencies(
                 "geojson_name": row["geojson_name"],
                 "has_geometry": bool(row["has_geometry"]),
                 "has_location": bool(row["has_location"]),
+                "is_active": bool(row["is_active"]),
                 "gis_boundary": {"type": "MultiPolygon"} if row["has_geometry"] else None,
                 "location": None,
                 "village_count": int(row["village_count"] or 0),
@@ -623,6 +670,7 @@ async def get_constituency(
         Ac.district_code,
         Ac.geojson_name,
         Districts.name.label("district_name"),
+        Ac.is_active,
         _has_geometry_expr(Ac.gis_boundary).label("has_geometry"),
         ST_AsGeoJSON(Ac.location).label("location_geojson"),
     ]
@@ -649,6 +697,7 @@ async def get_constituency(
         "district_name": row["district_name"],
         "geojson_name": row["geojson_name"],
         "has_geometry": bool(row["has_geometry"]),
+        "is_active": bool(row["is_active"]),
         "gis_boundary": gis_boundary,
         "location": location,
         "village_count": village_count,
@@ -674,6 +723,7 @@ async def create_constituency(
     geojson_name: str | None = None,
     lat: float | None = None,
     lng: float | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned = name.strip()
     if not cleaned:
@@ -705,6 +755,7 @@ async def create_constituency(
         location=location,
         gis_boundary=None,
         geojson_properties={"source": "root_admin"},
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -744,6 +795,7 @@ async def update_constituency(
     gis_boundary: dict[str, Any] | None = None,
     clear_gis_boundary: bool = False,
     reason: str | None = None,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = (await session.execute(select(Ac).where(Ac.ac_no == ac_no))).scalars().first()
     if record is None:
@@ -763,6 +815,7 @@ async def update_constituency(
         "district_code": int(record.district_code) if record.district_code is not None else None,
         "geojson_name": record.geojson_name,
         "has_geometry": record.gis_boundary is not None,
+        "is_active": bool(record.is_active),
     }
 
     if name is not None:
@@ -770,6 +823,8 @@ async def update_constituency(
         if not cleaned:
             raise ValueError("Constituency name is required.")
         record.name = cleaned
+    if is_active is not None:
+        record.is_active = bool(is_active)
     if set_district:
         if district_code is not None:
             district = (
@@ -884,11 +939,15 @@ async def list_villages(
     q: str | None = None,
     ac_no: int | None = None,
     district_code: int | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(Villages.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -918,6 +977,7 @@ async def list_villages(
             Villages.village_code,
             Villages.sentiment,
             Villages.locality_type,
+            Villages.is_active,
             Ac.name.label("ac_name"),
             Ac.district_code,
             Districts.name.label("district_name"),
@@ -956,6 +1016,7 @@ async def list_villages(
             "village_code": row["village_code"],
             "sentiment": row["sentiment"],
             "locality_type": row["locality_type"] or "unknown",
+            "is_active": bool(row["is_active"]),
             "has_geometry": bool(row["has_geometry"]),
             "booth_count": int(row["booth_count"] or 0),
             "boundaries": boundary_by_village.get(int(row["village_id"]), []),
@@ -1002,6 +1063,7 @@ async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] 
                 Villages.village_code,
                 Villages.sentiment,
                 Villages.locality_type,
+                Villages.is_active,
                 Ac.name.label("ac_name"),
                 Ac.district_code,
                 Districts.name.label("district_name"),
@@ -1024,6 +1086,7 @@ async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] 
         "village_code": row["village_code"],
         "sentiment": row["sentiment"],
         "locality_type": row["locality_type"] or "unknown",
+        "is_active": bool(row["is_active"]),
         "has_geometry": bool(row["has_geometry"]),
         "booth_count": booth_count,
         "village_lgd": None,
@@ -1053,6 +1116,7 @@ async def create_village(
     village_code: str | None = None,
     sentiment: str | None = None,
     locality_type: str = "unknown",
+    is_active: bool = True,
 ) -> dict[str, Any]:
     cleaned = name.strip()
     if not cleaned:
@@ -1087,6 +1151,7 @@ async def create_village(
         village_code=code,
         sentiment=(sentiment or "").strip() or None,
         locality_type=locality,
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -1241,6 +1306,7 @@ async def update_village(
     locality_type: str | None = None,
     clear_village_code: bool = False,
     clear_sentiment: bool = False,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = (
         await session.execute(
@@ -1257,6 +1323,7 @@ async def update_village(
         "village_code": record.village_code,
         "sentiment": record.sentiment,
         "locality_type": getattr(record, "locality_type", None) or "unknown",
+        "is_active": bool(record.is_active),
     }
 
     target_ac = int(ac_no) if ac_no is not None else int(record.ac_no)
@@ -1311,6 +1378,8 @@ async def update_village(
 
     if locality_type is not None:
         record.locality_type = _normalize_locality_type(locality_type)
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     await session.flush()
     after = await get_village(session, village_id)

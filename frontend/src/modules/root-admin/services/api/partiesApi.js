@@ -28,6 +28,9 @@ export async function saveParty(payload, isEdit = false) {
     } else if (abbreviation !== undefined) {
       body.abbreviation = abbreviation || null;
     }
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(payload.is_active);
+    }
     return rootAdminRequest(`/api/root-admin/parties/${encodeURIComponent(partyId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -39,6 +42,7 @@ export async function saveParty(payload, isEdit = false) {
     body: JSON.stringify({
       name,
       abbreviation: abbreviation || null,
+      is_active: payload.is_active !== false,
     }),
   });
 }

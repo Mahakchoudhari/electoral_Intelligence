@@ -66,8 +66,11 @@ export async function savePollingStation(payload, isEdit = false) {
       : null;
   if (payload.clear_village_id || (isEdit && villageId === null && payload.village_id === "")) {
     body.clear_village_id = true;
-  } else if (Number.isFinite(villageId) && villageId > 0) {
+  } else   if (Number.isFinite(villageId) && villageId > 0) {
     body.village_id = villageId;
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = payload.is_active !== false;
   }
 
   if (isEdit) {
@@ -135,6 +138,9 @@ export async function saveElectionBooth(payload, isEdit = false) {
     } else {
       body.booth_name = boothName;
     }
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(payload.is_active);
+    }
     return rootAdminRequest(`/api/root-admin/election-booths/${encodeURIComponent(boothId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -153,6 +159,9 @@ export async function saveElectionBooth(payload, isEdit = false) {
   if (boothName) body.booth_name = boothName;
   if (Number.isFinite(psId) && psId > 0) body.ps_id = psId;
   if (Number.isFinite(villageId) && villageId > 0) body.village_id = villageId;
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = payload.is_active !== false;
+  }
 
   return rootAdminRequest("/api/root-admin/election-booths", {
     method: "POST",

@@ -20,7 +20,9 @@ RUN pip install --upgrade pip \
         "pydantic>=2.0.0" \
         "python-multipart>=0.0.9" \
         "indic-transliteration>=2.3.117" \
-        "krutidev-unicode>=1.0.1"
+        "krutidev-unicode>=1.0.1" \
+        "bullmq>=3.7.0" \
+        "redis>=5.0.0"
 
 WORKDIR /app/workers/gis_worker
 

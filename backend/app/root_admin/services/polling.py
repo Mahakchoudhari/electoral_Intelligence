@@ -29,6 +29,7 @@ from electoral_db.models import (
 )
 
 from .audit import record_admin_audit
+from .geography import _is_active_where
 
 MAX_PAGE_SIZE = 100
 BOOTH_HISTORY_UNAVAILABLE_REASON = "booth_history table not in active schema"
@@ -154,6 +155,7 @@ def _station_item(row: Any) -> dict[str, Any]:
         "lat": lat,
         "lng": lng,
         "booth_count": int(row["booth_count"] or 0),
+        "is_active": bool(row.get("is_active", True)),
         # Explicitly unavailable schema fields — do not invent values
         "station_code": None,
         "address": None,
@@ -175,11 +177,15 @@ async def list_polling_stations(
     q: str | None = None,
     ac_no: int | None = None,
     has_coords: str | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(PollingStations.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -211,6 +217,7 @@ async def list_polling_stations(
             PollingStations.ac_no,
             PollingStations.name,
             PollingStations.village_id,
+            PollingStations.is_active,
             Ac.name.label("ac_name"),
             Villages.name.label("village_name"),
             ST_AsGeoJSON(PollingStations.location).label("location_geojson"),
@@ -286,6 +293,7 @@ async def create_polling_station(
     lat: float | None = None,
     lng: float | None = None,
     village_id: int | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     await _require_ac(session, ac_no)
     cleaned = name.strip()
@@ -317,6 +325,7 @@ async def create_polling_station(
         name=cleaned,
         location=location,
         village_id=linked_village_id,
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -355,6 +364,7 @@ async def update_polling_station(
     clear_location: bool = False,
     village_id: int | None = None,
     clear_village_id: bool = False,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = await _require_station(session, ps_id)
     before = await get_polling_station(session, ps_id)
@@ -391,6 +401,8 @@ async def update_polling_station(
     elif village_id is not None:
         await _require_village(session, village_id, ac_no=int(record.ac_no))
         record.village_id = int(village_id)
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     # ac_no reassignment intentionally unsupported
     await session.flush()
@@ -466,6 +478,7 @@ def _booth_item(row: Any) -> dict[str, Any]:
         "station_name_override": None,
         "area_type_available": False,
         "booth_history_available": False,
+        "is_active": bool(row.get("is_active", True)),
     }
 
 
@@ -477,11 +490,15 @@ async def list_election_booths(
     ac_no: int | None = None,
     ps_id: int | None = None,
     village_id: int | None = None,
+    is_active: str | None = "all",
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
     page, page_size = _clamp_page(page, page_size)
     filters = []
+    active_clause = _is_active_where(ElectionBooths.is_active, is_active)
+    if active_clause is not None:
+        filters.append(active_clause)
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
@@ -513,6 +530,7 @@ async def list_election_booths(
             ElectionBooths.village_id,
             ElectionBooths.source_file,
             ElectionBooths.source_line,
+            ElectionBooths.is_active,
             Elections.election_year,
             Elections.election_type,
             Elections.election_name,
@@ -606,6 +624,7 @@ async def create_election_booth(
     village_id: int | None = None,
     source_file: str | None = None,
     source_line: int | None = None,
+    is_active: bool = True,
 ) -> dict[str, Any]:
     await _require_election(session, election_id)
     await _require_ac(session, ac_no)
@@ -651,6 +670,7 @@ async def create_election_booth(
         village_id=village_id,
         source_file=resolved_source,
         source_line=source_line,
+        is_active=bool(is_active),
     )
     session.add(record)
     await session.flush()
@@ -691,6 +711,7 @@ async def update_election_booth(
     clear_ps_id: bool = False,
     village_id: int | None = None,
     clear_village_id: bool = False,
+    is_active: bool | None = None,
 ) -> dict[str, Any]:
     record = (
         await session.execute(select(ElectionBooths).where(ElectionBooths.booth_id == booth_id))
@@ -733,6 +754,8 @@ async def update_election_booth(
             station,
             village_id=int(effective_village_id) if effective_village_id is not None else None,
         )
+    if is_active is not None:
+        record.is_active = bool(is_active)
 
     await session.flush()
     after = await get_election_booth(session, booth_id)
@@ -771,7 +794,9 @@ async def list_election_options(session: AsyncSession) -> dict[str, Any]:
                 Elections.election_year,
                 Elections.election_type,
                 Elections.election_name,
-            ).order_by(Elections.election_year.desc(), Elections.election_id.desc())
+            )
+            .where(Elections.is_active.is_(True))
+            .order_by(Elections.election_year.desc(), Elections.election_id.desc())
         )
     ).mappings().all()
     items = [

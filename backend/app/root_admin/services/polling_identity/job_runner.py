@@ -22,6 +22,9 @@ from .corrections import (
 )
 from .parser import normalize_token, parse_compound_name
 from .text_keys import match_key
+from app.job_infra.live_events import publish_job_event
+from app.job_infra.settings import get_job_infra_settings
+
 from .queue import PostgresIdentityQueue, get_identity_queue
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_jobs")
@@ -823,6 +826,19 @@ async def execute_claimed_job(
                     )
                     all_proposals.extend(str(p["proposal_id"]) for p in props if p)
                 processed += 1
+                if (
+                    props
+                    and get_job_infra_settings().redis_enabled
+                    and (processed % 50 == 0 or processed == findings_total)
+                ):
+                    await publish_job_event(
+                        domain="polling_identity",
+                        job_id=job_id,
+                        event_type="proposals.batch",
+                        seq=min(99, processed),
+                        payload={"drafted": len(props), "total": len(all_proposals)},
+                        ac_no=ac_no,
+                    )
                 pct = 5 + int(90 * (processed / max(1, findings_total)))
                 await progress_cb(
                     min(95, pct),

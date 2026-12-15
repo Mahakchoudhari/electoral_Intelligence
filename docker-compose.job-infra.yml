@@ -1,0 +1,29 @@
+# Local Redis for GIS + Polling Identity BullMQ dispatch (development only).
+services:
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --save
+      - "60"
+      - "1000"
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "256mb"
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - "${JOB_REDIS_PASSWORD:-devredis}"
+    ports:
+      - "6379:6379"
+    volumes:
+      - electoral_job_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${JOB_REDIS_PASSWORD:-devredis}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  electoral_job_redis:

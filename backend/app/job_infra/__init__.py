@@ -1,0 +1,1 @@
+"""Shared Redis + BullMQ + SSE job infrastructure (GIS Integrity & Polling Identity)."""

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 class ElectionCreateIn(BaseModel):
     election_year: int = Field(ge=1950, le=2100)
     election_type: str = Field(min_length=1, max_length=64)
+    is_active: bool = True
     election_name: str | None = Field(default=None, max_length=255)
 
     @field_validator("election_type")
@@ -28,6 +29,7 @@ class ElectionCreateIn(BaseModel):
 
 
 class ElectionUpdateIn(BaseModel):
+    is_active: bool | None = None
     election_year: int | None = Field(default=None, ge=1950, le=2100)
     election_type: str | None = Field(default=None, min_length=1, max_length=64)
     election_name: str | None = Field(default=None, max_length=255)
@@ -52,6 +54,7 @@ class ElectionUpdateIn(BaseModel):
 
 class PartyCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    is_active: bool = True
     abbreviation: str | None = Field(default=None, max_length=32)
 
     @field_validator("name")
@@ -72,6 +75,7 @@ class PartyCreateIn(BaseModel):
 
 
 class PartyUpdateIn(BaseModel):
+    is_active: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     abbreviation: str | None = Field(default=None, max_length=32)
     clear_abbreviation: bool = False
@@ -97,6 +101,7 @@ class PartyUpdateIn(BaseModel):
 
 class CandidateCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    is_active: bool = True
     party_id: int | None = Field(default=None, gt=0)
 
     @field_validator("name")
@@ -109,6 +114,7 @@ class CandidateCreateIn(BaseModel):
 
 
 class CandidateUpdateIn(BaseModel):
+    is_active: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     party_id: int | None = Field(default=None, gt=0)
     clear_party_id: bool = False

@@ -71,6 +71,9 @@ export async function createDistrict(payload) {
   if (payload.source_properties && typeof payload.source_properties === "object") {
     body.source_properties = payload.source_properties;
   }
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = payload.is_active !== false;
+  }
 
   return rootAdminRequest("/api/root-admin/districts", {
     method: "POST",
@@ -102,6 +105,9 @@ export async function updateDistrict(districtCode, payload) {
   if (gisBoundary) body.gis_boundary = gisBoundary;
   if (payload.reason != null && String(payload.reason).trim()) {
     body.reason = String(payload.reason).trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = Boolean(payload.is_active);
   }
   return rootAdminRequest(`/api/root-admin/districts/${encodeURIComponent(districtCode)}`, {
     method: "PATCH",
@@ -167,6 +173,9 @@ export async function updateConstituency(acNo, payload) {
   if (payload.reason != null && String(payload.reason).trim()) {
     body.reason = String(payload.reason).trim();
   }
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = Boolean(payload.is_active);
+  }
   return rootAdminRequest(`/api/root-admin/constituencies/${encodeURIComponent(acNo)}`, {
     method: "PATCH",
     body: JSON.stringify(body),
@@ -188,6 +197,9 @@ export async function saveConstituency(payload, isEdit = false) {
     lat: Number.isFinite(lat) ? lat : undefined,
     lng: Number.isFinite(lng) ? lng : undefined,
   };
+  if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+    body.is_active = payload.is_active !== false;
+  }
 
   if (isEdit) {
     return updateConstituency(payload.ac_no, body);
@@ -246,6 +258,9 @@ export async function saveVillage(payload, isEdit = false) {
       body.ac_no = acNo;
     }
     if (payload.reason?.trim()) body.reason = payload.reason.trim();
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(payload.is_active);
+    }
     if (payload.village_code === "" || payload.village_code == null) {
       body.clear_village_code = true;
     } else {
@@ -267,6 +282,7 @@ export async function saveVillage(payload, isEdit = false) {
       village_code: String(payload.village_code || "").trim() || undefined,
       sentiment: payload.sentiment || undefined,
       locality_type: localityType,
+      is_active: payload.is_active !== false,
     }),
   });
 }

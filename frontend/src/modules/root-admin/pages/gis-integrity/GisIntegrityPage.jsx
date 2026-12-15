@@ -10,6 +10,7 @@ import Pagination from "../../components/Pagination.jsx";
 import { listConstituencies, listDistricts, listVillages } from "../../services/api/geographyApi.js";
 import { fetchCatalogPages } from "../../services/api/pagination.js";
 import * as api from "../../services/api/gisIntegrityApi.js";
+import { useJobEventStream } from "../../hooks/useJobEventStream.js";
 import IntegrityMap from "./IntegrityMap.jsx";
 import "./GisIntegrity.css";
 
@@ -237,6 +238,19 @@ export default function GisIntegrityPage() {
   const hasActiveJobs = jobs.items.some((j) => ["queued", "running"].includes(j.status));
   const hasActiveInvestigations = investigations.items.some((inv) => ["queued", "running"].includes(inv.status));
 
+  const onGisJobEvent = useCallback((envelope) => {
+    if (["job.completed", "job.failed", "job.cancelled"].includes(envelope?.type)) {
+      setRevision((v) => v + 1);
+    }
+  }, []);
+
+  const { streamHealthy: gisStreamHealthy } = useJobEventStream({
+    acNo: ac ? Number(ac) : null,
+    domains: "gis",
+    onEvent: onGisJobEvent,
+    enabled: Boolean(ac),
+  });
+
   useEffect(() => {
     let stopped = false;
     const loadOps = () => Promise.all([
@@ -264,9 +278,10 @@ export default function GisIntegrityPage() {
     });
     loadOps();
     if (!hasActiveJobs && !hasActiveInvestigations) return () => { stopped = true; };
-    const timer = setInterval(loadOps, 2000);
+    const pollMs = gisStreamHealthy ? 30000 : 2000;
+    const timer = setInterval(loadOps, pollMs);
     return () => { stopped = true; clearInterval(timer); };
-  }, [ac, jobsPage, jobStatusFilter, jobScopeFilter, exScopeAll, exTypeFilter, exActiveOnly, exSearch, repairPage, revision, hasActiveJobs, hasActiveInvestigations]);
+  }, [ac, jobsPage, jobStatusFilter, jobScopeFilter, exScopeAll, exTypeFilter, exActiveOnly, exSearch, repairPage, revision, hasActiveJobs, hasActiveInvestigations, gisStreamHealthy]);
 
   useEffect(() => {
     if (!district) return undefined;

@@ -5,6 +5,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { listElections, saveElection } from "../../services/rootAdminApi.js";
@@ -20,6 +25,7 @@ export default function ElectionsPage() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [yearFilter, setYearFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -29,11 +35,12 @@ export default function ElectionsPage() {
     election_type: "assembly",
     election_name: "",
     year_type_locked: false,
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const filterKey = `${search}|${typeFilter}|${yearFilter}`;
+  const filterKey = `${search}|${typeFilter}|${yearFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -53,6 +60,7 @@ export default function ElectionsPage() {
         q: search || undefined,
         election_type: typeFilter !== "ALL" ? typeFilter : undefined,
         election_year: yearFilter !== "ALL" ? yearFilter : undefined,
+        is_active: activeFilter !== "ALL" ? activeFilter : undefined,
         page: p,
         page_size,
       }),
@@ -72,6 +80,7 @@ export default function ElectionsPage() {
       election_type: "assembly",
       election_name: "",
       year_type_locked: false,
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -85,6 +94,7 @@ export default function ElectionsPage() {
       election_type: row.election_type,
       election_name: row.election_name || "",
       year_type_locked: Boolean(row.year_type_locked),
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -148,6 +158,11 @@ export default function ElectionsPage() {
       ),
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -201,6 +216,7 @@ export default function ElectionsPage() {
           setSearch("");
           setTypeFilter("ALL");
           setYearFilter("ALL");
+          setActiveFilter("ALL");
           setPage(1);
         }}
         filters={[
@@ -229,6 +245,16 @@ export default function ElectionsPage() {
               { value: "ALL", label: "All Years" },
               ...yearOptions.map((y) => ({ value: String(y), label: String(y) })),
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: (v) => {
+              setActiveFilter(v);
+              setPage(1);
+            },
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -309,6 +335,11 @@ export default function ElectionsPage() {
             placeholder="e.g. UP Assembly Election 2027"
           />
         </div>
+        <CatalogActiveField
+          id="ra-el-active"
+          checked={form.is_active}
+          onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+        />
       </FormDrawer>
     </div>
   );

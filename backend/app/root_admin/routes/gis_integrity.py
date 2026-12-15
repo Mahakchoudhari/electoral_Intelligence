@@ -41,6 +41,7 @@ from ..services.gis_integrity.job_maintenance import (
     reconcile_exhausted_stale_jobs,
 )
 from ..services.gis_integrity.queue import PostgresQueueAdapter
+from ...job_infra.dispatch_relay import notify_outbox_relay
 
 router = APIRouter(prefix="/gis-integrity", tags=["GIS Integrity"])
 _queue = PostgresQueueAdapter()
@@ -1081,7 +1082,8 @@ async def create_job(body: JobCreateRequest, rt=Depends(orch_runtime), actor=Dep
                 },
                 reason=f"Submitted GIS job ({body.scope_type})",
             )
-            return job
+        notify_outbox_relay()
+        return job
     except IntegrityError as exc:
         db_conflict(exc)
 

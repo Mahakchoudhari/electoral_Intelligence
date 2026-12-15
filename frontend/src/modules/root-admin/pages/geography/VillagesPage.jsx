@@ -5,6 +5,11 @@ import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { bulkDeleteVillages, deleteVillage, listConstituencyOptions, listVillages, saveVillage } from "../../services/rootAdminApi.js";
@@ -25,6 +30,7 @@ const emptyLocalityForm = {
   sentiment: "NEUTRAL",
   locality_type: "unknown",
   reason: "",
+  is_active: true,
 };
 
 export default function VillagesPage() {
@@ -33,6 +39,7 @@ export default function VillagesPage() {
   const [catalogError, setCatalogError] = useState("");
   const [search, setSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [originalAc, setOriginalAc] = useState("");
@@ -61,11 +68,12 @@ export default function VillagesPage() {
   }, []);
   const { rows, total, page, setPage, pageSize, setPageSize, totalPages, loading, error, reload } =
     useServerPagination({
-      filterKey: `${search}|${acFilter}`,
+      filterKey: `${search}|${acFilter}|${activeFilter}`,
       fetcher: ({ page, page_size }) =>
         listVillages({
           q: search || undefined,
           ac_no: acFilter !== "ALL" ? acFilter : undefined,
+          is_active: activeFilter !== "ALL" ? activeFilter : undefined,
           page,
           page_size,
         }),
@@ -99,6 +107,7 @@ export default function VillagesPage() {
       sentiment: row.sentiment || "NEUTRAL",
       locality_type: row.locality_type || "unknown",
       reason: "",
+      is_active: row.is_active !== false,
     });
     setDrawerOpen(true);
   };
@@ -185,6 +194,11 @@ export default function VillagesPage() {
       render: (r) => r.booth_count ?? 0,
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "boundaries",
       label: "Geometry",
       render: (r) => {
@@ -256,6 +270,7 @@ export default function VillagesPage() {
         onReset={() => {
           setSearch("");
           setAcFilter("ALL");
+          setActiveFilter("ALL");
         }}
         filters={[
           {
@@ -267,6 +282,13 @@ export default function VillagesPage() {
               { value: "ALL", label: "All Constituencies" },
               ...acs.map((a) => ({ value: String(a.ac_no), label: `AC ${a.ac_no} · ${a.name}` })),
             ],
+          },
+          {
+            key: "is_active",
+            label: "Catalog status",
+            value: activeFilter,
+            onChange: setActiveFilter,
+            options: CATALOG_ACTIVE_FILTER_OPTIONS,
           },
         ]}
       />
@@ -423,6 +445,11 @@ export default function VillagesPage() {
             onChange={(e) => setLocalityForm((p) => ({ ...p, village_code: e.target.value }))}
           />
         </div>
+        <CatalogActiveField
+          id="ra-v-active"
+          checked={localityForm.is_active}
+          onChange={(is_active) => setLocalityForm((p) => ({ ...p, is_active }))}
+        />
         <div className="ra-form-field">
           <label className="ra-form-label" htmlFor="ra-v-sent">
             sentiment

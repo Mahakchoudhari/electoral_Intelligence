@@ -22,7 +22,11 @@ RUN pip install --upgrade pip \
         "uvicorn[standard]>=0.30.0" \
         "google-genai>=1.0.0" \
         "openai>=1.50.0" \
-        "python-multipart>=0.0.9"
+        "python-multipart>=0.0.9" \
+        "bullmq>=3.7.0" \
+        "redis>=5.0.0" \
+        "indic-transliteration>=2.3.117" \
+        "krutidev-unicode>=1.0.1"
 
 WORKDIR /app/backend
 

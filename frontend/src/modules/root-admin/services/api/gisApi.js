@@ -70,6 +70,7 @@ export async function saveBoundary(payload = {}) {
     district_code,
     source_properties,
     reason,
+    is_active,
   } = payload;
 
   const geom = geometry || gis_object;
@@ -97,6 +98,9 @@ export async function saveBoundary(payload = {}) {
     if (vil_lgd != null) body.vil_lgd = Number(vil_lgd);
     if (clear_vil_lgd) body.clear_vil_lgd = true;
     if (source_properties != null) body.source_properties = source_properties;
+    if (Object.prototype.hasOwnProperty.call(payload, "is_active")) {
+      body.is_active = Boolean(is_active);
+    }
     return rootAdminRequest(`/api/root-admin/boundaries/${encodeURIComponent(objectid)}`, {
       method: "PATCH",
       body,
@@ -121,6 +125,7 @@ export async function saveBoundary(payload = {}) {
       geometry: geom,
       source_properties: source_properties || undefined,
       reason: reason ? String(reason).trim() : undefined,
+      is_active: is_active !== false,
     },
   });
 }

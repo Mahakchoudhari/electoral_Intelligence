@@ -4,6 +4,11 @@ import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import { IconPlus } from "../../components/RootAdminIcons.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
+import {
+  CatalogActiveField,
+  CatalogActiveStatus,
+  CATALOG_ACTIVE_FILTER_OPTIONS,
+} from "../../components/CatalogActiveStatus.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { fetchCatalogPages } from "../../services/api/pagination.js";
@@ -29,6 +34,7 @@ export default function CandidatesPage() {
   const [electionFilter, setElectionFilter] = useState("ALL");
   const [partyFilter, setPartyFilter] = useState("ALL");
   const [acFilter, setAcFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState("nomination");
@@ -41,6 +47,7 @@ export default function CandidatesPage() {
     party_id: "",
     votes_received: "",
     party_locked: false,
+    is_active: true,
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -48,8 +55,8 @@ export default function CandidatesPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetchCatalogPages(listElections, {}),
-      fetchCatalogPages(listParties, {}),
+      fetchCatalogPages(listElections, { is_active: "true" }),
+      fetchCatalogPages(listParties, { is_active: "true" }),
       fetchCatalogPages(listConstituencies, {}),
     ])
       .then(([elData, partyData, acData]) => {
@@ -69,7 +76,7 @@ export default function CandidatesPage() {
     };
   }, []);
 
-  const filterKey = `${view}|${search}|${electionFilter}|${partyFilter}|${acFilter}`;
+  const filterKey = `${view}|${search}|${electionFilter}|${partyFilter}|${acFilter}|${activeFilter}`;
   const {
     rows,
     total,
@@ -89,6 +96,7 @@ export default function CandidatesPage() {
         return listCandidates({
           q: search || undefined,
           party_id: partyFilter !== "ALL" ? partyFilter : undefined,
+          is_active: activeFilter !== "ALL" ? activeFilter : undefined,
           page: p,
           page_size,
         });
@@ -117,6 +125,7 @@ export default function CandidatesPage() {
       party_id: "",
       votes_received: "",
       party_locked: false,
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -133,6 +142,7 @@ export default function CandidatesPage() {
       party_id: "",
       votes_received: "",
       party_locked: false,
+      is_active: true,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -168,6 +178,7 @@ export default function CandidatesPage() {
       party_id: row.party_id ? String(row.party_id) : "",
       votes_received: "",
       party_locked: Boolean(row.party_locked),
+      is_active: row.is_active !== false,
     });
     setFormError("");
     setDrawerOpen(true);
@@ -185,6 +196,7 @@ export default function CandidatesPage() {
             party_id: form.party_id || "NONE",
             party_locked: form.party_locked,
             clear_party_id: isEdit && !form.party_id,
+            is_active: form.is_active,
           },
           isEdit
         );
@@ -289,6 +301,11 @@ export default function CandidatesPage() {
       render: (r) => r.nomination_count,
     },
     {
+      key: "is_active",
+      label: "Status",
+      render: (r) => <CatalogActiveStatus isActive={r.is_active} />,
+    },
+    {
       key: "actions",
       label: "Actions",
       render: (r) => (
@@ -372,6 +389,7 @@ export default function CandidatesPage() {
           setElectionFilter("ALL");
           setPartyFilter("ALL");
           setAcFilter("ALL");
+          setActiveFilter("ALL");
           setPage(1);
         }}
         filters={[
@@ -427,6 +445,20 @@ export default function CandidatesPage() {
               })),
             ],
           },
+          ...(view === "candidates"
+            ? [
+                {
+                  key: "is_active",
+                  label: "Catalog status",
+                  value: activeFilter,
+                  onChange: (v) => {
+                    setActiveFilter(v);
+                    setPage(1);
+                  },
+                  options: CATALOG_ACTIVE_FILTER_OPTIONS,
+                },
+              ]
+            : []),
         ]}
       />
 
@@ -583,6 +615,14 @@ export default function CandidatesPage() {
               ))}
             </select>
           </div>
+        ) : null}
+
+        {drawerMode === "candidate" ? (
+          <CatalogActiveField
+            id="ra-cand-active"
+            checked={form.is_active}
+            onChange={(is_active) => setForm((p) => ({ ...p, is_active }))}
+          />
         ) : null}
       </FormDrawer>
     </div>

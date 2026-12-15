@@ -10,12 +10,25 @@ from sqlalchemy.exc import IntegrityError
 
 from electoral_db.models import POLLING_IDENTITY_JOBS_TABLE as J
 
+from app.job_infra.queue_hooks import (
+    on_job_enqueued,
+    on_job_started,
+    on_progress,
+    on_terminal,
+    should_persist_progress_pg,
+)
+from app.job_infra.settings import get_job_infra_settings
+
 from ..gis_integrity.queue import JobCancelledError, LeaseLostError
 from .common import one, serialize
 
 
 class PostgresIdentityQueue:
     backend_name = "postgres"
+
+    def __init__(self) -> None:
+        settings = get_job_infra_settings()
+        self.backend_name = "redis" if settings.redis_enabled else "postgres"
 
     async def enqueue(
         self,
@@ -74,6 +87,14 @@ class PostgresIdentityQueue:
         )
         try:
             row = (await session.execute(stmt)).mappings().one()
+            data = dict(row)
+            await on_job_enqueued(
+                session,
+                domain="polling_identity",
+                job_id=data["job_id"],
+                dispatch_generation=int(data.get("dispatch_generation") or 1),
+                ac_no=int(data["ac_no"]) if data.get("ac_no") is not None else None,
+            )
             return {**serialize(row), "deduplicated": False}
         except IntegrityError:
             if idempotency_key:
@@ -136,7 +157,68 @@ class PostgresIdentityQueue:
             worker_id=worker_id,
             lease_secs=int(lease_seconds),
         )
-        return dict(row) if row else None
+        if row:
+            claimed = dict(row)
+            await on_job_started("polling_identity", claimed)
+            return claimed
+        return None
+
+    async def claim_by_id(
+        self,
+        session,
+        *,
+        job_id: UUID,
+        worker_id: str,
+        lease_seconds: int = 90,
+        dispatch_generation: int | None = None,
+    ) -> dict[str, Any] | None:
+        lease_id = uuid4()
+        gen_clause = "AND j.dispatch_generation = :gen" if dispatch_generation is not None else ""
+        params: dict[str, Any] = {
+            "jid": job_id,
+            "lease_id": lease_id,
+            "worker_id": worker_id,
+            "lease_secs": int(lease_seconds),
+        }
+        if dispatch_generation is not None:
+            params["gen"] = int(dispatch_generation)
+        row = await one(
+            session,
+            f"""
+            UPDATE public.polling_identity_jobs j
+            SET status = 'running',
+                attempt = j.attempt + 1,
+                fencing_token = j.fencing_token + 1,
+                lease_id = :lease_id,
+                worker_id = :worker_id,
+                heartbeat_at = now(),
+                lease_expires_at = now() + make_interval(secs => :lease_secs),
+                started_at = COALESCE(j.started_at, now()),
+                progress = GREATEST(j.progress, 2),
+                phase = CASE WHEN j.status = 'running'
+                    THEN 'Recovered after lease expiry'
+                    ELSE 'Claimed by identity worker' END,
+                error = NULL
+            WHERE j.job_id = :jid
+              AND (
+                (j.status = 'queued' AND j.cancel_requested = false AND j.next_run_at <= now())
+                OR (
+                    j.status = 'running'
+                    AND j.lease_expires_at IS NOT NULL
+                    AND j.lease_expires_at < now()
+                    AND j.attempt < j.max_attempts
+                )
+              )
+              {gen_clause}
+            RETURNING j.*
+            """,
+            **params,
+        )
+        if row:
+            claimed = dict(row)
+            await on_job_started("polling_identity", claimed)
+            return claimed
+        return None
 
     async def heartbeat(
         self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, lease_seconds: int = 90
@@ -172,28 +254,55 @@ class PostgresIdentityQueue:
         phase: str,
         lease_seconds: int = 90,
     ) -> None:
-        row = await one(
-            session,
-            """
-            UPDATE public.polling_identity_jobs
-            SET progress = :prog,
-                phase = :phase,
-                heartbeat_at = now(),
-                lease_expires_at = now() + make_interval(secs => :lease_secs)
-            WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
-            RETURNING cancel_requested
-            """,
-            jid=job_id,
-            lid=lease_id,
-            ft=fencing_token,
-            prog=max(0, min(100, int(progress))),
-            phase=phase[:200],
-            lease_secs=int(lease_seconds),
-        )
+        prog = max(0, min(100, int(progress)))
+        phase_s = phase[:200]
+        persist_pg = await should_persist_progress_pg(job_id, force=prog >= 100)
+        if persist_pg:
+            row = await one(
+                session,
+                """
+                UPDATE public.polling_identity_jobs
+                SET progress = :prog,
+                    phase = :phase,
+                    heartbeat_at = now(),
+                    lease_expires_at = now() + make_interval(secs => :lease_secs)
+                WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
+                RETURNING cancel_requested, ac_no
+                """,
+                jid=job_id,
+                lid=lease_id,
+                ft=fencing_token,
+                prog=prog,
+                phase=phase_s,
+                lease_secs=int(lease_seconds),
+            )
+        else:
+            row = await one(
+                session,
+                """
+                UPDATE public.polling_identity_jobs
+                SET heartbeat_at = now(),
+                    lease_expires_at = now() + make_interval(secs => :lease_secs)
+                WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft AND status = 'running'
+                RETURNING cancel_requested, ac_no
+                """,
+                jid=job_id,
+                lid=lease_id,
+                ft=fencing_token,
+                lease_secs=int(lease_seconds),
+            )
         if row is None:
             raise LeaseLostError(f"Lost lease/fencing token on polling_identity_job {job_id}")
         if row["cancel_requested"]:
             raise JobCancelledError(f"Cancellation requested on polling_identity_job {job_id}")
+        await on_progress(
+            "polling_identity",
+            job_id=job_id,
+            progress=prog,
+            phase=phase_s,
+            ac_no=int(row["ac_no"]) if row.get("ac_no") is not None else None,
+            seq=prog,
+        )
 
     async def complete(
         self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, result: dict[str, Any]
@@ -216,6 +325,14 @@ class PostgresIdentityQueue:
                 finished_at=text("now()"),
             )
         )
+        if res.rowcount == 1:
+            await on_terminal(
+                "polling_identity",
+                job_id=job_id,
+                event_type="job.completed",
+                ac_no=None,
+                payload={"progress": 100},
+            )
         return res.rowcount == 1
 
     async def fail_or_retry(
@@ -236,17 +353,20 @@ class PostgresIdentityQueue:
         err_short = str(error)[:2000]
         if int(cur["attempt"]) < int(cur["max_attempts"]):
             backoff_sec = min(300, 5 * (2 ** (int(cur["attempt"]) - 1)))
-            await session.execute(
+            updated = await one(
+                session,
                 text(
                     """
-                    UPDATE public.polling_identity_jobs
+                    UPDATE public.polling_identity_jobs j
                     SET status = 'queued',
+                        dispatch_generation = j.dispatch_generation + 1,
                         next_run_at = now() + make_interval(secs => :backoff),
                         lease_id = NULL,
                         lease_expires_at = NULL,
                         phase = :phase,
                         error = :err
                     WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft
+                    RETURNING j.dispatch_generation, j.ac_no
                     """
                 ),
                 {
@@ -258,6 +378,14 @@ class PostgresIdentityQueue:
                     "ft": fencing_token,
                 },
             )
+            if updated:
+                await on_job_enqueued(
+                    session,
+                    domain="polling_identity",
+                    job_id=job_id,
+                    dispatch_generation=int(updated["dispatch_generation"]),
+                    ac_no=int(updated["ac_no"]) if updated.get("ac_no") is not None else None,
+                )
             return "requeued"
         await session.execute(
             update(J)
@@ -270,6 +398,13 @@ class PostgresIdentityQueue:
                 error=err_short,
                 finished_at=text("now()"),
             )
+        )
+        await on_terminal(
+            "polling_identity",
+            job_id=job_id,
+            event_type="job.failed",
+            ac_no=None,
+            payload={"error": err_short},
         )
         return "failed"
 
@@ -288,6 +423,14 @@ class PostgresIdentityQueue:
                 finished_at=text("now()"),
             )
         )
+        if res.rowcount == 1:
+            await on_terminal(
+                "polling_identity",
+                job_id=job_id,
+                event_type="job.cancelled",
+                ac_no=None,
+                payload={"reason": reason[:500]},
+            )
         return res.rowcount == 1
 
 

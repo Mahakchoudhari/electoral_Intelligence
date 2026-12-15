@@ -24,6 +24,7 @@ class DistrictUpdateIn(BaseModel):
     district_lgd: int | None = None
     state_code: str | None = Field(default=None, max_length=32)
     state_name: str | None = Field(default=None, max_length=200)
+    is_active: bool | None = None
     clear_district_lgd: bool = False
     gis_boundary: dict[str, Any] | None = Field(
         default=None,
@@ -52,6 +53,7 @@ class DistrictCreateIn(BaseModel):
 
     district_code: int = Field(gt=0)
     name: str = Field(min_length=1, max_length=200)
+    is_active: bool = True
     district_lgd: int | None = None
     state_code: str | None = Field(default=None, max_length=32)
     state_name: str | None = Field(default=None, max_length=200)
@@ -79,6 +81,7 @@ class ConstituencyCreateIn(BaseModel):
     ac_no: int = Field(gt=0)
     name: str = Field(min_length=1, max_length=200)
     district_code: int | None = None
+    is_active: bool = True
     geojson_name: str | None = Field(default=None, max_length=200)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
@@ -96,6 +99,7 @@ class ConstituencyUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     district_code: int | None = None
     set_district: bool = False
+    is_active: bool | None = None
     geojson_name: str | None = Field(default=None, max_length=200)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
@@ -145,6 +149,7 @@ _LOCALITY_TYPES = frozenset({"village", "city_town", "ward", "area", "unknown"})
 class VillageCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     ac_no: int = Field(gt=0)
+    is_active: bool = True
     village_code: str | None = Field(default=None, max_length=100)
     sentiment: str | None = Field(default=None, max_length=50)
     locality_type: str = Field(default="unknown", max_length=32)
@@ -182,6 +187,7 @@ class VillageBulkDeleteIn(BaseModel):
 class VillageUpdateIn(BaseModel):
     ac_no: int | None = Field(default=None, gt=0)
     reason: str | None = Field(default=None, max_length=2000)
+    is_active: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     village_code: str | None = Field(default=None, max_length=100)
     sentiment: str | None = Field(default=None, max_length=50)
@@ -253,6 +259,7 @@ class BoundaryValidateIn(BaseModel):
 class BoundaryCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     ac_no: int = Field(gt=0)
+    is_active: bool = True
     district_code: int | None = Field(default=None, gt=0)
     village_id: int | None = Field(default=None, gt=0)
     vil_lgd: int | None = None
@@ -280,6 +287,7 @@ class BoundaryCreateIn(BaseModel):
 
 class BoundaryUpdateIn(BaseModel):
     expected_version_no: int = Field(ge=0)
+    is_active: bool | None = None
     ac_no: int | None = Field(default=None, gt=0)
     geometry: dict[str, Any] | None = Field(
         default=None,
@@ -315,6 +323,7 @@ class BoundaryUpdateIn(BaseModel):
     def at_least_one_mutation(self) -> BoundaryUpdateIn:
         touched = any(
             [
+                self.is_active is not None,
                 self.geometry is not None,
                 self.ac_no is not None,
                 self.name is not None,

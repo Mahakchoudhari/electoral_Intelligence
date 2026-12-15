@@ -47,7 +47,14 @@ try:
 except ImportError:
     build_and_persist_clusters = None  # type: ignore[assignment]
 
+from app.job_infra.adaptive_backoff import AdaptiveBackoff
+from app.job_infra.dispatch_relay import notify_outbox_relay, outbox_relay_daemon
+from app.job_infra.metrics import incr
+from app.job_infra.reconciliation import run_maintenance_reconciliation
+from app.job_infra.settings import get_job_infra_settings
 from app.root_admin.services.gis_integrity.job_maintenance import reconcile_exhausted_stale_jobs
+
+from .bullmq_dispatch import start_bullmq_workers, stop_bullmq_workers
 
 BATCH_PARENT_SCOPES = frozenset({"district", "bulk_flagged", "bulk_all"})
 
@@ -87,6 +94,7 @@ class GisWorkerOrchestrator:
         self.spatial_sem = asyncio.Semaphore(self.config.spatial_concurrency)
         self.db_sem = asyncio.Semaphore(self.config.db_concurrency)
         self.stopping = False
+        self._shutdown_idle = asyncio.Event()
         self._active_tasks: set[asyncio.Task] = set()
         self._batch_monitors: dict[UUID, asyncio.Task] = {}
         self._process = psutil.Process(os.getpid())
@@ -576,7 +584,7 @@ class GisWorkerOrchestrator:
                             failed=counts.get("failed", 0),
                         )
                         return
-                await asyncio.sleep(min(2.0, self.config.poll_seconds))
+                await asyncio.sleep(max(5.0, float(os.getenv("GIS_BATCH_PARENT_POLL_SECONDS", "5") or "5")))
         except JobCancelledError as exc:
             async with self.db_sem, self.runtime.transaction() as s:
                 await self.queue.mark_cancelled(s, job_id=job_id, lease_id=lease_id, fencing_token=fencing, reason=str(exc))
@@ -765,16 +773,29 @@ class GisWorkerOrchestrator:
                     await beat
 
     async def _maintenance_daemon(self) -> None:
-        interval = max(30.0, float(self.config.poll_seconds) * 10)
+        settings = get_job_infra_settings()
+        backoff = AdaptiveBackoff(
+            settings.reconciliation_interval_seconds,
+            settings.reconciliation_max_interval_seconds,
+        )
         while not self.stopping:
+            sleep_for = backoff.min_seconds
             try:
+                incr("maintenance_ticks")
+                created = 0
                 async with self.db_sem, self.runtime.transaction() as s:
                     await reconcile_exhausted_stale_jobs(s, table="gis_jobs")
                     if await s.scalar(text("SELECT to_regclass('public.polling_identity_jobs') IS NOT NULL")):
                         await reconcile_exhausted_stale_jobs(s, table="polling_identity_jobs")
+                    if settings.redis_enabled:
+                        created = await run_maintenance_reconciliation(s)
+                if settings.redis_enabled and created:
+                    notify_outbox_relay()
+                sleep_for = backoff.on_work() if created else backoff.on_idle()
             except Exception:
                 self._log.log(logging.WARNING, "Queue maintenance reconcile failed")
-            await asyncio.sleep(interval)
+                sleep_for = backoff.on_idle()
+            await asyncio.sleep(sleep_for)
 
     async def claim_and_run_once(self) -> bool:
         """Claim one GIS or polling_identity job and run it inline."""
@@ -795,27 +816,57 @@ class GisWorkerOrchestrator:
             await asyncio.sleep(self.config.heartbeat_seconds)
 
     async def run(self) -> None:
+        settings = get_job_infra_settings()
         self.process_pool.start()
         hb_task = asyncio.create_task(self._heartbeat_daemon(), name="gis-worker-heartbeat")
         maint_task = asyncio.create_task(self._maintenance_daemon(), name="gis-worker-maintenance")
+        relay_stop = asyncio.Event()
+        relay_task = None
+        if settings.redis_enabled:
+            if settings.outbox_relay_owner in ("worker", "both"):
+                relay_task = asyncio.create_task(
+                    outbox_relay_daemon(self.runtime, stop_event=relay_stop),
+                    name="gis-worker-outbox-relay",
+                )
+            await start_bullmq_workers(self, self.runtime)
         self._log.log(logging.INFO, "Dedicated GIS worker started", queue_backend=self.queue.backend_name)
+        idle_poll = self.config.poll_seconds
         try:
             while not self.stopping:
+                if settings.redis_enabled:
+                    await self._shutdown_idle.wait()
+                    break
+                claimed_any = False
                 while len(self._active_tasks) < self.config.job_concurrency and not self.stopping:
                     domain, job = None, None
                     async with self.db_sem, self.runtime.transaction() as s:
                         domain, job = await self.claim_next_job(s)
                     if job is None:
                         break
+                    incr("postgres_claims")
+                    claimed_any = True
+                    idle_poll = self.config.poll_seconds
                     task = asyncio.create_task(self.dispatch_job(domain, job))
                     self._active_tasks.add(task)
                     task.add_done_callback(self._active_tasks.discard)
-                await asyncio.sleep(self.config.poll_seconds)
+                if not claimed_any:
+                    idle_poll = min(
+                        get_job_infra_settings().postgres_claim_idle_max_seconds,
+                        idle_poll * 1.5,
+                    )
+                await asyncio.sleep(idle_poll)
         finally:
+            relay_stop.set()
+            if relay_task is not None:
+                relay_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await relay_task
+            await stop_bullmq_workers()
             await self.shutdown(hb_task, maint_task)
 
     async def shutdown(self, hb_task: asyncio.Task | None = None, maint_task: asyncio.Task | None = None) -> None:
         self.stopping = True
+        self._shutdown_idle.set()
         with contextlib.suppress(Exception):
             await self.upsert_heartbeat("draining")
         for task in list(self._batch_monitors.values()):
