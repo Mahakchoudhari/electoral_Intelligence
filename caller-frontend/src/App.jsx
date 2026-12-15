@@ -324,6 +324,11 @@ export default function CallerDashboard() {
   const [showPrimaryDetails, setShowPrimaryDetails] = useState(false);
   const [showCustomFlag, setShowCustomFlag] = useState(false);
   const [showChangeVillage, setShowChangeVillage] = useState(false);
+  const [showAddVillageInCall, setShowAddVillageInCall] = useState(false);
+  const [newVillageNameInCall, setNewVillageNameInCall] = useState("");
+  const [showAddVillageInNewContact, setShowAddVillageInNewContact] = useState(false);
+  const [newVillageNameInNewContact, setNewVillageNameInNewContact] = useState("");
+  const [addingVillage, setAddingVillage] = useState(false);
   const [editVillageId, setEditVillageId] = useState("");
   const [modalVillages, setModalVillages] = useState([]);
   const [loadingModalVillages, setLoadingModalVillages] = useState(false);
@@ -630,6 +635,8 @@ export default function CallerDashboard() {
     setShowPrimaryDetails(false);
     setShowCustomFlag(!["Reliable", "Doubtful", "Unreliable", ""].includes(contact.flag || ""));
     setShowChangeVillage(false);
+    setShowAddVillageInCall(false);
+    setNewVillageNameInCall("");
     setEditVillageId(contact.village_id ? String(contact.village_id) : "");
     setModalVillages([]);
     setNotice("");
@@ -684,6 +691,43 @@ export default function CallerDashboard() {
       }
     } catch (error) { setPageError(error.message); }
     finally { setBusy(false); }
+  }
+
+  async function createVillageForAc(targetAcNo, rawName) {
+    const trimmed = (rawName || "").trim();
+    if (!targetAcNo || !trimmed) {
+      setPageError("Please enter a village name.");
+      return null;
+    }
+    setAddingVillage(true);
+    setPageError("");
+    try {
+      const created = await request("/api/caller/villages", token, {
+        method: "POST",
+        body: JSON.stringify({ ac_no: Number(targetAcNo), name: trimmed }),
+      });
+      const mergeVillage = (list) => {
+        const exists = list.some((v) => Number(v.village_id) === Number(created.village_id));
+        const next = exists ? list : [...list, created];
+        return [...next].sort((a, b) => a.name.localeCompare(b.name));
+      };
+      setModalVillages(mergeVillage);
+      setAddModalVillages(mergeVillage);
+      if (String(acNo) === String(targetAcNo)) {
+        setVillages(mergeVillage);
+      }
+      setNotice(
+        created.already_exists
+          ? `Village "${created.name}" already exists and was selected.`
+          : `Added new village "${created.name}".`
+      );
+      return created;
+    } catch (error) {
+      setPageError(error.message);
+      return null;
+    } finally {
+      setAddingVillage(false);
+    }
   }
 
   async function directUpdateSutra() {
@@ -3724,6 +3768,44 @@ export default function CallerDashboard() {
                     >
                       Save Village
                     </button>
+                    <button
+                      type="button"
+                      className="sutra-existing-toggle"
+                      disabled={busy || addingVillage || !(activeContact?.ac_no || acNo)}
+                      onClick={() => {
+                        setShowAddVillageInCall((prev) => !prev);
+                        setNewVillageNameInCall("");
+                      }}
+                    >
+                      {showAddVillageInCall ? "Cancel" : "+ Add New Village"}
+                    </button>
+                    {showAddVillageInCall && (
+                      <div style={{ display: "flex", gap: "8px", marginTop: "8px", width: "100%" }}>
+                        <input
+                          type="text"
+                          className="sutra-field-input"
+                          placeholder="Enter new village name…"
+                          value={newVillageNameInCall}
+                          disabled={addingVillage}
+                          onChange={(e) => setNewVillageNameInCall(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sutra-quick-update-btn"
+                          disabled={addingVillage || !newVillageNameInCall.trim()}
+                          onClick={async () => {
+                            const created = await createVillageForAc(activeContact?.ac_no || acNo, newVillageNameInCall);
+                            if (created) {
+                              setEditVillageId(String(created.village_id));
+                              setShowAddVillageInCall(false);
+                              setNewVillageNameInCall("");
+                            }
+                          }}
+                        >
+                          {addingVillage ? "Adding…" : "Add"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3797,7 +3879,23 @@ export default function CallerDashboard() {
                 </div>
 
                 <div className="sutra-field-box">
-                  <div className="sutra-field-label-row"><span>Village / Town (गाँव / कस्बा) <em>Required *</em></span></div>
+                  <div className="sutra-field-label-row">
+                    <span>Village / Town (गाँव / कस्बा) <em>Required *</em></span>
+                    {newContact.ac_no && (
+                      <button
+                        type="button"
+                        className="sutra-existing-toggle"
+                        style={{ padding: "2px 8px", fontSize: "12px", width: "auto" }}
+                        disabled={addingVillage}
+                        onClick={() => {
+                          setShowAddVillageInNewContact((prev) => !prev);
+                          setNewVillageNameInNewContact("");
+                        }}
+                      >
+                        {showAddVillageInNewContact ? "Cancel" : "+ Add New Village"}
+                      </button>
+                    )}
+                  </div>
                   <select
                     className="sutra-field-input"
                     value={newContact.village_id}
@@ -3810,6 +3908,33 @@ export default function CallerDashboard() {
                       <option key={v.village_id} value={v.village_id}>{v.name}</option>
                     ))}
                   </select>
+                  {showAddVillageInNewContact && newContact.ac_no && (
+                    <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+                      <input
+                        type="text"
+                        className="sutra-field-input"
+                        placeholder="Enter new village name…"
+                        value={newVillageNameInNewContact}
+                        disabled={addingVillage}
+                        onChange={(e) => setNewVillageNameInNewContact(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="sutra-quick-update-btn"
+                        disabled={addingVillage || !newVillageNameInNewContact.trim()}
+                        onClick={async () => {
+                          const created = await createVillageForAc(newContact.ac_no, newVillageNameInNewContact);
+                          if (created) {
+                            setNewContact((prev) => ({ ...prev, village_id: String(created.village_id) }));
+                            setShowAddVillageInNewContact(false);
+                            setNewVillageNameInNewContact("");
+                          }
+                        }}
+                      >
+                        {addingVillage ? "Adding…" : "Add"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="sutra-field-box">

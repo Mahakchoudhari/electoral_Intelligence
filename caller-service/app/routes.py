@@ -59,6 +59,11 @@ class CreateSamparkSutraIn(BaseModel):
     flag: str | None = Field(default=None, max_length=100)
 
 
+class CreateVillageIn(BaseModel):
+    ac_no: int
+    name: str = Field(min_length=1, max_length=200)
+
+
 CALL_RESPONSE_STATUSES: tuple[str, ...] = (
     "NOT RECEIVE",
     "CALL BACK",
@@ -339,6 +344,57 @@ async def list_villages(
         }
         for row in rows
     ]
+
+
+@router.post("/villages", status_code=201)
+async def create_village(
+    payload: CreateVillageIn,
+    request: Request,
+    _: dict[str, Any] = Depends(require_user),
+):
+    normalized_name = " ".join(payload.name.split())
+    if not normalized_name:
+        raise HTTPException(status_code=400, detail="Village name is required.")
+
+    pool = get_pool(request)
+    ac_row = await pool.fetchrow(
+        "SELECT ac_no FROM assemblies WHERE ac_no = $1",
+        payload.ac_no,
+    )
+    if not ac_row:
+        raise HTTPException(status_code=404, detail="Assembly not found.")
+
+    existing = await pool.fetchrow(
+        """SELECT village_id, name, ac_no
+           FROM villages
+           WHERE ac_no = $1 AND LOWER(TRIM(name)) = LOWER($2)
+           LIMIT 1""",
+        payload.ac_no,
+        normalized_name,
+    )
+    if existing:
+        return {
+            "village_id": existing["village_id"],
+            "name": existing["name"],
+            "ac_no": existing["ac_no"],
+            "contact_count": 0,
+            "already_exists": True,
+        }
+
+    row = await pool.fetchrow(
+        """INSERT INTO villages (ac_no, name)
+           VALUES ($1, $2)
+           RETURNING village_id, name, ac_no""",
+        payload.ac_no,
+        normalized_name,
+    )
+    return {
+        "village_id": row["village_id"],
+        "name": row["name"],
+        "ac_no": row["ac_no"],
+        "contact_count": 0,
+        "already_exists": False,
+    }
 
 
 async def update_sutra_record(
