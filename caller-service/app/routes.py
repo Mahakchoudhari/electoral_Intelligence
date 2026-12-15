@@ -97,6 +97,11 @@ class CreateSamparkSutraIn(BaseModel):
     flag: str | None = Field(default=None, max_length=100)
 
 
+class CreateVillageIn(BaseModel):
+    ac_no: int
+    name: str = Field(min_length=1, max_length=200)
+
+
 CALL_RESPONSE_STATUSES: tuple[str, ...] = (
     "NOT RECEIVE",
     "CALL BACK",
@@ -496,6 +501,51 @@ async def list_villages(
         }
         for row in rows
     ]
+
+
+@router.post("/villages")
+async def create_village(
+    payload: CreateVillageIn,
+    request: Request,
+    _: dict[str, Any] = Depends(require_caller_portal),
+):
+    normalized_name = " ".join(payload.name.split())
+    if not normalized_name:
+        raise HTTPException(status_code=422, detail="Village name is required")
+
+    session = get_session(request)
+    ac_exists = (
+        await session.execute(select(Ac.ac_no).where(Ac.ac_no == payload.ac_no))
+    ).scalar_one_or_none()
+    if ac_exists is None:
+        raise HTTPException(status_code=422, detail="Selected Assembly Constituency does not exist")
+
+    existing = (
+        await session.execute(
+            select(Villages.village_id, Villages.ac_no, Villages.name).where(
+                Villages.ac_no == payload.ac_no,
+                func.lower(func.trim(Villages.name)) == normalized_name.lower(),
+            )
+        )
+    ).mappings().first()
+    if existing is not None:
+        return {
+            "village_id": existing["village_id"],
+            "ac_no": existing["ac_no"],
+            "name": existing["name"],
+            "created": False,
+        }
+
+    village = Villages(ac_no=payload.ac_no, name=normalized_name)
+    session.add(village)
+    await session.commit()
+    await session.refresh(village)
+    return {
+        "village_id": village.village_id,
+        "ac_no": village.ac_no,
+        "name": village.name,
+        "created": True,
+    }
 
 
 async def update_sutra_record(

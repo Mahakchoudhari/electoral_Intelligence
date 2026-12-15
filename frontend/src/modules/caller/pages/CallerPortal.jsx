@@ -363,6 +363,9 @@ export default function CallerPortal() {
   const [showChangeVillage, setShowChangeVillage] = useState(false);
   const [editVillageId, setEditVillageId] = useState("");
   const [modalVillages, setModalVillages] = useState([]);
+  const [showAddVillage, setShowAddVillage] = useState(false);
+  const [newVillageName, setNewVillageName] = useState("");
+  const [addingVillage, setAddingVillage] = useState(false);
   const [loadingModalVillages, setLoadingModalVillages] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newContact, setNewContact] = useState(blankNewContact);
@@ -520,6 +523,43 @@ export default function CallerPortal() {
       .catch(() => { if (!cancelled) setAddModalVillages([]); });
     return () => { cancelled = true; };
   }, [token, newContact.ac_no]);
+
+  async function createVillageForAc(targetAcNo, rawName) {
+    const trimmed = (rawName || "").trim();
+    if (!targetAcNo || !trimmed) return null;
+    setAddingVillage(true);
+    setPageError("");
+    try {
+      const created = await request("/api/caller/villages", token, {
+        method: "POST",
+        body: JSON.stringify({ ac_no: Number(targetAcNo), name: trimmed }),
+      });
+      const freshList = await request(
+        `/api/caller/villages?ac_no=${encodeURIComponent(targetAcNo)}&has_contacts=false`,
+        token
+      );
+      if (String(newContact.ac_no) === String(targetAcNo)) {
+        setAddModalVillages(freshList);
+      }
+      if (String(acNo) === String(targetAcNo)) {
+        setVillages(freshList);
+      }
+      if (activeContact && String(activeContact.ac_no || acNo) === String(targetAcNo)) {
+        setModalVillages(freshList);
+      }
+      setNotice(
+        created.created
+          ? `Added village "${created.name}".`
+          : `Village "${created.name}" already exists and was selected.`
+      );
+      return created;
+    } catch (err) {
+      setPageError(err.message || "Failed to add village");
+      return null;
+    } finally {
+      setAddingVillage(false);
+    }
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedAdminSearch(adminSearchQuery), 350);
@@ -3918,6 +3958,55 @@ export default function CallerPortal() {
                     >
                       Save Village
                     </button>
+                    <button
+                      type="button"
+                      className="sutra-quick-update-btn"
+                      disabled={busy || addingVillage || !(activeContact.ac_no || acNo)}
+                      onClick={() => {
+                        setShowAddVillage((prev) => !prev);
+                        setNewVillageName("");
+                      }}
+                    >
+                      + Add Village
+                    </button>
+                  </div>
+                )}
+                {showChangeVillage && showAddVillage && (
+                  <div className="sutra-change-village-box">
+                    <input
+                      type="text"
+                      className="sutra-field-input"
+                      placeholder="Enter new village name…"
+                      value={newVillageName}
+                      disabled={addingVillage}
+                      onChange={(e) => setNewVillageName(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="sutra-quick-update-btn"
+                      disabled={addingVillage || !newVillageName.trim()}
+                      onClick={async () => {
+                        const created = await createVillageForAc(activeContact.ac_no || acNo, newVillageName);
+                        if (created) {
+                          setEditVillageId(String(created.village_id));
+                          setNewVillageName("");
+                          setShowAddVillage(false);
+                        }
+                      }}
+                    >
+                      {addingVillage ? "Saving…" : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      className="caller-cancel"
+                      disabled={addingVillage}
+                      onClick={() => {
+                        setShowAddVillage(false);
+                        setNewVillageName("");
+                      }}
+                    >
+                      Cancel
+                    </button>
                   </div>
                 )}
               </div>
@@ -3995,7 +4084,20 @@ export default function CallerPortal() {
                 </div>
 
                 <div className="sutra-field-box">
-                  <div className="sutra-field-label-row"><span>Village / Town (गाँव / कस्बा) <em>Required *</em></span></div>
+                  <div className="sutra-field-label-row">
+                    <span>Village / Town (गाँव / कस्बा) <em>Required *</em></span>
+                    <button
+                      type="button"
+                      className="sutra-quick-update-btn"
+                      disabled={!newContact.ac_no || addingVillage}
+                      onClick={() => {
+                        setShowAddVillage((prev) => !prev);
+                        setNewVillageName("");
+                      }}
+                    >
+                      + Add Village
+                    </button>
+                  </div>
                   <select
                     className="sutra-field-input"
                     value={newContact.village_id}
@@ -4008,6 +4110,44 @@ export default function CallerPortal() {
                       <option key={v.village_id} value={v.village_id}>{v.name}</option>
                     ))}
                   </select>
+                  {showAddVillage && newContact.ac_no && (
+                    <div className="sutra-change-village-box" style={{ marginTop: "8px" }}>
+                      <input
+                        type="text"
+                        className="sutra-field-input"
+                        placeholder="Enter new village name…"
+                        value={newVillageName}
+                        disabled={addingVillage}
+                        onChange={(e) => setNewVillageName(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="sutra-quick-update-btn"
+                        disabled={addingVillage || !newVillageName.trim()}
+                        onClick={async () => {
+                          const created = await createVillageForAc(newContact.ac_no, newVillageName);
+                          if (created) {
+                            setNewContact((prev) => ({ ...prev, village_id: String(created.village_id) }));
+                            setNewVillageName("");
+                            setShowAddVillage(false);
+                          }
+                        }}
+                      >
+                        {addingVillage ? "Saving…" : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        className="caller-cancel"
+                        disabled={addingVillage}
+                        onClick={() => {
+                          setShowAddVillage(false);
+                          setNewVillageName("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="sutra-field-box">
