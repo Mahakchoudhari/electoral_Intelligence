@@ -21,7 +21,8 @@ RUN pip install --upgrade pip \
         "strawberry-graphql[fastapi]>=0.280.0" \
         "uvicorn[standard]>=0.30.0" \
         "google-genai>=1.0.0" \
-        "openai>=1.50.0"
+        "openai>=1.50.0" \
+        "python-multipart>=0.0.9"
 
 WORKDIR /app/backend
 

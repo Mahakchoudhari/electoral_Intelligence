@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .graphql import graphql_router
 from .agent_router import agent_router
-from .root_admin import router as root_admin_router
+from .root_admin.router import router as root_admin_router
 from .root_admin.services.gis_integrity.worker import IntegrityWorker
 
 logger = logging.getLogger("electoral_intelligence.api")

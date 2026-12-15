@@ -17,7 +17,8 @@ RUN pip install --upgrade pip \
     && pip install \
         "fastapi>=0.115.0" \
         "httpx>=0.28.1" \
-        "pydantic>=2.0.0"
+        "pydantic>=2.0.0" \
+        "python-multipart>=0.0.9"
 
 WORKDIR /app/workers/gis_worker
 
