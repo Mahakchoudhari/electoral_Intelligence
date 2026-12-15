@@ -83,9 +83,30 @@ async def ensure_schema(session) -> None:
         _invalidate_schema_cache()
         raise HTTPException(
             503,
-            "Polling Identity requires Alembic migration legacy_20261215_02 "
+            "Polling Identity requires Alembic migration legacy_20261215_01 "
             "(election_booths.booth_name + polling_identity_* tables). "
             "No automatic migration is performed.",
+        )
+    script_repair = await session.scalar(
+        text(
+            "SELECT EXISTS ("
+            "  SELECT 1 FROM pg_constraint c "
+            "  JOIN pg_class t ON c.conrelid = t.oid "
+            "  JOIN pg_namespace n ON t.relnamespace = n.oid "
+            "  WHERE n.nspname = 'public' "
+            "    AND t.relname = 'polling_identity_proposals' "
+            "    AND c.conname = 'polling_identity_proposals_source_check' "
+            "    AND pg_get_constraintdef(c.oid) LIKE '%script_decode%'"
+            ")"
+        )
+    )
+    if not script_repair:
+        _invalidate_schema_cache()
+        raise HTTPException(
+            503,
+            "Polling Identity script repair requires Alembic migration legacy_20261215_02 "
+            "(expanded proposal kinds + source script_decode). "
+            "Run: make db-migrate against NEW_PRE_PROD (direct URL, not pooler).",
         )
     _SCHEMA_OK_UNTIL = now + _SCHEMA_CACHE_TTL_SECONDS
 

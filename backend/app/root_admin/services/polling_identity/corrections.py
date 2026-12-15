@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import insert, text, update
+from sqlalchemy.exc import IntegrityError
 
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
@@ -158,7 +159,15 @@ async def insert_draft_proposal(
         )
         .returning(P)
     )
-    row = (await session.execute(stmt)).mappings().one()
+    try:
+        row = (await session.execute(stmt)).mappings().one()
+    except IntegrityError as exc:
+        detail = str(getattr(exc, "orig", exc))
+        raise ValueError(
+            f"polling_identity_proposals insert rejected "
+            f"(kind={kind!r}, source={source!r}): {detail}. "
+            "If this mentions a check constraint, apply Alembic legacy_20261215_02."
+        ) from exc
     return public_proposal(dict(row))
 
 
