@@ -165,7 +165,10 @@ async def record_user_audit(
 ) -> RootAdminAuditLogs:
     entry = RootAdminAuditLogs(
         acting_root_admin_id=int(acting_root_admin["root_admin_id"]),
-        acting_username=str(acting_root_admin["username"]),
+        acting_username=str(
+            acting_root_admin.get("username")
+            or f"root_admin:{acting_root_admin['root_admin_id']}"
+        ),
         target_user_pid=target_user_pid,
         action=action,
         outcome=outcome,

@@ -12,6 +12,16 @@ from sqlalchemy import text
 
 from ..gis_integrity.common import actor_id, digest, one, rows, serialize
 
+
+def actor_from_identity_job(job: dict) -> dict:
+    """Build audit actor dict from a queued polling_identity_job row."""
+    created_by = int(job["requested_by"])
+    payload = job.get("payload") or {}
+    username = payload.get("requested_by_username") or payload.get("acting_username")
+    if not str(username or "").strip():
+        username = f"root_admin:{created_by}"
+    return {"root_admin_id": created_by, "username": str(username)}
+
 _JOB_LIST_SUMMARY_KEYS = (
     "job_id",
     "status",
@@ -33,6 +43,7 @@ def serialize_job_summary(row: dict) -> dict:
 
 
 __all__ = [
+    "actor_from_identity_job",
     "actor_id",
     "digest",
     "one",

@@ -24,6 +24,8 @@ export const listIdentityProposals = (params) =>
   rootAdminRequest(`${base}/proposals?${query(params)}`);
 export const getIdentityProposal = (id) =>
   rootAdminRequest(`${base}/proposals/${encodeURIComponent(id)}`);
+export const retryIdentityProposalAi = (id, body = {}) =>
+  post(`/proposals/${encodeURIComponent(id)}/retry-ai`, body);
 export const approveIdentityProposals = (body) => post("/proposals/approve", body);
 export const rejectIdentityProposals = (body) => post("/proposals/reject", body);
 export const applyIdentityProposals = (body) => post("/proposals/apply", body);

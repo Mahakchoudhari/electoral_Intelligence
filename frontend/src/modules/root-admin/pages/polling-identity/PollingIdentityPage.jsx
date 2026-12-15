@@ -30,6 +30,7 @@ import {
 const EMPTY = [];
 const APPLY_JOB_POLL_MS = 2000;
 const APPLY_JOB_TIMEOUT_MS = 15 * 60 * 1000;
+const AI_RETRY_KINDS = new Set(["normalize_station_name", "set_booth_name", "set_locality_type"]);
 
 function batchBusyLabel(action, busyAction) {
   const key = `batch_${action}`;
@@ -513,6 +514,29 @@ export default function PollingIdentityPage() {
     }
   };
 
+  const retryProposalAi = async (proposalId) => {
+    if (!proposalId) return;
+    setBusy(true);
+    setBusyAction("retry_ai");
+    setError("");
+    try {
+      const updated = await api.retryIdentityProposalAi(proposalId, {});
+      setProposals((prev) =>
+        prev.map((p) => (p.proposal_id === updated.proposal_id ? { ...p, ...updated } : p))
+      );
+      pushToast("AI updated this correction — review the new preview");
+      await loadProposals({ silent: true });
+      await loadAcMetrics();
+    } catch (err) {
+      const msg = err?.message || "AI retry failed";
+      setError(msg);
+      pushToast(msg);
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
+  };
+
   const runBatch = async (action) => {
     const ids = [...selected];
     if (!ac || ids.length === 0) {
@@ -870,6 +894,9 @@ export default function PollingIdentityPage() {
           onApproveScoped={approveScopedBulk}
           onApplyScoped={triggerAcApplyJob}
           onBatch={runBatch}
+          onRetryAi={retryProposalAi}
+          aiEnabled={Boolean(identityConfig?.ai?.enabled)}
+          aiRetryKinds={AI_RETRY_KINDS}
           selectedCount={selected.size}
           page={page}
           pageSize={pageSize}
@@ -1086,6 +1113,9 @@ function ReviewWorkspace({
   onApproveScoped,
   onApplyScoped,
   onBatch,
+  onRetryAi,
+  aiEnabled,
+  aiRetryKinds,
   selectedCount,
   page,
   pageSize,
@@ -1293,6 +1323,20 @@ function ReviewWorkspace({
                 <summary>Evidence and preview (JSON)</summary>
                 <pre>{JSON.stringify({ preview: focused.preview, evidence: focused.evidence }, null, 2)}</pre>
               </details>
+              {!isHistory &&
+              aiEnabled &&
+              focused.status === "draft" &&
+              aiRetryKinds?.has(focused.kind) ? (
+                <button
+                  type="button"
+                  className="ra-btn"
+                  style={{ marginBottom: 8, width: "100%" }}
+                  disabled={busy}
+                  onClick={() => onRetryAi(focused.proposal_id)}
+                >
+                  {busyAction === "retry_ai" ? "Running AI…" : "Retry with AI"}
+                </button>
+              ) : null}
               {!isHistory ? (
                 <div className="pi-actions-sticky">
                   <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>

@@ -13,6 +13,7 @@ from ..services.polling_identity import corrections
 from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity.audit import scan_ac
+from ..services.polling_identity.ai_retry import retry_proposal_with_ai
 from ..services.polling_identity.scan_summary import summarize_findings
 from ..services.polling_identity.common import (
     actor_id,
@@ -55,6 +56,12 @@ class ProposalBatchRequest(BaseModel):
     proposal_ids: list[UUID] = Field(min_length=1, max_length=200)
     reason: str = Field(min_length=10, max_length=4000)
     confirmation: str = Field(default="", max_length=80)
+
+
+class ProposalAiRetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ai_provider: Literal["gemini", "openai"] | None = None
+    ai_model: str | None = Field(default=None, max_length=120)
 
 
 class RejectRequest(BaseModel):
@@ -294,6 +301,29 @@ async def get_proposal(
     return await corrections.get_proposal(session, proposal_id)
 
 
+@router.post("/proposals/{proposal_id}/retry-ai")
+async def retry_proposal_ai(
+    proposal_id: UUID,
+    body: ProposalAiRetryRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Re-run structured AI parse for one draft correction (updates preview in place)."""
+    await ensure_schema(session)
+    cfg = ai_public_config()
+    if not cfg.get("enabled"):
+        raise HTTPException(503, "AI is not enabled for this environment")
+    updated = await retry_proposal_with_ai(
+        session,
+        proposal_id=proposal_id,
+        actor=actor,
+        ai_provider=body.ai_provider,
+        ai_model=body.ai_model,
+    )
+    await session.commit()
+    return updated
+
+
 @router.post("/proposals/approve-scoped")
 async def approve_scoped(
     body: ApplyAcRequest,
@@ -366,6 +396,7 @@ async def enqueue_apply_ac(
             "reason": body.reason,
             "confirmation": body.confirmation.strip(),
             "source": "root_admin_ui",
+            "requested_by_username": str(actor.get("username") or ""),
             "job_id": str(body.job_id) if body.job_id else None,
             "kind": body.kind,
             "encoding_filter": body.encoding_filter,

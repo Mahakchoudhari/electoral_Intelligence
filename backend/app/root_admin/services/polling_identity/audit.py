@@ -195,3 +195,12 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
             }
         )
     return findings
+
+
+async def scan_station_finding(session, *, ac_no: int, ps_id: int) -> dict[str, Any] | None:
+    """Single-station slice of ``scan_ac`` (for per-proposal AI retry)."""
+    target = int(ps_id)
+    for finding in await scan_ac(session, ac_no=int(ac_no)):
+        if int(finding["ps_id"]) == target:
+            return finding
+    return None

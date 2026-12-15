@@ -46,6 +46,7 @@ async def parse_with_ai(
     factory: AiProviderFactory | None = None,
     provider: str | None = None,
     model: str | None = None,
+    notes: str | None = None,
 ) -> IdentityParseOutput | None:
     config = AiConfig.from_env()
     factory = factory or AiProviderFactory(config)
@@ -60,6 +61,8 @@ async def parse_with_ai(
         f"eci_booth_no={booth_no!r} (do NOT copy into booth_name)\n"
         "Split into station_name, booth_name (room label only), locality_name, locality_type, confidence, rationale."
     )
+    if notes:
+        user = f"{user}\n\nAdmin notes:\n{notes.strip()}"
     try:
         chosen = (provider or config.default_provider or "gemini").lower()
         result = await factory.invoke_with_retry(

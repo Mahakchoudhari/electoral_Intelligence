@@ -12,7 +12,7 @@ from sqlalchemy import text as sa_text
 
 from .ai import parse_with_ai
 from .audit import scan_ac
-from .common import one, rows
+from .common import actor_from_identity_job, one, rows
 from ..audit import record_admin_audit
 from . import corrections
 from .corrections import (
@@ -960,8 +960,17 @@ async def _execute_apply_ac_job(
     lease_id = job["lease_id"] if isinstance(job["lease_id"], UUID) else UUID(str(job["lease_id"]))
     fencing = int(job["fencing_token"])
     created_by = int(job["requested_by"])
-    actor = {"root_admin_id": created_by}
     payload = job.get("payload") or {}
+    actor = actor_from_identity_job(job)
+    if str(actor.get("username", "")).startswith("root_admin:"):
+        async with _identity_db_session(runtime, db_sem) as session:
+            row = await one(
+                session,
+                "SELECT username FROM public.root_admins WHERE root_admin_id = :id",
+                id=created_by,
+            )
+            if row and row.get("username"):
+                actor = {**actor, "username": str(row["username"])}
     ac_no = int(job.get("ac_no") or 0)
     if not ac_no:
         raise ValueError("ac_no required for apply_ac job")
