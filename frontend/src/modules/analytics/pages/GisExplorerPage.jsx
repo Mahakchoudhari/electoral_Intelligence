@@ -1071,14 +1071,15 @@ export default function GisExplorerPage({
   const initialVillage = searchParams.get("village") || "";
   const initialYear = searchParams.get("year") || "";
 
-  const [states, setStates] = useState(null);
-  const [districts, setDistricts] = useState(null);
+  const [statesState, setStatesState] = useState({ rev: 0, data: null });
+  const states = statesState.data;
+  const [districtsState, setDistrictsState] = useState({ stateName: "", rev: 0, data: null });
   const [districtsLoading, setDistrictsLoading] = useState(false);
   const [districtsError, setDistrictsError] = useState("");
-  const [assemblies, setAssemblies] = useState(null);
+  const [assembliesState, setAssembliesState] = useState({ districtCode: "", rev: 0, data: null });
   const [assembliesLoading, setAssembliesLoading] = useState(false);
 
-  const [villages, setVillages] = useState(null);
+  const [villagesState, setVillagesState] = useState({ acNo: "", rev: 0, data: null });
   const [villageLoading, setVillageLoading] = useState(false);
   const [villageError, setVillageError] = useState("");
 
@@ -1096,6 +1097,33 @@ export default function GisExplorerPage({
   const [selectedStateFeature, setSelectedStateFeature] = useState(null);
   const [selectedDistrictFeature, setSelectedDistrictFeature] = useState(null);
   const [selectedAssemblyFeature, setSelectedAssemblyFeature] = useState(null);
+
+  const districts = useMemo(
+    () =>
+      String(districtsState.stateName).trim().toLowerCase() ===
+      String(selectedState || "").trim().toLowerCase()
+        ? districtsState.data
+        : null,
+    [districtsState, selectedState]
+  );
+
+  const assemblies = useMemo(
+    () =>
+      normalizeCode(assembliesState.districtCode) ===
+      normalizeCode(selectedDistrictCode)
+        ? assembliesState.data
+        : null,
+    [assembliesState, selectedDistrictCode]
+  );
+
+  const villages = useMemo(
+    () =>
+      normalizeCode(villagesState.acNo) ===
+      normalizeCode(selectedAssemblyNumber)
+        ? villagesState.data
+        : null,
+    [villagesState, selectedAssemblyNumber]
+  );
 
   const [mapLevel, setMapLevel] = useState(() => {
     if (initialVillage) return "village";
@@ -1353,7 +1381,9 @@ export default function GisExplorerPage({
           "query ($electionYear: Int) { states(electionYear: $electionYear) }",
           { electionYear: selectedElectionYear ? Number(selectedElectionYear) : null }
         );
-        if (!cancelled) setStates(data.states);
+        if (!cancelled) {
+          setStatesState((prev) => ({ rev: prev.rev + 1, data: data.states }));
+        }
       } catch (error) {
         console.error("State loading error:", error);
         if (!cancelled) setStatesError(error.message || "Unable to load states");
@@ -1370,7 +1400,7 @@ export default function GisExplorerPage({
   useEffect(() => {
     let cancelled = false;
     if (!selectedState) {
-      setDistricts(null);
+      setDistrictsState((prev) => ({ stateName: "", rev: prev.rev + 1, data: null }));
       setDistrictsLoading(false);
       return () => { cancelled = true; };
     }
@@ -1384,7 +1414,13 @@ export default function GisExplorerPage({
       }
     )
       .then((data) => {
-        if (!cancelled) setDistricts(data.districts);
+        if (!cancelled) {
+          setDistrictsState((prev) => ({
+            stateName: selectedState,
+            rev: prev.rev + 1,
+            data: data.districts,
+          }));
+        }
       })
       .catch((error) => {
         if (cancelled) return;
@@ -1401,7 +1437,7 @@ export default function GisExplorerPage({
   useEffect(() => {
     let cancelled = false;
     if (!selectedDistrictCode) {
-      setAssemblies(null);
+      setAssembliesState((prev) => ({ districtCode: "", rev: prev.rev + 1, data: null }));
       setAssembliesLoading(false);
       return () => { cancelled = true; };
     }
@@ -1414,12 +1450,22 @@ export default function GisExplorerPage({
       }
     )
       .then((data) => {
-        if (!cancelled) setAssemblies(data.assemblies);
+        if (!cancelled) {
+          setAssembliesState((prev) => ({
+            districtCode: String(selectedDistrictCode),
+            rev: prev.rev + 1,
+            data: data.assemblies,
+          }));
+        }
       })
       .catch((error) => {
         if (!cancelled) {
           console.error("Assembly loading error:", error);
-          setAssemblies(null);
+          setAssembliesState((prev) => ({
+            districtCode: String(selectedDistrictCode),
+            rev: prev.rev + 1,
+            data: null,
+          }));
         }
       })
       .finally(() => {
@@ -1477,7 +1523,7 @@ export default function GisExplorerPage({
   // Load villages for selected AC
   useEffect(() => {
     if (!selectedAssemblyNumber) {
-      setVillages(null);
+      setVillagesState((prev) => ({ acNo: "", rev: prev.rev + 1, data: null }));
       setVillageLoading(false);
       setVillageError("");
       setSelectedVillage("");
@@ -1499,11 +1545,21 @@ export default function GisExplorerPage({
           }
         );
         const data = result.villages;
-        if (!cancelled) setVillages(data);
+        if (!cancelled) {
+          setVillagesState((prev) => ({
+            acNo: String(selectedAssemblyNumber),
+            rev: prev.rev + 1,
+            data,
+          }));
+        }
       } catch (error) {
         if (!cancelled) {
           console.error("Village hotspot loading error:", error);
-          setVillages(null);
+          setVillagesState((prev) => ({
+            acNo: String(selectedAssemblyNumber),
+            rev: prev.rev + 1,
+            data: null,
+          }));
           setVillageError(error.message || "Unable to load village data");
         }
       } finally {
@@ -1560,9 +1616,9 @@ export default function GisExplorerPage({
   // Keep selectedAssemblyFeature in sync when assemblies data loads or selectedAssemblyNumber changes
   useEffect(() => {
     if (selectedAssemblyNumber && assemblies?.features) {
-      const targetAc = String(selectedAssemblyNumber).trim();
+      const targetAc = normalizeCode(selectedAssemblyNumber);
       const updatedFeature = assemblies.features.find((f) => {
-        const acNo = String(getAssemblyNumber(f) || "").trim();
+        const acNo = normalizeCode(getAssemblyNumber(f));
         return acNo === targetAc;
       });
       if (updatedFeature) {
@@ -2308,7 +2364,7 @@ export default function GisExplorerPage({
 
             {layersVisible.states && states && (
               <GeoJSON
-                key={`india-states-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
+                key={`india-states-${statesState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
                 data={states}
                 filter={(feature) => {
                   if (tierFilter && tierFilter !== "all") {
@@ -2365,7 +2421,7 @@ export default function GisExplorerPage({
 
             {layersVisible.districts && districts && (
               <GeoJSON
-                key={`districts-${selectedStateCode}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
+                key={`districts-${selectedStateCode}-${districtsState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
                 data={districts}
                 filter={(feature) => {
                   if (tierFilter && tierFilter !== "all") {
@@ -2430,7 +2486,7 @@ export default function GisExplorerPage({
 
             {layersVisible.assemblies && selectedDistrictCode && assemblies && (
               <GeoJSON
-                key={`assemblies-${selectedDistrictCode}-${selectedElectionYear || "latest"}-${targetParty}-${secondaryParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
+                key={`assemblies-${selectedDistrictCode}-${assembliesState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${secondaryParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
                 data={assemblies}
                 filter={(feature) => {
                   const districtCode = getAssemblyDistrictCode(feature);
@@ -2516,7 +2572,7 @@ export default function GisExplorerPage({
               selectedAssemblyNumber &&
               villages?.features?.length > 0 && (
                 <GeoJSON
-                  key={`villages-boundary-${selectedAssemblyNumber}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
+                  key={`villages-boundary-${selectedAssemblyNumber}-${villagesState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
                   data={villages}
                   filter={(feature) => {
                     if (!feature.geometry) return false;
@@ -2657,7 +2713,7 @@ export default function GisExplorerPage({
 
                   return (
                     <Marker
-                      key={`village-hotspot-${index}-${String(villageName)}-${selectedElectionYear || "latest"}-${tierFilter}`}
+                      key={`village-hotspot-${selectedAssemblyNumber}-${villagesState.rev}-${index}-${String(villageName)}-${selectedElectionYear || "latest"}-${tierFilter}`}
                       position={position}
                       zIndexOffset={isSelected ? 1000 : 500}
                       icon={markerIcon}
@@ -2704,7 +2760,11 @@ export default function GisExplorerPage({
             <MapController
               selectedFeature={
                 (selectedVillageFeature?.geometry && selectedVillageFeature) ||
-                (selectedAssemblyFeature?.geometry && selectedAssemblyFeature) ||
+                (selectedAssemblyFeature?.geometry &&
+                  (!selectedAssemblyNumber ||
+                    normalizeCode(getAssemblyNumber(selectedAssemblyFeature)) ===
+                      normalizeCode(selectedAssemblyNumber)) &&
+                  selectedAssemblyFeature) ||
                 (selectedDistrictFeature?.geometry && selectedDistrictFeature) ||
                 (selectedStateFeature?.geometry && selectedStateFeature) ||
                 null
