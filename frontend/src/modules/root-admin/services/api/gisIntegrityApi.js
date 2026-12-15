@@ -33,7 +33,8 @@ export const testAiConnection = (body) => post("/ai/test", body);
 export const getAuditAiRuns = (auditId) => rootAdminRequest(`${base}/audits/${auditId}/ai-runs`);
 export const getIssueEvidence = (auditId, issueId) => rootAdminRequest(`${base}/audits/${auditId}/issues/${issueId}/evidence`);
 
-export const getWorkersStatus = () => rootAdminRequest(`${base}/workers/status`);
+export const getWorkersStatus = (params) =>
+  rootAdminRequest(`${base}/workers/status${params ? `?${query(params)}` : ""}`);
 export const submitGisJob = (body) => post("/jobs", body);
 export const listGisJobs = (params) => rootAdminRequest(`${base}/jobs?${query(params)}`);
 export const getGisJob = (id) => rootAdminRequest(`${base}/jobs/${id}`);

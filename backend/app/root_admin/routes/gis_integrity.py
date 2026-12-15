@@ -972,9 +972,13 @@ async def issue_evidence(audit_id: UUID, issue_id: UUID, rt=Depends(orch_runtime
 # ---- Dedicated Worker Health & Durable Job Queue ----
 
 @router.get("/workers/status")
-async def workers_status(request: Request, rt=Depends(orch_runtime)):
+async def workers_status(
+    request: Request,
+    ac_no: int | None = Query(default=None, gt=0),
+    rt=Depends(orch_runtime),
+):
     async with rt.read_only_session() as s:
-        ops = await queue_ops_snapshot(s)
+        ops = await queue_ops_snapshot(s, ac_no=ac_no)
         embedded = getattr(request.app.state, "gis_embedded_worker", False)
         counts = ops.get("gis_job_counts") or {}
         return {
@@ -993,6 +997,8 @@ async def workers_status(request: Request, rt=Depends(orch_runtime)):
             "stale_running_identity_jobs": ops.get("stale_running_identity_jobs") or [],
             "queued_waiting_sample": ops.get("queued_waiting_sample") or [],
             "recent_failed_gis_jobs": ops.get("recent_failed_gis_jobs") or [],
+            "active_polling_identity_jobs": ops.get("active_polling_identity_jobs") or [],
+            "active_gis_jobs": ops.get("active_gis_jobs") or [],
             "as_of": ops.get("as_of"),
         }
 

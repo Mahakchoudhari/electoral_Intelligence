@@ -23,6 +23,8 @@ import {
   previewCell,
   shortJobId,
   summarizeApplyJobResult,
+  isWorkerHealthy,
+  mergeJobLists,
 } from "./pollingIdentityUtils.js";
 
 const EMPTY = [];
@@ -347,25 +349,65 @@ export default function PollingIdentityPage() {
     enabled: Boolean(ac),
   });
 
+  const hasActiveJobs = useMemo(
+    () =>
+      jobs.some(
+        (j) => (j.status === "queued" || j.status === "running") && !j.cancel_requested
+      ),
+    [jobs]
+  );
+
   useEffect(() => {
+    if (!ac) return undefined;
     let stopped = false;
-    const poll = () =>
-      getWorkersStatus()
+    const pollWorkerStatus = () =>
+      getWorkersStatus({ ac_no: Number(ac) })
         .then((ws) => {
           if (stopped || !ws) return;
-          const online = (ws.workers || []).some((w) => w.healthy);
-          setWorkerOnline(online);
+          setWorkerOnline((ws.workers || []).some(isWorkerHealthy));
+          const active = ws.active_polling_identity_jobs;
+          if (active?.length) {
+            setJobs((prev) => mergeJobLists(prev, active));
+          }
         })
         .catch(() => {
           if (!stopped) setWorkerOnline(false);
         });
-    poll();
-    const id = window.setInterval(poll, streamHealthy ? 60000 : 15000);
+    pollWorkerStatus();
+    const intervalMs =
+      hasActiveJobs && (activeTab === "jobs" || activeTab === "overview")
+        ? streamHealthy
+          ? 8000
+          : 4000
+        : streamHealthy
+          ? 60000
+          : 15000;
+    const id = window.setInterval(pollWorkerStatus, intervalMs);
     return () => {
       stopped = true;
       clearInterval(id);
     };
-  }, [streamHealthy]);
+  }, [ac, streamHealthy, hasActiveJobs, activeTab]);
+
+  useEffect(() => {
+    if (!ac || streamHealthy || !hasActiveJobs) return undefined;
+    if (activeTab !== "jobs" && activeTab !== "overview") return undefined;
+    let stopped = false;
+    const pollJobs = () =>
+      api
+        .listIdentityJobs({ ac_no: ac, limit: 25, summary: false, active_only: true })
+        .then((j) => {
+          if (stopped || !j?.items?.length) return;
+          setJobs((prev) => mergeJobLists(prev, j.items));
+        })
+        .catch(() => {});
+    pollJobs();
+    const id = window.setInterval(pollJobs, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(id);
+    };
+  }, [ac, streamHealthy, hasActiveJobs, activeTab]);
 
   useEffect(() => {
     if (!applyJobTrack?.jobId) return undefined;
@@ -654,7 +696,14 @@ export default function PollingIdentityPage() {
         </label>
         {ac ? (
           <div className="pi-scope-meta">
-            <span className={`pi-worker-pill ${workerOnline ? "is-online" : "is-offline"}`}>
+            <span
+              className={`pi-worker-pill ${workerOnline ? "is-online" : "is-offline"}`}
+              title={
+                workerOnline
+                  ? "GIS worker heartbeats are fresh in the database"
+                  : "No fresh heartbeat in gis_worker_heartbeats (Railway may still show the container as running)"
+              }
+            >
               {workerOnline ? "Worker online" : "Worker offline"}
             </span>
             {latestCompletedJob ? (
@@ -831,6 +880,7 @@ export default function PollingIdentityPage() {
           }}
           mode="review"
           approvalTtlMinutes={identityConfig?.approval_ttl_minutes}
+          acWideDraftCount={acMetrics?.pending}
         />
       ) : null}
 
@@ -1043,9 +1093,12 @@ function ReviewWorkspace({
   onPageSizeChange,
   mode,
   approvalTtlMinutes,
+  acWideDraftCount,
 }) {
   const isHistory = mode === "history";
   const ttl = approvalTtlMinutes ?? 15;
+  const jobScopedEmpty =
+    !isHistory && jobFilter && !loading && total === 0 && (acWideDraftCount ?? 0) > 0;
   return (
     <section className="pi-panel">
       <h2 style={{ marginTop: 0 }}>{isHistory ? "Correction history" : "Review and apply"}</h2>
@@ -1053,6 +1106,23 @@ function ReviewWorkspace({
         <p className="ra-scope-callout" role="status">
           <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
           {scopeSummary.unique_polling_stations ?? "—"} stations · {scopeSummary.unique_booths ?? "—"} booths
+        </p>
+      ) : null}
+      {jobScopedEmpty ? (
+        <p className="ra-scope-callout" role="status">
+          No rows match this scan job filter, but AC {scopeSummary?.ac_no ?? "—"} still has{" "}
+          <strong>{acWideDraftCount}</strong> draft(s) overall. Set{" "}
+          <button type="button" className="ra-btn ra-btn-sm" onClick={() => setJobFilter("")}>
+            All jobs
+          </button>{" "}
+          to review them. (After deploy, reused corrections also appear under the scan that re-ran them.)
+        </p>
+      ) : null}
+      {!isHistory && jobFilter && !loading && total === 0 && eligibleBulkCount === 0 && (acWideDraftCount ?? 0) === 0 ? (
+        <p className="ra-scope-callout" role="status">
+          This completed scan has no draft corrections in scope. Check the Jobs tab: if the result shows{" "}
+          <code>execution_mode: reused</code> with <code>proposals: 0</code>, data did not change since the prior run.
+          Try a new scan with <strong>force full scan</strong> from the API, or confirm the worker finished without error.
         </p>
       ) : null}
 
@@ -1081,7 +1151,7 @@ function ReviewWorkspace({
             <option value="">All jobs</option>
             {jobs.map((j) => (
               <option key={j.job_id} value={j.job_id}>
-                {shortJobId(j.job_id)} ({j.status})
+                {shortJobId(j.job_id)} — {jobDisplayTitle(j)}
               </option>
             ))}
           </select>

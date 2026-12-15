@@ -22,6 +22,25 @@ _READABLE_ENCODING = frozenset(
 # JSONB-safe; avoids ::boolean cast failures on malformed evidence.
 NEEDS_REVIEW_EXCLUSION = "(evidence->'needs_review' IS DISTINCT FROM 'true'::jsonb)"
 
+
+def append_proposal_job_scope(
+    clauses: list[str],
+    params: dict[str, Any],
+    job_id: UUID | str | None,
+) -> None:
+    """Match rows for a scan job, including drafts reused on that run (seen_on_job_ids)."""
+    if job_id is None:
+        return
+    jid = str(job_id)
+    clauses.append(
+        """(
+            job_id = CAST(:jid AS uuid)
+            OR COALESCE(evidence->'seen_on_job_ids', '[]'::jsonb) @> jsonb_build_array(:jid_text)
+        )"""
+    )
+    params["jid"] = jid
+    params["jid_text"] = jid
+
 _SCHEMA_HAS_CORRECTION_IDENTITY: bool | None = None
 
 
@@ -290,9 +309,7 @@ async def count_scope_eligible(
         NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no, "st": status}
-    if job_id:
-        clauses.append("job_id = :jid")
-        params["jid"] = str(job_id)
+    append_proposal_job_scope(clauses, params, job_id)
     if kind:
         clauses.append("kind = :kind")
         params["kind"] = kind

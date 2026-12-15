@@ -90,8 +90,9 @@ async def list_proposals(
         clauses.append("ac_no = :ac")
         filters["ac"] = ac_no
     if job_id is not None:
-        clauses.append("job_id = :jid")
-        filters["jid"] = job_id
+        from .analysis import append_proposal_job_scope
+
+        append_proposal_job_scope(clauses, filters, job_id)
     if status:
         clauses.append("status = :st")
         filters["st"] = status
@@ -966,18 +967,14 @@ async def count_proposals_for_apply(
     encoding_filter: str | None = None,
 ) -> dict[str, int]:
     """Count proposals that an AC-wide apply job would touch."""
-    from .analysis import encoding_filter_clause
-
-    from .analysis import NEEDS_REVIEW_EXCLUSION
+    from .analysis import NEEDS_REVIEW_EXCLUSION, append_proposal_job_scope, encoding_filter_clause
 
     review_guard = NEEDS_REVIEW_EXCLUSION
     clauses_d = ["ac_no = :ac", "status = 'draft'", review_guard]
     clauses_a = ["ac_no = :ac", "status = 'approved'", review_guard]
     params: dict[str, Any] = {"ac": ac_no}
-    if job_id:
-        clauses_d.append("job_id = :jid")
-        clauses_a.append("job_id = :jid")
-        params["jid"] = str(job_id)
+    append_proposal_job_scope(clauses_d, params, job_id)
+    append_proposal_job_scope(clauses_a, params, job_id)
     if kind:
         clauses_d.append("kind = :kind")
         clauses_a.append("kind = :kind")
@@ -1016,7 +1013,11 @@ async def approve_all_drafts_for_ac(
     kind: str | None = None,
     encoding_filter: str | None = None,
 ) -> int:
-    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
+    from .analysis import (
+        NEEDS_REVIEW_EXCLUSION,
+        append_proposal_job_scope,
+        encoding_filter_clause,
+    )
 
     check_apply_confirmation(confirmation, ac_no)
     clauses = [
@@ -1025,9 +1026,7 @@ async def approve_all_drafts_for_ac(
         NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no}
-    if job_id:
-        clauses.append("job_id = :jid")
-        params["jid"] = str(job_id)
+    append_proposal_job_scope(clauses, params, job_id)
     if kind:
         clauses.append("kind = :kind")
         params["kind"] = kind
@@ -1092,13 +1091,11 @@ async def refresh_scope_approval_timestamps(
     encoding_filter: str | None = None,
 ) -> int:
     """Refresh approved_at for in-scope approved rows so long worker apply runs do not hit APPROVAL_TTL."""
-    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
+    from .analysis import NEEDS_REVIEW_EXCLUSION, append_proposal_job_scope, encoding_filter_clause
 
     clauses = ["ac_no = :ac", "status = 'approved'", NEEDS_REVIEW_EXCLUSION]
     params: dict[str, Any] = {"ac": ac_no}
-    if job_id:
-        clauses.append("job_id = :jid")
-        params["jid"] = str(job_id)
+    append_proposal_job_scope(clauses, params, job_id)
     if kind:
         clauses.append("kind = :kind")
         params["kind"] = kind
@@ -1150,7 +1147,7 @@ async def apply_one_approved_proposal(
     enforce_approval_ttl: bool = True,
 ) -> dict[str, Any] | None:
     """Lock and apply the oldest approved proposal for an AC. Returns None when done."""
-    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
+    from .analysis import NEEDS_REVIEW_EXCLUSION, append_proposal_job_scope, encoding_filter_clause
 
     clauses = [
         "ac_no = :ac",
@@ -1158,9 +1155,7 @@ async def apply_one_approved_proposal(
         NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no}
-    if job_id:
-        clauses.append("job_id = :jid")
-        params["jid"] = str(job_id)
+    append_proposal_job_scope(clauses, params, job_id)
     if kind:
         clauses.append("kind = :kind")
         params["kind"] = kind

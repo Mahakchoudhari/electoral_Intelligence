@@ -62,7 +62,9 @@ async def reconcile_exhausted_stale_jobs(session, *, table: str = "gis_jobs") ->
     return {"table": table, "failed_stale_exhausted": reclaimed, "count": len(reclaimed)}
 
 
-async def queue_ops_snapshot(session, *, stale_after_seconds: int = 90) -> dict[str, Any]:
+async def queue_ops_snapshot(
+    session, *, stale_after_seconds: int = 90, ac_no: int | None = None
+) -> dict[str, Any]:
     """Read-only operational snapshot for Root Admin monitoring."""
     now = datetime.now(timezone.utc)
     gis_counts = {
@@ -153,15 +155,63 @@ async def queue_ops_snapshot(session, *, stale_after_seconds: int = 90) -> dict[
         """
     )
 
+    active_identity: list[dict[str, Any]] = []
+    if await session.scalar(text("SELECT to_regclass('public.polling_identity_jobs') IS NOT NULL")):
+        id_clauses = ["status IN ('queued', 'running')"]
+        id_params: dict[str, Any] = {}
+        if ac_no is not None:
+            id_clauses.append("ac_no = :ac")
+            id_params["ac"] = ac_no
+        active_identity = await rows(
+            session,
+            f"""
+            SELECT job_id, ac_no, status, progress, phase, cancel_requested, ai_mode, payload,
+                   attempt, max_attempts, worker_id, heartbeat_at, created_at, started_at
+            FROM public.polling_identity_jobs
+            WHERE {" AND ".join(id_clauses)}
+            ORDER BY created_at DESC
+            LIMIT 15
+            """,
+            **id_params,
+        )
+
+    active_gis: list[dict[str, Any]] = []
+    gis_clauses = ["status IN ('queued', 'running')"]
+    gis_params: dict[str, Any] = {}
+    if ac_no is not None:
+        gis_clauses.append("ac_no = :ac")
+        gis_params["ac"] = ac_no
+    active_gis = await rows(
+        session,
+        f"""
+        SELECT job_id, scope_type, ac_no, status, progress, phase, cancel_requested,
+               attempt, max_attempts, worker_id, heartbeat_at, created_at, started_at
+        FROM public.gis_jobs
+        WHERE {" AND ".join(gis_clauses)}
+        ORDER BY created_at DESC
+        LIMIT 15
+        """,
+        **gis_params,
+    )
+
     return {
         "as_of": now.isoformat(),
         "gis_job_counts": gis_counts,
         "polling_identity_job_counts": identity_counts,
-        "workers": [serialize(w) for w in workers],
+        "workers": [
+            {
+                **serialize(w),
+                # UI expects `healthy`; SQL computes `fresh_online` from heartbeats.
+                "healthy": bool(w.get("fresh_online")),
+            }
+            for w in workers
+        ],
         "stale_running_gis_jobs": [serialize(r) for r in stale_gis],
         "stale_running_identity_jobs": [serialize(r) for r in stale_identity],
         "queued_waiting_sample": [serialize(r) for r in waiting],
         "recent_failed_gis_jobs": [serialize(r) for r in recent_failures],
+        "active_polling_identity_jobs": [serialize(r) for r in active_identity],
+        "active_gis_jobs": [serialize(r) for r in active_gis],
     }
 
 

@@ -6,6 +6,26 @@ export const TABS = [
 ];
 
 export const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+/** Merge polled job rows into list state (by job_id), newest created_at first. */
+export function mergeJobLists(existing, updates) {
+  if (!updates?.length) return existing;
+  const map = new Map((existing || []).map((j) => [j.job_id, j]));
+  for (const row of updates) {
+    if (!row?.job_id) continue;
+    map.set(row.job_id, { ...map.get(row.job_id), ...row });
+  }
+  return [...map.values()].sort(
+    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  );
+}
+
+export function isWorkerHealthy(worker) {
+  if (!worker) return false;
+  if (worker.healthy === true) return true;
+  if (worker.fresh_online === true) return true;
+  return worker.status === "online" && !worker.heartbeat_stale;
+}
 export const BATCH_MAX = 200;
 
 export function shortJobId(jobId) {
