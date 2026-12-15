@@ -16,14 +16,28 @@ function withAnalyticsAuthHeaders(headers = {}) {
 
 /** Deduplicate identical in-flight GraphQL requests (common on GIS mount). */
 const inflightGraphql = new Map();
+const recentMapReads = new Map();
+let requestActor = null;
+const MAP_CACHE_TTL_MS = 15000;
+const MAP_CACHE_MAX_ENTRIES = 8;
 
 function graphqlRequestKey(query, variables) {
   return JSON.stringify({ query: String(query).replace(/\s+/g, " ").trim(), variables });
 }
 
-export async function graphqlRequest(query, variables = {}) {
+export async function graphqlRequest(query, variables = {}, { signal } = {}) {
+  const actor = readRegularUserToken();
+  if (actor !== requestActor) {
+    requestActor = actor;
+    inflightGraphql.clear();
+    recentMapReads.clear();
+  }
+  const mapRead = /^\s*query\b/.test(query) && /\{\s*(states|districts|assemblies|villages|electionYears)\s*\(/.test(query);
   const key = graphqlRequestKey(query, variables);
-  const existing = inflightGraphql.get(key);
+  const cached = mapRead ? recentMapReads.get(key) : null;
+  if (cached && cached.expires > Date.now()) return cached.data;
+  if (cached) recentMapReads.delete(key);
+  const existing = signal ? null : inflightGraphql.get(key);
   if (existing) {
     return existing;
   }
@@ -33,6 +47,7 @@ export async function graphqlRequest(query, variables = {}) {
       getAnalyticsGraphqlUrl(),
       {
         method: "POST",
+        signal,
         headers: withAnalyticsAuthHeaders(),
         body: JSON.stringify({ query, variables }),
       },
@@ -50,11 +65,25 @@ export async function graphqlRequest(query, variables = {}) {
     return payload.data;
   })();
 
-  inflightGraphql.set(key, pending);
+  if (!signal) inflightGraphql.set(key, pending);
   try {
-    return await pending;
+    const data = await pending;
+    if (mapRead && actor === requestActor) {
+      const bytes = JSON.stringify(data).length * 2;
+      // Keep detailed maps from becoming an unbounded second copy in memory.
+      if (bytes <= 2 * 1024 * 1024) {
+        recentMapReads.set(key, { data, bytes, expires: Date.now() + MAP_CACHE_TTL_MS });
+        let totalBytes = [...recentMapReads.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+        while (recentMapReads.size > MAP_CACHE_MAX_ENTRIES || totalBytes > 6 * 1024 * 1024) {
+          const oldestKey = recentMapReads.keys().next().value;
+          totalBytes -= recentMapReads.get(oldestKey).bytes;
+          recentMapReads.delete(oldestKey);
+        }
+      }
+    }
+    return data;
   } finally {
-    inflightGraphql.delete(key);
+    if (inflightGraphql.get(key) === pending) inflightGraphql.delete(key);
   }
 }
 

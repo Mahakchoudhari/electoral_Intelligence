@@ -7,6 +7,7 @@ lists until reopened. Auto-fix remains disabled.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable
 
@@ -162,7 +163,21 @@ CHECK_CATALOG: list[dict[str, Any]] = [
         "description": "village_boundary_csv_match_review not verified",
         "recommendation": "Review candidate matches in GIS workflows.",
     },
+    {
+        "check_id": "AC_DISTRICT_BOUNDARY_MISMATCH",
+        "severity": "WARNING",
+        "category": "AC-District Boundary Mismatch",
+        "entity_type": "ac",
+        "target_route": "/root-admin/geography/constituencies",
+        "description": "Stored AC boundary extends >= 5% outside its assigned district boundary.",
+        "recommendation": (
+            "Audit the outside polygon against official delimitation, district "
+            "version, and mapped village polygons before any manual boundary edit."
+        ),
+    },
 ]
+
+AC_DISTRICT_MISMATCH_MIN_PCT = 5.0
 
 _CATALOG_BY_ID = {c["check_id"]: c for c in CHECK_CATALOG}
 
@@ -799,6 +814,100 @@ async def _sample_boundary_pending(session: AsyncSession, *, limit: int, offset:
     ]
 
 
+async def _count_ac_district_mismatch(session: AsyncSession) -> int:
+    min_ratio = AC_DISTRICT_MISMATCH_MIN_PCT / 100.0
+    result = await session.execute(
+        text(
+            """
+            SELECT COUNT(*)
+            FROM ac a
+            JOIN districts d ON d.district_code = a.district_code
+            WHERE a.gis_boundary IS NOT NULL
+              AND d.gis_boundary IS NOT NULL
+              AND NOT ST_CoveredBy(a.gis_boundary, d.gis_boundary)
+              AND (
+                ST_Area(a.gis_boundary) - ST_Area(
+                  ST_Intersection(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))
+                )
+              ) / NULLIF(ST_Area(a.gis_boundary), 0) >= :min_ratio
+            """
+        ),
+        {"min_ratio": min_ratio},
+    )
+    return int(result.scalar_one() or 0)
+
+
+async def _sample_ac_district_mismatch(
+    session: AsyncSession, *, limit: int, offset: int = 0
+) -> list[dict]:
+    check = _CATALOG_BY_ID["AC_DISTRICT_BOUNDARY_MISMATCH"]
+    min_ratio = AC_DISTRICT_MISMATCH_MIN_PCT / 100.0
+    result = await session.execute(
+        text(
+            """
+            WITH flagged AS (
+                SELECT a.ac_no,
+                       a.name AS ac_name,
+                       a.district_code,
+                       d.name AS district_name,
+                       ST_Area(a.gis_boundary::geography) / 1e6 AS ac_total_km2,
+                       ST_Area(
+                         ST_Intersection(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))::geography
+                       ) / 1e6 AS intersection_km2,
+                       ST_Area(
+                         ST_Difference(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))::geography
+                       ) / 1e6 AS outside_km2
+                FROM ac a
+                JOIN districts d ON d.district_code = a.district_code
+                WHERE a.gis_boundary IS NOT NULL
+                  AND d.gis_boundary IS NOT NULL
+                  AND NOT ST_CoveredBy(a.gis_boundary, d.gis_boundary)
+                  AND (
+                    ST_Area(a.gis_boundary) - ST_Area(
+                      ST_Intersection(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))
+                    )
+                  ) / NULLIF(ST_Area(a.gis_boundary), 0) >= :min_ratio
+            )
+            SELECT ac_no,
+                   ac_name,
+                   district_code,
+                   district_name,
+                   ac_total_km2,
+                   intersection_km2,
+                   outside_km2,
+                   (outside_km2 / NULLIF(ac_total_km2, 0)) * 100.0 AS outside_pct
+            FROM flagged
+            ORDER BY outside_pct DESC, ac_no ASC
+            OFFSET :offset LIMIT :limit
+            """
+        ),
+        {"min_ratio": min_ratio, "offset": offset, "limit": limit},
+    )
+    rows = result.all()
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        ac_total = float(r.ac_total_km2 or 0.0)
+        inter_km2 = float(r.intersection_km2 or 0.0)
+        outside_km2 = float(r.outside_km2 or 0.0)
+        outside_pct = float(r.outside_pct or 0.0)
+        items.append(
+            _issue(
+                check,
+                entity_id=int(r.ac_no),
+                entity_label=(
+                    f"AC {int(r.ac_no)} — {r.ac_name or 'AC'} "
+                    f"(District {r.district_code} {r.district_name or ''})".strip()
+                ),
+                description=(
+                    f"AC {int(r.ac_no)} extends {outside_km2:.2f} km² ({outside_pct:.2f}%) "
+                    f"outside assigned district {r.district_code} ({r.district_name}); "
+                    f"intersection {inter_km2:.2f} km² / total {ac_total:.2f} km²."
+                ),
+            )
+        )
+    return items
+
+
 CheckFns = tuple[
     Callable[[AsyncSession], Awaitable[int]],
     Callable[..., Awaitable[list[dict]]],
@@ -817,6 +926,7 @@ _CHECK_FNS: dict[str, CheckFns] = {
     "RESULT_VOTE_ARITHMETIC": (_count_result_arithmetic, _sample_result_arithmetic),
     "USER_MISSING_PORTAL_ACCESS": (_count_user_missing_portal, _sample_user_missing_portal),
     "BOUNDARY_MATCH_PENDING_REVIEW": (_count_boundary_pending, _sample_boundary_pending),
+    "AC_DISTRICT_BOUNDARY_MISMATCH": (_count_ac_district_mismatch, _sample_ac_district_mismatch),
 }
 
 
@@ -1386,3 +1496,168 @@ async def resolve_data_quality_issue(
         "suppressed": cleaned_status in SUPPRESSED_RESOLUTION_STATUSES,
         "schema_notes": SCHEMA_NOTES,
     }
+
+
+async def audit_ac_district_boundary(
+    session: AsyncSession,
+    ac_no: int,
+    *,
+    include_geojson: bool = False,
+    threshold_pct: float = AC_DISTRICT_MISMATCH_MIN_PCT,
+) -> dict[str, Any] | None:
+    """Read-only AC-wise spatial audit comparing stored AC geometry against its district."""
+    geojson_select = (
+        ", ST_AsGeoJSON(ST_Difference(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))) AS outside_geojson"
+        if include_geojson
+        else ""
+    )
+    row = (
+        await session.execute(
+            text(
+                f"""
+                SELECT a.ac_no,
+                       a.name AS ac_name,
+                       a.district_code,
+                       d.name AS district_name,
+                       d.district_lgd,
+                       a.gis_boundary IS NOT NULL AS has_ac_boundary,
+                       d.gis_boundary IS NOT NULL AS has_district_boundary,
+                       CASE WHEN a.gis_boundary IS NOT NULL
+                            THEN ST_Area(a.gis_boundary::geography) / 1e6
+                            ELSE 0.0 END AS ac_total_km2,
+                       CASE WHEN d.gis_boundary IS NOT NULL
+                            THEN ST_Area(d.gis_boundary::geography) / 1e6
+                            ELSE 0.0 END AS district_total_km2,
+                       CASE WHEN a.gis_boundary IS NOT NULL AND d.gis_boundary IS NOT NULL
+                            THEN ST_Area(ST_Intersection(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))::geography) / 1e6
+                            ELSE 0.0 END AS intersection_km2,
+                       CASE WHEN a.gis_boundary IS NOT NULL AND d.gis_boundary IS NOT NULL
+                            THEN ST_Area(ST_Difference(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary))::geography) / 1e6
+                            ELSE 0.0 END AS outside_km2
+                       {geojson_select}
+                FROM ac a
+                LEFT JOIN districts d ON d.district_code = a.district_code
+                WHERE a.ac_no = :ac_no
+                """
+            ),
+            {"ac_no": int(ac_no)},
+        )
+    ).mappings().first()
+
+    if row is None:
+        return None
+
+    ac_total = float(row["ac_total_km2"] or 0.0)
+    inter_km2 = float(row["intersection_km2"] or 0.0)
+    outside_km2 = float(row["outside_km2"] or 0.0)
+    outside_pct = (outside_km2 / ac_total * 100.0) if ac_total > 0 else 0.0
+    flagged = bool(
+        row["has_ac_boundary"]
+        and row["has_district_boundary"]
+        and outside_pct >= float(threshold_pct)
+    )
+
+    outside_by_district: list[dict[str, Any]] = []
+    contributing_villages: list[dict[str, Any]] = []
+
+    if row["has_ac_boundary"] and row["has_district_boundary"] and outside_km2 > 0.01:
+        ext_dist_rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH ext AS (
+                        SELECT ST_Difference(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary)) AS geom
+                        FROM ac a
+                        JOIN districts d ON d.district_code = a.district_code
+                        WHERE a.ac_no = :ac_no
+                    )
+                    SELECT d.district_code,
+                           d.district_lgd,
+                           d.name AS district_name,
+                           ST_Area(ST_Intersection(ext.geom, ST_MakeValid(d.gis_boundary))::geography) / 1e6 AS outside_in_district_km2
+                    FROM ext
+                    JOIN districts d ON ST_Intersects(ext.geom, d.gis_boundary)
+                    WHERE ST_Area(ST_Intersection(ext.geom, ST_MakeValid(d.gis_boundary))::geography) / 1e6 > 0.01
+                    ORDER BY outside_in_district_km2 DESC, d.district_code ASC
+                    """
+                ),
+                {"ac_no": int(ac_no)},
+            )
+        ).mappings().all()
+        outside_by_district = [
+            {
+                "district_code": int(r["district_code"]),
+                "district_lgd": int(r["district_lgd"]) if r["district_lgd"] is not None else None,
+                "district_name": r["district_name"],
+                "outside_km2": round(float(r["outside_in_district_km2"] or 0.0), 4),
+            }
+            for r in ext_dist_rows
+        ]
+
+        vb_rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH ext AS (
+                        SELECT ST_Difference(ST_MakeValid(a.gis_boundary), ST_MakeValid(d.gis_boundary)) AS geom
+                        FROM ac a
+                        JOIN districts d ON d.district_code = a.district_code
+                        WHERE a.ac_no = :ac_no
+                    )
+                    SELECT vb.objectid,
+                           vb.name,
+                           vb.ac_no,
+                           vb.district_code,
+                           vb.vil_lgd,
+                           vb.village_id,
+                           ST_Area(vb.gis_object::geography) / 1e6 AS vb_area_km2,
+                           ST_Area(ST_Intersection(ST_MakeValid(vb.gis_object), ext.geom)::geography) / 1e6 AS overlap_ext_km2
+                    FROM village_boundaries vb, ext
+                    WHERE vb.gis_object IS NOT NULL
+                      AND ST_Intersects(vb.gis_object, ext.geom)
+                      AND ST_Area(ST_Intersection(ST_MakeValid(vb.gis_object), ext.geom)::geography) / 1e6 > 0.01
+                    ORDER BY overlap_ext_km2 DESC, vb.objectid ASC
+                    """
+                ),
+                {"ac_no": int(ac_no)},
+            )
+        ).mappings().all()
+        contributing_villages = [
+            {
+                "objectid": int(r["objectid"]),
+                "name": r["name"],
+                "ac_no": int(r["ac_no"]) if r["ac_no"] is not None else None,
+                "district_code": int(r["district_code"]) if r["district_code"] is not None else None,
+                "vil_lgd": int(r["vil_lgd"]) if r["vil_lgd"] is not None else None,
+                "village_id": int(r["village_id"]) if r["village_id"] is not None else None,
+                "vb_area_km2": round(float(r["vb_area_km2"] or 0.0), 4),
+                "overlap_ext_km2": round(float(r["overlap_ext_km2"] or 0.0), 4),
+            }
+            for r in vb_rows
+        ]
+
+    payload: dict[str, Any] = {
+        "check_id": "AC_DISTRICT_BOUNDARY_MISMATCH",
+        "issue_key": f"AC_DISTRICT_BOUNDARY_MISMATCH:ac:{int(row['ac_no'])}",
+        "ac_no": int(row["ac_no"]),
+        "ac_name": row["ac_name"],
+        "district_code": int(row["district_code"]) if row["district_code"] is not None else None,
+        "district_name": row["district_name"],
+        "district_lgd": int(row["district_lgd"]) if row["district_lgd"] is not None else None,
+        "has_ac_boundary": bool(row["has_ac_boundary"]),
+        "has_district_boundary": bool(row["has_district_boundary"]),
+        "ac_total_km2": round(ac_total, 4),
+        "district_total_km2": round(float(row["district_total_km2"] or 0.0), 4),
+        "intersection_km2": round(inter_km2, 4),
+        "outside_km2": round(outside_km2, 4),
+        "outside_pct": round(outside_pct, 2),
+        "threshold_pct": float(threshold_pct),
+        "mismatch_flagged": flagged,
+        "outside_by_district": outside_by_district,
+        "contributing_villages": contributing_villages,
+        "computed_at": _iso_now(),
+    }
+    if include_geojson:
+        raw_gj = row.get("outside_geojson")
+        payload["outside_geojson"] = json.loads(raw_gj) if raw_gj else None
+    return payload

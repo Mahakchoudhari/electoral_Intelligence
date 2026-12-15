@@ -5,6 +5,11 @@ export async function listDistricts(params = {}) {
   return rootAdminRequest(`/api/root-admin/districts?${query}`);
 }
 
+/** Lean district dropdown — district_code / district_lgd / name only. */
+export async function listDistrictOptions() {
+  return rootAdminRequest("/api/root-admin/districts/options");
+}
+
 export async function getDistrict(districtCode, params = {}) {
   const search = new URLSearchParams();
   if (params.include_geojson) search.set("include_geojson", params.include_geojson);
@@ -111,6 +116,14 @@ export async function saveDistrict(payload, isEdit = false) {
   return updateDistrict(payload.district_code, payload);
 }
 
+export async function listConstituencyOptions(params = {}) {
+  const query = new URLSearchParams();
+  if (params.district_code != null && params.district_code !== "ALL") {
+    query.set("district_code", String(params.district_code));
+  }
+  return rootAdminRequest(`/api/root-admin/constituencies/options${query.size ? `?${query}` : ""}`);
+}
+
 export async function listConstituencies(params = {}) {
   const query = geographySearchParams(params);
   return rootAdminRequest(`/api/root-admin/constituencies?${query}`);
@@ -197,9 +210,27 @@ export async function getVillage(villageId) {
   return rootAdminRequest(`/api/root-admin/villages/${encodeURIComponent(villageId)}`);
 }
 
+export async function getVillageGeometry(villageId, { signal } = {}) {
+  return rootAdminRequest(`/api/root-admin/villages/${encodeURIComponent(villageId)}/geometry`, { signal });
+}
+
+export async function deleteVillage(villageId) {
+  return rootAdminRequest(`/api/root-admin/villages/${encodeURIComponent(villageId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bulkDeleteVillages(villageIds) {
+  return rootAdminRequest("/api/root-admin/villages/bulk-delete", {
+    method: "POST",
+    body: { village_ids: villageIds },
+  });
+}
+
 export async function saveVillage(payload, isEdit = false) {
   const name = String(payload.name || "").trim();
-  if (!name) throw new Error("Village name is required.");
+  if (!name) throw new Error("Locality name is required.");
+  const localityType = String(payload.locality_type || "unknown").trim() || "unknown";
 
   if (isEdit) {
     const villageId = Number(payload.village_id);
@@ -207,7 +238,14 @@ export async function saveVillage(payload, isEdit = false) {
     const body = {
       name,
       sentiment: payload.sentiment || undefined,
+      locality_type: localityType,
     };
+    if (payload.ac_no != null) {
+      const acNo = Number(payload.ac_no);
+      if (!Number.isInteger(acNo) || acNo <= 0) throw new Error("Select a valid constituency.");
+      body.ac_no = acNo;
+    }
+    if (payload.reason?.trim()) body.reason = payload.reason.trim();
     if (payload.village_code === "" || payload.village_code == null) {
       body.clear_village_code = true;
     } else {
@@ -228,6 +266,7 @@ export async function saveVillage(payload, isEdit = false) {
       ac_no: acNo,
       village_code: String(payload.village_code || "").trim() || undefined,
       sentiment: payload.sentiment || undefined,
+      locality_type: localityType,
     }),
   });
 }

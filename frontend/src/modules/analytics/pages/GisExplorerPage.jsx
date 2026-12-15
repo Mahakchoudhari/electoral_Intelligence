@@ -450,6 +450,7 @@ const LAYER_CONFIG = [
   { key: "districts", title: "District Boundary", description: "District borders and outlines", icon: "▤", color: "#2563eb" },
   { key: "assemblies", title: "Assembly Boundary", description: "Constituency boundaries", icon: "▱", color: "#7c3aed" },
   { key: "villageBoundary", title: "Village Boundary", description: "Selected village polygon", icon: "⌖", color: "#0891b2" },
+  { key: "villageNoBooth", title: "No Booth Polygons", description: "Village polygons with no booth mapping", icon: "⌀", color: "#ea580c" },
   { key: "villageHotspots", title: "Village Hotspots", description: "Village location markers", icon: "●", color: "#dc2626" },
 ];
 
@@ -594,7 +595,9 @@ function AssemblyDashboard({
     return booths.filter(
       (b) =>
         String(b.booth_no || "").toLowerCase().includes(term) ||
-        String(b.booth_name || "").toLowerCase().includes(term)
+        String(b.booth_name || "").toLowerCase().includes(term) ||
+        String(b.room_label || "").toLowerCase().includes(term) ||
+        String(b.station_name || "").toLowerCase().includes(term)
     );
   }, [booths, boothSearch]);
 
@@ -840,9 +843,18 @@ function AssemblyDashboard({
                             </span>
                           )}
                         </div>
-                        <div className="booth-name">
-                          {booth.booth_name || `Booth ${booth.booth_no}`}
-                        </div>
+                        {booth.room_label ? (
+                          <>
+                            <div className="booth-name">{booth.room_label}</div>
+                            {booth.station_name ? (
+                              <div className="booth-station-name">{booth.station_name}</div>
+                            ) : null}
+                          </>
+                        ) : (
+                          <div className="booth-name">
+                            {booth.station_name || booth.booth_name || `Booth ${booth.booth_no}`}
+                          </div>
+                        )}
                       </div>
 
                       <div className="booth-summary-row">
@@ -1083,9 +1095,7 @@ export default function GisExplorerPage({
   const [villageLoading, setVillageLoading] = useState(false);
   const [villageError, setVillageError] = useState("");
 
-  const [selectedState, setSelectedState] = useState(() =>
-    initialDistrict || initialAc || initialVillage ? "UTTAR PRADESH" : ""
-  );
+  const [selectedState, setSelectedState] = useState("UTTAR PRADESH");
   const [selectedStateCode, setSelectedStateCode] = useState("");
   const [selectedDistrict, setSelectedDistrict] = useState("");
   const [selectedDistrictCode, setSelectedDistrictCode] = useState(initialDistrict);
@@ -1129,7 +1139,7 @@ export default function GisExplorerPage({
     if (initialVillage) return "village";
     if (initialAc) return "assembly";
     if (initialDistrict) return "district";
-    return "india";
+    return "state";
   });
   const [loading, setLoading] = useState(true);
   const [statesError, setStatesError] = useState("");
@@ -1140,6 +1150,7 @@ export default function GisExplorerPage({
     districts: true,
     assemblies: true,
     villageBoundary: true,
+    villageNoBooth: true,
     villageHotspots: false,
   });
 
@@ -1154,6 +1165,7 @@ export default function GisExplorerPage({
       districts: visible,
       assemblies: visible,
       villageBoundary: visible,
+      villageNoBooth: visible,
       villageHotspots: visible,
     });
   };
@@ -1374,17 +1386,20 @@ export default function GisExplorerPage({
   // Load states via GraphQL
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
 
     async function loadStates() {
       try {
         const data = await graphqlRequest(
           "query ($electionYear: Int) { states(electionYear: $electionYear) }",
-          { electionYear: selectedElectionYear ? Number(selectedElectionYear) : null }
+          { electionYear: selectedElectionYear ? Number(selectedElectionYear) : null },
+          { signal: controller.signal }
         );
         if (!cancelled) {
           setStatesState((prev) => ({ rev: prev.rev + 1, data: data.states }));
         }
       } catch (error) {
+        if (cancelled) return;
         console.error("State loading error:", error);
         if (!cancelled) setStatesError(error.message || "Unable to load states");
       } finally {
@@ -1393,12 +1408,13 @@ export default function GisExplorerPage({
     }
 
     loadStates();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [selectedElectionYear]);
 
   // Load districts for selected state
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     if (!selectedState) {
       setDistrictsState((prev) => ({ stateName: "", rev: prev.rev + 1, data: null }));
       setDistrictsLoading(false);
@@ -1411,7 +1427,8 @@ export default function GisExplorerPage({
       {
         state: selectedState,
         electionYear: selectedElectionYear ? Number(selectedElectionYear) : null,
-      }
+      },
+      { signal: controller.signal }
     )
       .then((data) => {
         if (!cancelled) {
@@ -1430,12 +1447,13 @@ export default function GisExplorerPage({
       .finally(() => {
         if (!cancelled) setDistrictsLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [selectedState, selectedElectionYear]);
 
   // Load assemblies for selected district
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     if (!selectedDistrictCode) {
       setAssembliesState((prev) => ({ districtCode: "", rev: prev.rev + 1, data: null }));
       setAssembliesLoading(false);
@@ -1447,7 +1465,8 @@ export default function GisExplorerPage({
       {
         districtCode: String(selectedDistrictCode),
         electionYear: selectedElectionYear ? Number(selectedElectionYear) : null,
-      }
+      },
+      { signal: controller.signal }
     )
       .then((data) => {
         if (!cancelled) {
@@ -1471,7 +1490,7 @@ export default function GisExplorerPage({
       .finally(() => {
         if (!cancelled) setAssembliesLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [selectedDistrictCode, selectedElectionYear]);
 
   // Load poll results for the deepest selected level
@@ -1522,6 +1541,7 @@ export default function GisExplorerPage({
 
   // Load villages for selected AC
   useEffect(() => {
+    const controller = new AbortController();
     if (!selectedAssemblyNumber) {
       setVillagesState((prev) => ({ acNo: "", rev: prev.rev + 1, data: null }));
       setVillageLoading(false);
@@ -1542,7 +1562,8 @@ export default function GisExplorerPage({
           {
             acNo: String(selectedAssemblyNumber),
             electionYear: selectedElectionYear ? Number(selectedElectionYear) : null,
-          }
+          },
+          { signal: controller.signal }
         );
         const data = result.villages;
         if (!cancelled) {
@@ -1568,7 +1589,7 @@ export default function GisExplorerPage({
     }
 
     loadVillages();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [selectedAssemblyNumber, selectedElectionYear]);
 
   // Keep selectedVillageFeature in sync when villages data updates (e.g. election year change or route param)
@@ -2343,6 +2364,7 @@ export default function GisExplorerPage({
 
         <main className="map-container">
           <MapContainer
+            preferCanvas
             center={[22.5, 79.0]}
             zoom={4}
             minZoom={4}
@@ -2572,11 +2594,17 @@ export default function GisExplorerPage({
               selectedAssemblyNumber &&
               villages?.features?.length > 0 && (
                 <GeoJSON
-                  key={`villages-boundary-${selectedAssemblyNumber}-${villagesState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}`}
+                  key={`villages-boundary-${selectedAssemblyNumber}-${villagesState.rev}-${selectedElectionYear || "latest"}-${targetParty}-${thresholds.tier1Max}-${thresholds.tier2Max}-${thresholds.tier3Max}-${tierFilter}-${layersVisible.villageNoBooth}`}
                   data={villages}
                   filter={(feature) => {
                     if (!feature.geometry) return false;
+                    const hasBoothMapping = feature.properties?.has_booth_mapping !== false;
+                    const spatialStatus = feature.properties?.spatial_status;
+                    // Hide no-booth polygons that sit mostly outside the AC reference.
+                    if (!hasBoothMapping && spatialStatus === "outside_ac_reference") return false;
+                    if (!hasBoothMapping && !layersVisible.villageNoBooth) return false;
                     if (tierFilter && tierFilter !== "all") {
+                      if (!hasBoothMapping) return false;
                       const shares = feature.properties?.party_shares || {};
                       const targetShare = shares[targetParty];
                       if (targetShare === undefined || targetShare === null || !(feature.properties?.votes_polled > 0)) return false;
@@ -2591,31 +2619,58 @@ export default function GisExplorerPage({
                       selectedVillage &&
                       String(selectedVillage).trim().toLowerCase() === String(vName).trim().toLowerCase();
                     const hasIssues = Boolean(feature.properties?.has_issues || (feature.properties?.issues_count > 0));
+                    const hasBoothMapping = feature.properties?.has_booth_mapping !== false;
                     const shares = feature.properties?.party_shares || {};
                     const targetShare = shares[targetParty];
                     const hasData =
-                      targetShare !== undefined && targetShare !== null && feature.properties?.votes_polled > 0;
+                      hasBoothMapping &&
+                      targetShare !== undefined &&
+                      targetShare !== null &&
+                      feature.properties?.votes_polled > 0;
                     const tier = getVotePercentageTier(targetShare, thresholds);
+                    if (!hasBoothMapping && !isSelected) {
+                      return {
+                        color: "#ea580c",
+                        weight: 2.2,
+                        fillColor: "#ea580c",
+                        fillOpacity: 0.18,
+                        dashArray: "6 4",
+                      };
+                    }
                     return {
                       color: isSelected ? "#38bdf8" : (hasIssues ? "#ef4444" : (hasData ? tier.color : "#475569")),
                       weight: isSelected ? 3.5 : (hasIssues ? 2.8 : (hasData ? 2 : 1)),
                       fillColor: hasData ? tier.color : (isSelected ? "#1e293b" : (hasIssues ? "#ef4444" : "#1e293b")),
                       fillOpacity: isSelected ? 0.65 : (hasIssues ? 0.35 : (hasData ? 0.38 : 0.12)),
-                      dashArray: hasIssues && !isSelected ? "4 3" : "none",
+                      dashArray: (feature.properties?.spatial_status === "outside_ac_reference" ||
+                        feature.properties?.spatial_status === "boundary_discrepancy" ||
+                        (hasIssues && !isSelected)) ? "4 3" : "none",
                     };
                   }}
                   onEachFeature={(feature, layer) => {
                     const vName = getVillageName(feature) || "Village";
                     const shares = feature.properties?.party_shares || {};
                     const targetShare = shares[targetParty];
+                    const hasBoothMapping = feature.properties?.has_booth_mapping !== false;
                     const hasData =
-                      targetShare !== undefined && targetShare !== null && feature.properties?.votes_polled > 0;
+                      hasBoothMapping &&
+                      targetShare !== undefined &&
+                      targetShare !== null &&
+                      feature.properties?.votes_polled > 0;
                     const tier = getVotePercentageTier(targetShare, thresholds);
                     const polled = feature.properties?.votes_polled;
+                    const boothCount = feature.properties?.booth_count || 0;
                     const issuesCount = feature.properties?.issues_count || 0;
                     const issues = feature.properties?.issues || [];
 
                     let tooltipHtml = `<strong>${vName}</strong>`;
+                    if (feature.properties?.geometry_verification === "unverified") {
+                      tooltipHtml += `<br/><small>Reference boundary — village identity unverified</small>`;
+                      const overlap = feature.properties?.ac_overlap_pct;
+                      if (typeof overlap === "number" && overlap < 95) {
+                        tooltipHtml += `<br/><small>Boundary review: ${overlap.toFixed(2)}% overlaps selected AC reference</small>`;
+                      }
+                    }
                     if (issuesCount > 0) {
                       tooltipHtml += `<br/><div style="margin-top:4px;padding:3px 6px;background:rgba(239,68,68,0.2);border:1px solid #ef4444;border-radius:4px;color:#fca5a5;font-weight:600;font-size:11px;">⚠️ ${issuesCount} Issue${issuesCount > 1 ? "s" : ""} Reported</div>`;
                       if (issues[0]?.feedback) {
@@ -2628,6 +2683,8 @@ export default function GisExplorerPage({
                     }
                     if (hasData) {
                       tooltipHtml += `<br/><span style="display:inline-block;width:8px;height:8px;background:${tier.color};border-radius:2px;margin-right:4px;"></span>${targetParty}: <b>${targetShare}%</b> (${tier.tier.toUpperCase()})`;
+                    } else if (!hasBoothMapping) {
+                      tooltipHtml += `<br/><small style="color:#fb923c">No booth mapping${boothCount ? "" : " — polygon only"}</small>`;
                     } else {
                       tooltipHtml += `<br/><small style="color:#64748b">No booth mapping</small>`;
                     }
@@ -2652,6 +2709,16 @@ export default function GisExplorerPage({
                           selectedVillage &&
                           String(selectedVillage).trim().toLowerCase() === String(vName).trim().toLowerCase();
                         const hasIssues = Boolean(feature.properties?.has_issues || (feature.properties?.issues_count > 0));
+                        if (!hasBoothMapping && !isSelected) {
+                          event.target.setStyle({
+                            color: "#ea580c",
+                            weight: 2.2,
+                            fillColor: "#ea580c",
+                            fillOpacity: 0.18,
+                            dashArray: "6 4",
+                          });
+                          return;
+                        }
                         event.target.setStyle({
                           color: isSelected ? "#38bdf8" : (hasIssues ? "#ef4444" : (hasData ? tier.color : "#475569")),
                           weight: isSelected ? 3.5 : (hasIssues ? 2.8 : (hasData ? 2 : 1)),
@@ -2670,6 +2737,8 @@ export default function GisExplorerPage({
               villages?.features?.length > 0 &&
               villages.features
                 .filter((feature) => {
+                  // Hotspots only for booth-linked villages; no-booth polys stay on the boundary layer.
+                  if (feature.properties?.has_booth_mapping === false) return false;
                   if (tierFilter && tierFilter !== "all") {
                     const shares = feature.properties?.party_shares || {};
                     const targetShare = shares[targetParty];
@@ -2727,6 +2796,11 @@ export default function GisExplorerPage({
                     >
                       <Tooltip direction="top" offset={[0, -40]} opacity={1}>
                         <strong>{villageName}</strong>
+                        {feature.properties?.geometry_verification === "unverified" && (
+                          <div style={{ fontSize: "11px", marginTop: "2px" }}>
+                            Reference boundary — location unverified
+                          </div>
+                        )}
                         {hasIssues && (
                           <div style={{ marginTop: "3px", padding: "2px 5px", background: "rgba(239,68,68,0.2)", border: "1px solid #ef4444", borderRadius: "3px", color: "#fca5a5", fontSize: "11px", fontWeight: "600" }}>
                             ⚠️ ${issuesCount} Issue${issuesCount > 1 ? "s" : ""} Reported
@@ -2859,6 +2933,13 @@ export default function GisExplorerPage({
             </div>
           )}
 
+          {normalizeCode(selectedAssemblyNumber) === "11" && villages?.features?.some(
+            (feature) => feature.properties?.geometry_verification === "unverified"
+          ) && (
+            <div className="map-data-notice" role="status" style={{ position: "absolute", top: "68px", left: "20px", zIndex: 650, maxWidth: "360px", whiteSpace: "normal", background: "#fff7ed", color: "#7c2d12", border: "1px solid #fed7aa", borderRadius: "8px", padding: "8px 12px", fontSize: "12px", lineHeight: 1.4 }}>
+              Budhana boundaries are unverified geographic references. Dashed outlines need review. Election links are preserved.
+            </div>
+          )}
           {(selectedDistrict && !assembliesHaveBoundaries) && (
             <div className="map-data-notice" style={{ position: "absolute", top: "68px", left: "20px", zIndex: 650 }}>
               Assembly records are available, but boundary geometry is empty. Choose an assembly from the sidebar to open its dashboard.
@@ -3088,7 +3169,7 @@ export default function GisExplorerPage({
                 <tr className="comparison-section-row"><th colSpan={comparisonRows.length + 1}>PARTY VOTE COMPARISON</th></tr>
                 {[...new Set(comparisonRows.flatMap((row) => (row.data?.party_votes || []).filter((party) => (party.votes || 0) > 0).map((party) => party.party)))].map((partyName) => <Fragment key={partyName}><tr><th>{partyName} · Votes</th>{comparisonRows.map((row) => { const party = row.data?.party_votes?.find((item) => item.party === partyName); return <td key={row.label}>{party ? formatNumber(party.votes) : "—"}</td>; })}</tr><tr><th>{partyName} · Vote share</th>{comparisonRows.map((row) => { const party = row.data?.party_votes?.find((item) => item.party === partyName); return <td key={row.label}>{party ? formatPercent(party.share_percent) : "—"}</td>; })}</tr></Fragment>)}
               </tbody></table></div>
-              <footer className="comparison-footer"><span>{LAYER_CONFIG.filter((layer) => layersVisible[layer.key]).length} of 6 map layers visible</span><button type="button" onClick={downloadReport}>Export current report as CSV</button></footer>
+              <footer className="comparison-footer"><span>{LAYER_CONFIG.filter((layer) => layersVisible[layer.key]).length} of {LAYER_CONFIG.length} map layers visible</span><button type="button" onClick={downloadReport}>Export current report as CSV</button></footer>
             </section>
           )}
         </main>

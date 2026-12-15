@@ -10,6 +10,7 @@ import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   listConstituencies,
   listPollingStations,
+  listVillages,
   savePollingStation,
 } from "../../services/rootAdminApi.js";
 
@@ -18,6 +19,7 @@ const EMPTY_ROWS = [];
 export default function PollingStationsPage() {
   const { pushToast } = useRootAdminToast();
   const [acs, setAcs] = useState(EMPTY_ROWS);
+  const [formLocalities, setFormLocalities] = useState(EMPTY_ROWS);
   const [search, setSearch] = useState("");
   const [acFilter, setAcFilter] = useState("ALL");
   const [coordsFilter, setCoordsFilter] = useState("ALL");
@@ -30,6 +32,7 @@ export default function PollingStationsPage() {
     name: "",
     lat: "",
     lng: "",
+    village_id: "",
   });
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -47,6 +50,24 @@ export default function PollingStationsPage() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!drawerOpen || !form.ac_no) {
+      setFormLocalities([]);
+      return undefined;
+    }
+    let active = true;
+    fetchCatalogPages(listVillages, { ac_no: form.ac_no })
+      .then((data) => {
+        if (active) setFormLocalities(data.items || []);
+      })
+      .catch(() => {
+        if (active) setFormLocalities([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [drawerOpen, form.ac_no]);
 
   const filterKey = `${search}|${acFilter}|${coordsFilter}`;
   const {
@@ -80,6 +101,7 @@ export default function PollingStationsPage() {
       name: "",
       lat: "",
       lng: "",
+      village_id: "",
     });
     setFormError("");
     setDrawerOpen(true);
@@ -94,6 +116,7 @@ export default function PollingStationsPage() {
       lat: row.lat != null ? String(row.lat) : "",
       lng: row.lng != null ? String(row.lng) : "",
       had_coords: Boolean(row.has_coords),
+      village_id: row.village_id != null ? String(row.village_id) : "",
     });
     setFormError("");
     setDrawerOpen(true);
@@ -106,8 +129,8 @@ export default function PollingStationsPage() {
       await savePollingStation(
         {
           ...form,
-          clear_location:
-            isEdit && form.had_coords && form.lat === "" && form.lng === "",
+          clear_location: isEdit && form.had_coords && form.lat === "" && form.lng === "",
+          clear_village_id: isEdit && form.village_id === "",
         },
         isEdit
       );
@@ -148,6 +171,19 @@ export default function PollingStationsPage() {
       render: (r) => r.ac_name || `AC ${r.ac_no}`,
     },
     {
+      key: "village_name",
+      label: "Locality",
+      sortable: false,
+      render: (r) =>
+        r.village_id != null ? (
+          <span>
+            {r.village_name || "Locality"} <span className="ra-code">#{r.village_id}</span>
+          </span>
+        ) : (
+          <StatusBadge tone="warning">Unlinked</StatusBadge>
+        ),
+    },
+    {
       key: "has_coords",
       label: "Coordinates (location)",
       render: (r) =>
@@ -182,8 +218,8 @@ export default function PollingStationsPage() {
           <h1>Physical Polling Stations</h1>
           <p>
             Manage physical polling station buildings (<span className="ra-code">polling_stations</span>
-            ) shared across election cycles. Server-paginated against the live schema (
-            <span className="ra-code">ps_id, ac_no, name, location</span>).
+            ) linked to localities. Schema:{" "}
+            <span className="ra-code">ps_id, ac_no, name, location, village_id</span>.
           </p>
         </div>
         <div className="ra-page-actions">
@@ -246,7 +282,7 @@ export default function PollingStationsPage() {
       <FormDrawer
         open={drawerOpen}
         title={isEdit ? `Edit Polling Station #${form.ps_id}` : "Create Physical Polling Station"}
-        subtitle="Physical building entity. Unique per (ac_no, name). Constituency reassignment disabled."
+        subtitle="Physical building entity. Unique per (ac_no, name). Optional locality link via village_id."
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
         submitting={saving}
@@ -260,7 +296,7 @@ export default function PollingStationsPage() {
             id="ra-ps-ac"
             className="ra-select"
             value={form.ac_no}
-            onChange={(e) => setForm((p) => ({ ...p, ac_no: e.target.value }))}
+            onChange={(e) => setForm((p) => ({ ...p, ac_no: e.target.value, village_id: "" }))}
             required
             disabled={isEdit}
           >
@@ -287,6 +323,25 @@ export default function PollingStationsPage() {
             onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
             required
           />
+        </div>
+        <div className="ra-form-field">
+          <label className="ra-form-label" htmlFor="ra-ps-locality">
+            village_id (FK → locality)
+          </label>
+          <select
+            id="ra-ps-locality"
+            className="ra-select"
+            value={form.village_id}
+            onChange={(e) => setForm((p) => ({ ...p, village_id: e.target.value }))}
+          >
+            <option value="">No locality linked</option>
+            {formLocalities.map((v) => (
+              <option key={v.village_id} value={v.village_id}>
+                #{v.village_id} · {v.name}
+                {v.locality_type ? ` (${v.locality_type})` : ""}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="ra-grid-2">
           <div className="ra-form-field">
@@ -319,8 +374,7 @@ export default function PollingStationsPage() {
           </div>
         </div>
         <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
-          Clear both coordinates to remove location on save. station_code and address are not in the
-          active schema.
+          Clear both coordinates to remove location on save. Clear locality to unlink village_id.
         </p>
       </FormDrawer>
     </div>

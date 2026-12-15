@@ -32,21 +32,27 @@ export {
 export {
   listGeographyData,
   listDistricts,
+  listDistrictOptions,
   getDistrict,
   createDistrict,
   updateDistrict,
   saveDistrict,
   listConstituencies,
+  listConstituencyOptions,
   getConstituency,
   updateConstituency,
   saveConstituency,
   listVillages,
   getVillage,
   saveVillage,
+  deleteVillage,
+  bulkDeleteVillages,
 } from "./api/geographyApi.js";
 
 export {
   listBoundaries,
+  deleteBoundary,
+  bulkDeleteBoundaries,
   getBoundaryById,
   saveBoundary,
   validateBoundaryGeometry,

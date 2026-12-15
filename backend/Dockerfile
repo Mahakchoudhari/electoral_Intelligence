@@ -19,12 +19,15 @@ RUN pip install --upgrade pip \
         "httpx>=0.28.1" \
         "python-dotenv>=1.0.1" \
         "strawberry-graphql[fastapi]>=0.280.0" \
-        "uvicorn[standard]>=0.30.0"
+        "uvicorn[standard]>=0.30.0" \
+        "google-genai>=1.0.0" \
+        "openai>=1.50.0"
 
 WORKDIR /app/backend
 
 ENV HOST=0.0.0.0 \
     PORT=8000 \
+    GIS_EMBEDDED_WORKER=false \
     GIS_STATES_FILE=/app/INDIA/INDIA_STATES.geojson
 
 EXPOSE 8000

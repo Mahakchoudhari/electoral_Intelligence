@@ -126,12 +126,12 @@ export default function DashboardPage() {
 
         <div className="ra-stat-card">
           <div className="ra-stat-label">
-            <span>Villages</span>
+            <span>Localities</span>
             <StatusBadge tone="success">LIVE</StatusBadge>
           </div>
           <div className="ra-stat-value">{m.villages || 0}</div>
           <div className="ra-stat-meta">
-            {m.villages} villages ·{" "}
+            {m.villages} localities ·{" "}
             {m.boundaries} GIS parcels
           </div>
         </div>

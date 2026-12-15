@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from ssl import get_default_verify_paths
 import sys
@@ -19,7 +20,14 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from .connection import sqlalchemy_async_url
-from .baseline import REVISION as BASELINE, require_target
+from .baseline import (
+    AUTHORIZED_REMOTE_APPROVAL,
+    AUTHORIZED_REMOTE_PREPROD_DB,
+    AUTHORIZED_REMOTE_PREPROD_HOST,
+    REVISION as BASELINE,
+    remote_preprod_authorization,
+    require_target,
+)
 from .schema_check import _compare
 
 
@@ -116,6 +124,21 @@ def check_schema(connection, config) -> None:
     print("SQLAlchemy metadata matches.")
 
 
+def allowlisted_remote_context(url):
+    """Enter NEW_PRE_PROD remote auth when DATABASE_URL matches the hard allowlist.
+
+    FINAL_PROD and other Neon hosts stay rejected by require_target. Local disposable
+    targets use the loopback allowlist and need no remote context.
+    """
+    if url.host == AUTHORIZED_REMOTE_PREPROD_HOST and url.database == AUTHORIZED_REMOTE_PREPROD_DB:
+        return remote_preprod_authorization(
+            host=AUTHORIZED_REMOTE_PREPROD_HOST,
+            database=AUTHORIZED_REMOTE_PREPROD_DB,
+            approval=AUTHORIZED_REMOTE_APPROVAL,
+        )
+    return nullcontext()
+
+
 async def execute(action, message, env_file: Path | None = None):
     config = Config(str(Path("packages/electoral_db/alembic.ini").resolve()))
     if action == "history":
@@ -123,98 +146,99 @@ async def execute(action, message, env_file: Path | None = None):
         return
 
     url = database_url(env_file)
-    try:
-        require_target(url, write=action in {"init", "migrate"})
-    except RuntimeError as exc:
-        raise DeveloperCommandError(str(exc)) from None
-
-    if action in {"init", "migrate"}:
-        target = f"{url.database!r} on {url.host!r}" if url.host else repr(url.database)
-        print(f"Warning: db-{action} can change the schema and data of database {target}.", file=sys.stderr)
-        if not sys.stdin.isatty():
-            raise DeveloperCommandError(f"Run make db-{action} in an interactive terminal to confirm.")
+    with allowlisted_remote_context(url):
         try:
-            confirmation = input("Type 'yes' to continue: ")
-        except (EOFError, KeyboardInterrupt):
-            print(file=sys.stderr)
-            confirmation = ""
-        if confirmation.strip() != "yes":
-            raise DeveloperCommandError(f"db-{action} cancelled.")
-    script = ScriptDirectory.from_config(config)
-    heads = script.get_heads()
-    if len(heads) != 1:
-        raise DeveloperCommandError("Expected one Alembic head. Run make db-history to inspect the revision graph.")
-    head = heads[0]
-    history = {revision.revision for revision in script.iterate_revisions(head, "base")}
-    if BASELINE not in history:
-        raise DeveloperCommandError("The current Alembic history does not include the canonical legacy baseline.")
+            require_target(url, write=action in {"init", "migrate"})
+        except RuntimeError as exc:
+            raise DeveloperCommandError(str(exc)) from None
 
-    def upgrade(connection):
-        config.attributes["operation"] = "upgrade"
-        command.upgrade(config, "head")
-        if MigrationContext.configure(connection).get_current_heads() != (head,):
-            raise DeveloperCommandError("Alembic did not reach the expected head.")
+        if action in {"init", "migrate"}:
+            target = f"{url.database!r} on {url.host!r}" if url.host else repr(url.database)
+            print(f"Warning: db-{action} can change the schema and data of database {target}.", file=sys.stderr)
+            if not sys.stdin.isatty():
+                raise DeveloperCommandError(f"Run make db-{action} in an interactive terminal to confirm.")
+            try:
+                confirmation = input("Type 'yes' to continue: ")
+            except (EOFError, KeyboardInterrupt):
+                print(file=sys.stderr)
+                confirmation = ""
+            if confirmation.strip() != "yes":
+                raise DeveloperCommandError(f"db-{action} cancelled.")
+        script = ScriptDirectory.from_config(config)
+        heads = script.get_heads()
+        if len(heads) != 1:
+            raise DeveloperCommandError("Expected one Alembic head. Run make db-history to inspect the revision graph.")
+        head = heads[0]
+        history = {revision.revision for revision in script.iterate_revisions(head, "base")}
+        if BASELINE not in history:
+            raise DeveloperCommandError("The current Alembic history does not include the canonical legacy baseline.")
 
-    def run(connection):
-        config.attributes["connection"] = connection
-        database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
-        if database != url.database:
-            raise DeveloperCommandError("The connected database does not match DATABASE_URL.")
-        current_heads = MigrationContext.configure(connection).get_current_heads()
-        if len(current_heads) > 1 or any(revision not in history for revision in current_heads):
-            raise DeveloperCommandError(
-                "Database revision is outside the supported migration history. Inspect it with Alembic before proceeding."
-            )
-        current = current_heads[0] if current_heads else None
-        if action == "status":
-            print(f"Database: {database}\nCurrent: {current or 'unversioned'}\nHead: {head}")
-            if current is None:
-                print("Pending: unavailable until initialization or verified baseline adoption")
-            else:
-                pending = [r.revision for r in script.iterate_revisions(head, current)]
-                print("Pending: " + (", ".join(reversed(pending)) if pending else "none (up to date)"))
-            return
-        if action == "init":
-            require_empty_database(connection)
-            upgrade(connection)
-            print(f"Initialized {database} at {head}.")
-            return
-        if current is None:
-            raise DeveloperCommandError(
-                "Target has no initialized application revision. Use make db-init for an empty database "
-                "or electoral_db.legacy_baseline.adopt for a verified legacy snapshot."
-            )
-        if action == "migrate":
-            if current == head:
-                print(f"{database} is already at head {head}.")
-            else:
+        def upgrade(connection):
+            config.attributes["operation"] = "upgrade"
+            command.upgrade(config, "head")
+            if MigrationContext.configure(connection).get_current_heads() != (head,):
+                raise DeveloperCommandError("Alembic did not reach the expected head.")
+
+        def run(connection):
+            config.attributes["connection"] = connection
+            database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
+            if database != url.database:
+                raise DeveloperCommandError("The connected database does not match DATABASE_URL.")
+            current_heads = MigrationContext.configure(connection).get_current_heads()
+            if len(current_heads) > 1 or any(revision not in history for revision in current_heads):
+                raise DeveloperCommandError(
+                    "Database revision is outside the supported migration history. Inspect it with Alembic before proceeding."
+                )
+            current = current_heads[0] if current_heads else None
+            if action == "status":
+                print(f"Database: {database}\nCurrent: {current or 'unversioned'}\nHead: {head}")
+                if current is None:
+                    print("Pending: unavailable until initialization or verified baseline adoption")
+                else:
+                    pending = [r.revision for r in script.iterate_revisions(head, current)]
+                    print("Pending: " + (", ".join(reversed(pending)) if pending else "none (up to date)"))
+                return
+            if action == "init":
+                require_empty_database(connection)
                 upgrade(connection)
-                print(f"Migrated {database} to {head}.")
-            return
-        if current != head:
-            raise DeveloperCommandError(
-                "The database has pending revisions. Run make db-migrate before checking or generating revisions."
-            )
-        if action == "revision":
-            config.attributes["operation"] = "check"
-            command.revision(config, autogenerate=True, message=message)
-        else:
-            config.attributes["operation"] = "check"
-            check_schema(connection, config)
+                print(f"Initialized {database} at {head}.")
+                return
+            if current is None:
+                raise DeveloperCommandError(
+                    "Target has no initialized application revision. Use make db-init for an empty database "
+                    "or electoral_db.legacy_baseline.adopt for a verified legacy snapshot."
+                )
+            if action == "migrate":
+                if current == head:
+                    print(f"{database} is already at head {head}.")
+                else:
+                    upgrade(connection)
+                    print(f"Migrated {database} to {head}.")
+                return
+            if current != head:
+                raise DeveloperCommandError(
+                    "The database has pending revisions. Run make db-migrate before checking or generating revisions."
+                )
+            if action == "revision":
+                config.attributes["operation"] = "check"
+                command.revision(config, autogenerate=True, message=message)
+            else:
+                config.attributes["operation"] = "check"
+                check_schema(connection, config)
 
-    if url.drivername == "postgresql+psycopg":
-        connect_args = {"connect_timeout": 10, "prepare_threshold": None}
-    else:
-        connect_args = {"timeout": 10, "server_settings": {"search_path": "public"}}
-    engine = create_async_engine(url, hide_parameters=True, connect_args=connect_args)
-    try:
-        async with engine.begin() as connection:
-            if action in {"status", "check", "revision"}:
-                await connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            await connection.exec_driver_sql("SET LOCAL search_path TO public")
-            await connection.run_sync(run)
-    finally:
-        await engine.dispose()
+        if url.drivername == "postgresql+psycopg":
+            connect_args = {"connect_timeout": 10, "prepare_threshold": None}
+        else:
+            connect_args = {"timeout": 10, "server_settings": {"search_path": "public"}}
+        engine = create_async_engine(url, hide_parameters=True, connect_args=connect_args)
+        try:
+            async with engine.begin() as connection:
+                if action in {"status", "check", "revision"}:
+                    await connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                await connection.exec_driver_sql("SET LOCAL search_path TO public")
+                await connection.run_sync(run)
+        finally:
+            await engine.dispose()
 
 
 def main() -> int:

@@ -156,3 +156,22 @@ async def resolve_data_quality_by_body(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/data-quality/ac/{ac_no}/boundary-audit")
+async def audit_ac_district_boundary(
+    ac_no: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    include_geojson: bool = Query(default=False),
+    threshold_pct: float = Query(default=dq_service.AC_DISTRICT_MISMATCH_MIN_PCT, ge=0.0, le=100.0),
+) -> dict[str, Any]:
+    result = await dq_service.audit_ac_district_boundary(
+        session,
+        ac_no,
+        include_geojson=include_geojson,
+        threshold_pct=threshold_pct,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Assembly constituency ac_no={ac_no} was not found.")
+    return result

@@ -157,18 +157,14 @@ async def _party_totals_by_key(
     if source == "none":
         return {}
     if source == "legacy":
-        # Deterministic unpivot of verified legacy wide columns only — no fabricated candidates.
-        party_union = " UNION ALL ".join(
-            f"SELECT {key_expr} AS grp_key, '{abbrev}'::text AS party, "
-            f"COALESCE(SUM(br.{col}), 0)::bigint AS votes "
-            f"FROM election_booths eb "
-            f"JOIN latest_elec le ON le.election_id = eb.election_id "
-            f"JOIN booth_results br ON br.booth_id = eb.booth_id "
-            f"JOIN ac a ON a.ac_no = eb.ac_no "
-            f"JOIN districts d ON d.district_code = a.district_code "
-            f"WHERE TRUE {extra_where} "
-            f"GROUP BY 1"
-            for abbrev, col in _LEGACY_PARTY_COLUMNS
+        # Sum all parties in one pass; unpivot only the small aggregated result.
+        # The previous UNION scanned the same booths/results nine times.
+        sums = ", ".join(
+            f"COALESCE(SUM(br.{col}), 0)::bigint AS {col}"
+            for _, col in _LEGACY_PARTY_COLUMNS
+        )
+        party_values = ", ".join(
+            f"('{abbrev}'::text, totals.{col})" for abbrev, col in _LEGACY_PARTY_COLUMNS
         )
         rows = await fetch_all(
             session,
@@ -179,8 +175,19 @@ async def _party_totals_by_key(
                 WHERE ($1::int IS NULL OR e.election_year = $1)
                 ORDER BY e.election_year DESC, e.election_id DESC
                 LIMIT 1
+            ), party_totals AS (
+                SELECT {key_expr} AS grp_key, {sums}
+                FROM election_booths eb
+                JOIN latest_elec le ON le.election_id = eb.election_id
+                JOIN booth_results br ON br.booth_id = eb.booth_id
+                JOIN ac a ON a.ac_no = eb.ac_no
+                JOIN districts d ON d.district_code = a.district_code
+                WHERE TRUE {extra_where}
+                GROUP BY 1
             )
-            {party_union}
+            SELECT totals.grp_key, party.party, party.votes
+            FROM party_totals totals
+            CROSS JOIN LATERAL (VALUES {party_values}) AS party(party, votes)
             """,
             *params,
         )
@@ -488,6 +495,24 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
     if session is None:
         raise RuntimeError("DATABASE_URL is required for village data")
     stem_sql = _village_boundary_stem_sql("vb.name")
+    # Spatial screening vs AC reference boundary (Budhana-style; applies to every AC).
+    spatial_rows = await fetch_all(session, """
+        WITH reference AS MATERIALIZED (
+            SELECT ST_MakeValid(gis_boundary) AS geometry FROM ac WHERE ac_no::text=$1
+        ), parcels AS MATERIALIZED (
+            SELECT objectid, ST_MakeValid(gis_object) AS geometry FROM village_boundaries
+            WHERE ac_no::text=$1 AND ($1 <> '11' OR name !~ '^Locality [0-9]+$')
+        )
+        SELECT b.objectid,
+          CASE WHEN ST_CoveredBy(b.geometry,a.geometry) THEN 100.0
+               WHEN NOT ST_Intersects(b.geometry,a.geometry) THEN 0.0
+               ELSE 100.0 * ST_Area(ST_CollectionExtract(
+                 ST_Intersection(b.geometry,a.geometry),3)::geography)
+                 / NULLIF(ST_Area(b.geometry::geography),0)
+          END AS overlap_pct
+        FROM parcels b CROSS JOIN reference a
+    """, str(ac_no))
+    ac_spatial: dict[int, Any] = {int(r["objectid"]): r["overlap_pct"] for r in spatial_rows}
     # Prefer settlement label over RF / Reserved Forest suffix variants when merging.
     preferred_name_sql = """COALESCE(
                       MIN(vb.name) FILTER (
@@ -521,6 +546,7 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                JOIN districts d USING (district_code)
                LEFT JOIN villages v ON v.village_id = vb.village_id
                WHERE vb.ac_no::text = $1
+                 AND ($1 <> '11' OR vb.name !~ '^Locality [0-9]+$')
                GROUP BY vb.ac_no, {stem_sql}
            ), v_distinct_links AS (
                SELECT DISTINCT
@@ -532,6 +558,7 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
            ), v_votes AS (
                SELECT vl.norm_name,
                       array_agg(DISTINCT vl.village_id ORDER BY vl.village_id) AS village_ids,
+                      COUNT(DISTINCT eb.booth_id)::int AS booth_count,
                       COALESCE(SUM(br.electors), 0)::bigint AS electors,
                       COALESCE(SUM(br.votes_polled), 0)::bigint AS votes_polled,
                       COALESCE(SUM(br.valid_votes), 0)::bigint AS valid_votes
@@ -546,12 +573,17 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                   COALESCE(vv.village_ids, ARRAY[]::bigint[]) AS village_ids,
                   g.ac_no, g.name, g.alternate_name, g.vil_lgd, g.district_codes, g.district_names,
                   g.sentiment, g.geometry, g.source_objectids,
+                  COALESCE(vv.booth_count, 0) AS booth_count,
+                  (vv.norm_name IS NOT NULL) AS has_booth_mapping,
                   COALESCE(vv.electors, 0) AS electors,
                   COALESCE(vv.votes_polled, 0) AS votes_polled,
                   COALESCE(vv.valid_votes, 0) AS valid_votes
            FROM vb_grouped g
-            LEFT JOIN v_votes vv ON vv.norm_name = g.norm_name
-            ORDER BY g.name, g.objectid""",
+           -- Always return AC village_boundaries. Empty urban seats (e.g. Saharanpur Nagar
+           -- AC3) have no election_booths but still need ward polygons on the map.
+           -- FE styles has_booth_mapping=false and hides no-booth outside_ac_reference.
+           LEFT JOIN v_votes vv ON vv.norm_name = g.norm_name
+           ORDER BY g.name, g.objectid""",
         str(ac_no),
         election_year,
     )
@@ -679,6 +711,8 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                 "district_names": row["district_names"],
                 "source_objectids": row["source_objectids"],
                 "sentiment": row["sentiment"],
+                "booth_count": int(row["booth_count"] or 0),
+                "has_booth_mapping": bool(row["has_booth_mapping"]),
                 "electors": electors,
                 "votes_polled": polled,
                 "valid_votes": row["valid_votes"] or 0,
@@ -688,6 +722,31 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                 "has_issues": len(v_matched_issues) > 0,
             },
         })
+
+    for feature in features:
+        props = feature["properties"]
+        overlaps = [float(ac_spatial[oid]) for oid in (props.get("source_objectids") or [])
+                    if ac_spatial.get(oid) is not None]
+        overlap = min(overlaps) if overlaps else None
+        spatial_status = (
+            "unassessed" if overlap is None else
+            "outside_ac_reference" if overlap < 1 else
+            "boundary_discrepancy" if overlap < 95 else
+            "inside_ac_reference"
+        )
+        props["ac_overlap_pct"] = round(overlap, 6) if overlap is not None else None
+        props["spatial_status"] = spatial_status
+        if str(ac_no) == "11":
+            props.update({
+                "geometry_verification": "unverified",
+                "geometry_role": "reference_boundary",
+                "verification_note": "Village identity and historical boundary alignment require review; overlap is screening only.",
+            })
+        elif spatial_status in ("outside_ac_reference", "boundary_discrepancy") and not props.get("has_booth_mapping"):
+            props["geometry_verification"] = "unverified"
+            props["verification_note"] = (
+                "Polygon poorly fits the AC reference boundary and has no booth mapping; treat as suspect GIS."
+            )
 
     # Add features for issue villages in this AC that had no polygon boundary
     unmatched_issues_by_vid: dict[int, list[dict[str, Any]]] = {}
@@ -724,6 +783,8 @@ async def villages(session: Any, ac_no: str, election_year: int | None = None) -
                 "district_names": [],
                 "source_objectids": [],
                 "sentiment": None,
+                "booth_count": 0,
+                "has_booth_mapping": False,
                 "electors": 0,
                 "votes_polled": 0,
                 "valid_votes": 0,
@@ -1052,7 +1113,8 @@ async def poll_results(
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
                       eb.booth_no::text AS booth_no,
-                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
+                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS station_name,
+                      NULLIF(trim(eb.booth_name), '') AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
@@ -1108,7 +1170,8 @@ async def poll_results(
         booth_rows = await fetch_all(session,
             """SELECT eb.booth_id,
                       eb.booth_no::text AS booth_no,
-                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS booth_name,
+                      COALESCE(NULLIF(trim(ps.name), ''), 'Booth ' || eb.booth_no) AS station_name,
+                      NULLIF(trim(eb.booth_name), '') AS booth_name,
                       eb.village_id,
                       COALESCE(v.name, 'Unassigned') AS village_name,
                       COALESCE(br.electors, 0) AS electors,
@@ -1189,10 +1252,16 @@ async def poll_results(
 
         turnout = round(100 * b_polled / b_electors, 1) if b_electors and b_polled else None
 
+        station_name = b_row.get("station_name")
+        room_label = b_row.get("booth_name")
+        # Prefer room label under booth #; keep station name separate when split applied.
+        display_name = room_label or station_name
         booths_list.append({
             "booth_id": b_row["booth_id"],
             "booth_no": str(b_row["booth_no"]),
-            "booth_name": b_row["booth_name"],
+            "booth_name": display_name,
+            "room_label": room_label,
+            "station_name": station_name,
             "village_id": b_row["village_id"],
             "village_name": b_row["village_name"],
             "electors": b_electors,

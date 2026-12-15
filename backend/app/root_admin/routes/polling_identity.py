@@ -1,0 +1,345 @@
+"""Root Admin Polling Identity HTTP API — separate from GIS geometry repairs."""
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..dependencies import get_database_session, require_root_admin
+from ..services.polling_identity import corrections
+from ..services.polling_identity.ai import ai_public_config
+from ..services.polling_identity.audit import scan_ac
+from ..services.polling_identity.common import (
+    actor_id,
+    ensure_schema,
+    one,
+    rows,
+    serialize,
+    serialize_job_summary,
+)
+from ..services.polling_identity.queue import get_identity_queue
+
+router = APIRouter(prefix="/polling-identity", tags=["Polling Identity"])
+_queue = get_identity_queue()
+
+
+class JobCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_type: Literal["ac", "district"] = "ac"
+    ac_no: int | None = Field(default=None, gt=0, le=2147483647)
+    district_code: int | None = Field(default=None, gt=0, le=2147483647)
+    ai_mode: Literal["deterministic", "hybrid", "full_ai"] = "hybrid"
+    ai_provider: Literal["gemini", "openai"] | None = None
+    ai_model: str | None = Field(default=None, max_length=120)
+    priority: int = Field(default=100, ge=1, le=1000)
+    idempotency_key: str | None = Field(default=None, min_length=4, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.scope_type == "ac" and self.ac_no is None:
+            raise ValueError("ac_no is required for scope_type='ac'")
+        if self.scope_type == "district" and self.district_code is None:
+            raise ValueError("district_code is required for scope_type='district'")
+        return self
+
+
+class ProposalBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ac_no: int = Field(gt=0, le=2147483647)
+    proposal_ids: list[UUID] = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=10, max_length=4000)
+    confirmation: str = Field(default="", max_length=80)
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ac_no: int = Field(gt=0, le=2147483647)
+    proposal_ids: list[UUID] = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=10, max_length=4000)
+
+
+class ApplyAcRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ac_no: int = Field(gt=0, le=2147483647)
+    mode: Literal["approve_and_apply", "apply_approved"] = "approve_and_apply"
+    reason: str = Field(min_length=10, max_length=4000)
+    confirmation: str = Field(min_length=1, max_length=80)
+
+
+@router.get("/config")
+async def get_config(actor=Depends(require_root_admin)) -> dict[str, Any]:
+    return {
+        "ai": ai_public_config(),
+        "confirmation": {
+            "apply": "APPLY AC {ac_no}",
+            "rollback": "ROLLBACK AC {ac_no}",
+        },
+        "proposal_kinds": sorted(corrections.PROPOSAL_KINDS),
+    }
+
+
+@router.get("/scan/{ac_no}")
+async def preview_scan(
+    ac_no: int,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    findings = await scan_ac(session, ac_no=ac_no)
+    return {"ac_no": ac_no, "count": len(findings), "findings": findings[:500]}
+
+
+@router.post("/jobs", status_code=202)
+async def create_job(
+    body: JobCreateRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    job = await _queue.enqueue(
+        session,
+        requested_by=actor_id(actor),
+        scope_type=body.scope_type,
+        ac_no=body.ac_no,
+        district_code=body.district_code,
+        idempotency_key=body.idempotency_key,
+        priority=body.priority,
+        ai_mode=body.ai_mode,
+        ai_provider=body.ai_provider,
+        ai_model=body.ai_model,
+        payload={"source": "root_admin_ui"},
+    )
+    await session.commit()
+    return job
+
+
+_JOB_LIST_SUMMARY_SELECT = """
+        job_id, status, cancel_requested, progress, phase,
+        ac_no, scope_type, created_at, heartbeat_at, finished_at
+        """
+
+
+@router.get("/jobs")
+async def list_jobs(
+    ac_no: int | None = Query(default=None, gt=0),
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    summary: bool = Query(
+        default=False,
+        description="Return slim rows for UI polling (no payload/result/error/lease fields).",
+    ),
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    clauses = ["1=1"]
+    params: dict[str, Any] = {"lim": limit}
+    if ac_no is not None:
+        clauses.append("ac_no = :ac")
+        params["ac"] = ac_no
+    if status_filter:
+        clauses.append("status = :st")
+        params["st"] = status_filter
+    columns = _JOB_LIST_SUMMARY_SELECT if summary else "*"
+    to_json = serialize_job_summary if summary else serialize
+    found = await rows(
+        session,
+        f"""
+        SELECT {columns} FROM public.polling_identity_jobs
+        WHERE {' AND '.join(clauses)}
+        ORDER BY created_at DESC
+        LIMIT :lim
+        """,
+        **params,
+    )
+    return {"items": [to_json(dict(r)) for r in found]}
+
+
+@router.get("/jobs/{job_id}")
+async def get_job(
+    job_id: UUID,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    row = await one(session, "SELECT * FROM public.polling_identity_jobs WHERE job_id=:jid", jid=job_id)
+    if not row:
+        raise HTTPException(404, "Job not found")
+    return serialize(dict(row))
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: UUID,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    row = await one(
+        session,
+        """
+        UPDATE public.polling_identity_jobs
+        SET cancel_requested = true,
+            phase = CASE WHEN status = 'queued' THEN 'Cancel requested' ELSE phase END,
+            status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+            finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END
+        WHERE job_id = :jid AND status IN ('queued', 'running')
+        RETURNING *
+        """,
+        jid=job_id,
+    )
+    if not row:
+        raise HTTPException(404, "Job not found or not cancellable")
+    await session.commit()
+    return serialize(dict(row))
+
+
+@router.get("/proposals")
+async def list_proposals(
+    ac_no: int | None = Query(default=None, gt=0),
+    job_id: UUID | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    return await corrections.list_proposals(
+        session,
+        ac_no=ac_no,
+        job_id=job_id,
+        status=status_filter,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/proposals/{proposal_id}")
+async def get_proposal(
+    proposal_id: UUID,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    return await corrections.get_proposal(session, proposal_id)
+
+
+@router.post("/proposals/apply-ac", status_code=202)
+async def enqueue_apply_ac(
+    body: ApplyAcRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Queue one worker job to approve (optional) and apply every matching proposal for an AC."""
+    await ensure_schema(session)
+    corrections.check_apply_confirmation(body.confirmation, body.ac_no)
+    approve_drafts_first = body.mode == "approve_and_apply"
+    counts = await corrections.count_proposals_for_apply(
+        session,
+        ac_no=body.ac_no,
+        approve_drafts_first=approve_drafts_first,
+    )
+    if int(counts.get("to_apply") or 0) == 0:
+        raise HTTPException(409, "No proposals to apply for this AC and mode")
+
+    job = await _queue.enqueue(
+        session,
+        requested_by=actor_id(actor),
+        scope_type="ac",
+        ac_no=body.ac_no,
+        idempotency_key=f"apply-ac-{body.ac_no}",
+        priority=40,
+        ai_mode="deterministic",
+        payload={
+            "op": "apply_ac",
+            "mode": body.mode,
+            "reason": body.reason,
+            "confirmation": body.confirmation.strip(),
+            "source": "root_admin_ui",
+        },
+    )
+    await session.commit()
+    return {
+        **job,
+        "routing": "dedicated_worker",
+        "counts": counts,
+    }
+
+
+@router.post("/proposals/approve")
+async def approve_proposals(
+    body: ProposalBatchRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    result = await corrections.approve(
+        session,
+        actor=actor,
+        proposal_ids=body.proposal_ids,
+        ac_no=body.ac_no,
+        confirmation=body.confirmation,
+        reason=body.reason,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/proposals/reject")
+async def reject_proposals(
+    body: RejectRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    result = await corrections.reject(
+        session,
+        actor=actor,
+        proposal_ids=body.proposal_ids,
+        ac_no=body.ac_no,
+        reason=body.reason,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/proposals/apply")
+async def apply_proposals(
+    body: ProposalBatchRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    result = await corrections.apply(
+        session,
+        actor=actor,
+        proposal_ids=body.proposal_ids,
+        ac_no=body.ac_no,
+        confirmation=body.confirmation,
+        reason=body.reason,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/proposals/rollback")
+async def rollback_proposals(
+    body: ProposalBatchRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    result = await corrections.rollback(
+        session,
+        actor=actor,
+        proposal_ids=body.proposal_ids,
+        ac_no=body.ac_no,
+        confirmation=body.confirmation,
+        reason=body.reason,
+    )
+    await session.commit()
+    return result

@@ -17,6 +17,7 @@ from ..schemas import (
     VillageUpdateIn,
 )
 from ..services import geography as geography_service
+from ..schemas.geography import VillageBulkDeleteIn
 
 router = APIRouter()
 
@@ -33,6 +34,14 @@ async def list_districts(
     return await geography_service.list_districts(
         session, q=q, state_code=state_code, page=page, page_size=page_size
     )
+
+
+@router.get("/districts/options")
+async def district_options(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    return await geography_service.district_options(session)
 
 
 @router.get("/districts/{district_code}")
@@ -111,6 +120,15 @@ async def list_constituencies(
     return await geography_service.list_constituencies(
         session, q=q, district_code=district_code, page=page, page_size=page_size
     )
+
+
+@router.get("/constituencies/options")
+async def constituency_options(
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+    district_code: int | None = Query(default=None),
+) -> dict[str, Any]:
+    return await geography_service.constituency_options(session, district_code=district_code)
 
 
 @router.get("/constituencies/{ac_no}")
@@ -229,9 +247,56 @@ async def create_village(
             ac_no=payload.ac_no,
             village_code=payload.village_code,
             sentiment=payload.sentiment,
+            locality_type=payload.locality_type,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.delete("/villages/{village_id}")
+async def delete_village(
+    village_id: int,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.delete_village(
+            session, acting_root_admin=root_admin, village_id=village_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except geography_service.LocalityInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/villages/bulk-delete")
+async def bulk_delete_villages(
+    payload: VillageBulkDeleteIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await geography_service.bulk_delete_villages(
+            session, acting_root_admin=root_admin, village_ids=payload.village_ids,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except geography_service.LocalityInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/villages/{village_id}/geometry")
+async def get_village_geometry(
+    village_id: int,
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    result = await geography_service.get_village_geometry(session, village_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Locality was not found.")
+    return result
 
 
 @router.patch("/villages/{village_id}")
@@ -246,9 +311,12 @@ async def patch_village(
             session,
             acting_root_admin=root_admin,
             village_id=village_id,
+            ac_no=payload.ac_no,
+            reason=payload.reason,
             name=payload.name,
             village_code=payload.village_code,
             sentiment=payload.sentiment,
+            locality_type=payload.locality_type,
             clear_village_code=payload.clear_village_code,
             clear_sentiment=payload.clear_sentiment,
         )

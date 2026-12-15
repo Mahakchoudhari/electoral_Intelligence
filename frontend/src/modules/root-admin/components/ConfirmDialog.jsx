@@ -6,6 +6,7 @@ export default function ConfirmDialog({
   cancelLabel = "Cancel",
   tone = "primary",
   busy = false,
+  confirmDisabled = false,
   children,
   onConfirm,
   onCancel,
@@ -34,7 +35,7 @@ export default function ConfirmDialog({
             type="button"
             className={`ra-btn ${tone === "danger" ? "ra-btn-danger" : "ra-btn-primary"}`}
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
           >
             {busy ? "Processing..." : confirmLabel}
           </button>

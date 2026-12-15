@@ -3,7 +3,7 @@
 import sqlalchemy as sa
 from geoalchemy2 import Geometry
 from sqlalchemy import BIGINT, BOOLEAN, INTEGER, TEXT, TIMESTAMP
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 metadata = sa.MetaData()
 
@@ -43,6 +43,9 @@ VILLAGE_BOUNDARY_VERSIONS_TABLE = sa.Table(
     sa.Column("reason", TEXT(), nullable=True),
     sa.Column("acting_root_admin_id", BIGINT(), nullable=True),
     sa.Column("acting_username", TEXT(), nullable=True),
+    sa.Column("plan_id", UUID(as_uuid=True), nullable=True),
+    sa.Column("geometry_fingerprint", TEXT(), nullable=True),
+    sa.Column("validation_outcome", JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")),
     sa.Column(
         "created_at",
         TIMESTAMP(timezone=True),
@@ -62,9 +65,16 @@ VILLAGE_BOUNDARY_VERSIONS_TABLE = sa.Table(
         name="village_boundary_versions_acting_root_admin_id_fkey",
         ondelete="SET NULL",
     ),
+    sa.ForeignKeyConstraint(
+        ["plan_id"],
+        ["gis_integrity_plans.plan_id"],
+        name="village_boundary_versions_plan_fkey",
+        ondelete="SET NULL",
+    ),
     sa.UniqueConstraint("objectid", "version_no", name="uq_village_boundary_versions_objectid_version"),
     sa.CheckConstraint(
-        "change_type IN ('create', 'update', 'rollback', 'import', 'split', 'merge')",
+        "change_type IN ('create', 'update', 'rollback', 'import', 'split', 'merge', "
+        "'repair_apply', 'repair_rollback', 'geometry_repair', 'srid_normalization')",
         name="village_boundary_versions_change_type_check",
     ),
     sa.CheckConstraint("version_no >= 1", name="village_boundary_versions_version_no_check"),

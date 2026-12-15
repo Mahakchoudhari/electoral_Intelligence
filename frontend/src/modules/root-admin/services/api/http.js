@@ -18,6 +18,7 @@ function withRootAdminAuthHeaders(headers = {}) {
 const inflightRootAdminGets = new Map();
 
 function rootAdminGetKey(path, options = {}) {
+  if (options.signal) return null;
   const method = String(options.method || "GET").toUpperCase();
   if (method !== "GET") return null;
   return `${method}:${path}`;
@@ -61,7 +62,7 @@ export async function rootAdminRequest(path, options = {}) {
  * Retained for layout callers. Actor identity now comes solely from the JWT
  * session — no client-side mock actor store remains.
  */
-export function syncRootAdminActor(_username) {
+export function syncRootAdminActor() {
   return undefined;
 }
 
