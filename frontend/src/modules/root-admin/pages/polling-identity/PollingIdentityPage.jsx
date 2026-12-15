@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DataTable from "../../components/DataTable.jsx";
 import Pagination from "../../components/Pagination.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
@@ -11,6 +11,37 @@ import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
 
 const EMPTY = [];
 const BATCH_MAX = 200;
+const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const APPLY_JOB_POLL_MS = 2000;
+const APPLY_JOB_TIMEOUT_MS = 15 * 60 * 1000;
+
+function isStep4BulkAction(action) {
+  return (
+    action === "approve_scoped" ||
+    action === "apply_scoped" ||
+    (typeof action === "string" && action.startsWith("batch_"))
+  );
+}
+
+function batchBusyLabel(action, busyAction) {
+  const key = `batch_${action}`;
+  if (busyAction !== key) {
+    const titles = {
+      approve: "Approve selected",
+      apply: "Apply selected",
+      reject: "Reject selected",
+      rollback: "Rollback selected",
+    };
+    return titles[action] || action;
+  }
+  const progress = {
+    approve: "Approving selected…",
+    apply: "Applying selected…",
+    reject: "Rejecting selected…",
+    rollback: "Rolling back selected…",
+  };
+  return progress[action] || `${action}…`;
+}
 
 const STEPS = [
   { id: 1, title: "Scope", hint: "District, AC & scan" },
@@ -108,8 +139,12 @@ export default function PollingIdentityPage() {
   const [activeStep, setActiveStep] = useState(1);
   const [stepTouched, setStepTouched] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [applyJobTrack, setApplyJobTrack] = useState(null);
+  const trackedApplyJobIdRef = useRef(null);
 
   const dataLoading = loadingJobs || loadingProposals || loadingScope;
+  const step4BulkInFlight = busy && isStep4BulkAction(busyAction);
+  const step4ApplyGuard = step4BulkInFlight || Boolean(applyJobTrack);
 
   useEffect(() => {
     let stopped = false;
@@ -221,6 +256,25 @@ export default function PollingIdentityPage() {
       if (envelope?.domain && envelope.domain !== "polling_identity") return;
       const jobId = envelope?.job_id;
       const payload = envelope?.payload || {};
+      if (
+        trackedApplyJobIdRef.current &&
+        jobId === trackedApplyJobIdRef.current &&
+        (envelope?.type === "job.completed" ||
+          envelope?.type === "job.failed" ||
+          envelope?.type === "job.cancelled")
+      ) {
+        trackedApplyJobIdRef.current = null;
+        setApplyJobTrack(null);
+        if (envelope.type === "job.completed") {
+          pushToast(`Apply job ${shortJobId(jobId)} completed`);
+        } else if (envelope.type === "job.failed") {
+          setError(payload.error || payload.message || "Apply job failed");
+        } else {
+          pushToast(`Apply job ${shortJobId(jobId)} ${envelope.type.replace("job.", "")}`);
+        }
+        reload({ silent: true });
+        return;
+      }
       if (envelope?.type === "job.completed" || envelope?.type === "proposals.batch") {
         reload({ silent: true });
         return;
@@ -244,8 +298,45 @@ export default function PollingIdentityPage() {
         reload({ silent: true });
       }
     },
-    [reload]
+    [reload, pushToast]
   );
+
+  useEffect(() => {
+    if (!applyJobTrack?.jobId) return undefined;
+    let stopped = false;
+    const startedAt = applyJobTrack.queuedAt || Date.now();
+    const poll = async () => {
+      if (stopped) return;
+      if (Date.now() - startedAt > APPLY_JOB_TIMEOUT_MS) {
+        trackedApplyJobIdRef.current = null;
+        setApplyJobTrack(null);
+        pushToast("Bulk apply still running — open Jobs to monitor.");
+        return;
+      }
+      try {
+        const job = await api.getIdentityJob(applyJobTrack.jobId);
+        if (stopped) return;
+        if (TERMINAL_JOB_STATUSES.has(job.status)) {
+          trackedApplyJobIdRef.current = null;
+          setApplyJobTrack(null);
+          if (job.status === "completed") {
+            pushToast(`Apply job ${shortJobId(job.job_id)} completed`);
+          } else if (job.status === "failed") {
+            setError("Apply job failed");
+          }
+          await reload({ silent: true });
+        }
+      } catch {
+        /* transient poll errors */
+      }
+    };
+    poll();
+    const id = window.setInterval(poll, APPLY_JOB_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [applyJobTrack, reload, pushToast]);
 
   const { streamHealthy } = useJobEventStream({
     acNo: ac ? Number(ac) : null,
@@ -280,6 +371,8 @@ export default function PollingIdentityPage() {
 
   useEffect(() => {
     setStepTouched(false);
+    trackedApplyJobIdRef.current = null;
+    setApplyJobTrack(null);
     if (!ac) setActiveStep(1);
   }, [ac]);
 
@@ -449,7 +542,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
-    setBusyAction(`batch-${action}`);
+    setBusyAction(`batch_${action}`);
     setError("");
     try {
       let processed = 0;
@@ -495,7 +588,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
-    setBusyAction("approve-scoped");
+    setBusyAction("approve_scoped");
     setError("");
     try {
       const res = await api.approveScopedAc({
@@ -543,7 +636,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
-    setBusyAction("apply-scoped");
+    setBusyAction("apply_scoped");
     setError("");
     try {
       const res = await api.triggerApplyAc({
@@ -561,7 +654,15 @@ export default function PollingIdentityPage() {
           ? `Apply job already running (${res.job_id})`
           : `Queued apply job ${res.job_id} for ${count} proposal(s). Watch Recent jobs.`
       );
+      trackedApplyJobIdRef.current = res.job_id;
+      setApplyJobTrack({
+        jobId: res.job_id,
+        count,
+        deduplicated: Boolean(res.deduplicated),
+        queuedAt: Date.now(),
+      });
       setSelected(new Set());
+      setActiveStep(4);
       await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Failed to queue AC apply job");
@@ -1071,8 +1172,45 @@ export default function PollingIdentityPage() {
       ) : null}
 
       {activeStep === 4 ? (
-        <section className="ra-panel" style={{ marginBottom: "1rem" }} aria-busy={busy || undefined}>
+        <section
+          className="ra-panel"
+          style={{ marginBottom: "1rem" }}
+          aria-busy={step4BulkInFlight || applyJobTrack ? true : undefined}
+        >
           <h2>Approve & apply</h2>
+          {step4BulkInFlight ? (
+            <div className="ra-alert ra-alert-info pi-step4-busy-banner" role="status" aria-live="polite">
+              <span>
+                {busyAction === "apply_scoped"
+                  ? "Queuing scoped apply…"
+                  : busyAction === "approve_scoped"
+                    ? "Approving scoped proposals…"
+                    : busyAction === "batch_apply"
+                      ? "Applying selected proposals…"
+                      : busyAction === "batch_approve"
+                        ? "Approving selected proposals…"
+                        : "Working on bulk action…"}
+              </span>
+            </div>
+          ) : null}
+          {!step4BulkInFlight && applyJobTrack ? (
+            <div className="ra-alert ra-alert-info pi-step4-busy-banner" role="status" aria-live="polite">
+              <div>
+                <strong>Applying proposals…</strong>
+                <p className="ra-form-hint" style={{ margin: "4px 0 0" }}>
+                  {applyJobTrack.deduplicated ? "Bulk apply already queued — " : "Bulk apply queued — "}
+                  tracking job{" "}
+                  <span className="ra-code" title={applyJobTrack.jobId}>
+                    {applyJobTrack.jobId}
+                  </span>
+                  {applyJobTrack.count != null ? ` (${applyJobTrack.count} proposal(s))` : null}.
+                </p>
+              </div>
+              <button type="button" className="ra-btn ra-btn-sm" onClick={() => goToStep(2)}>
+                View jobs
+              </button>
+            </div>
+          ) : null}
           {scopeCallout}
           <div className="ra-alert ra-alert-warning" style={{ marginBottom: "12px" }}>
             Type <span className="ra-code">{expectedApply}</span> to approve or apply. Use{" "}
@@ -1105,22 +1243,41 @@ export default function PollingIdentityPage() {
               Requires rows checked on Review. Reject does not need confirmation text.
             </p>
             <div className="ra-action-row">
-              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("approve")}>
-                Approve selected
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={step4ApplyGuard || selected.size === 0}
+                aria-busy={busyAction === "batch_approve" || undefined}
+                onClick={() => runBatch("approve")}
+              >
+                {batchBusyLabel("approve", busyAction)}
               </button>
               <button
                 type="button"
                 className="ra-btn ra-btn-primary"
-                disabled={busy || selected.size === 0}
+                disabled={step4ApplyGuard || selected.size === 0}
+                aria-busy={busyAction === "batch_apply" || undefined}
                 onClick={() => runBatch("apply")}
               >
-                Apply selected
+                {batchBusyLabel("apply", busyAction)}
               </button>
-              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("reject")}>
-                Reject selected
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={step4BulkInFlight || busy || selected.size === 0}
+                aria-busy={busyAction === "batch_reject" || undefined}
+                onClick={() => runBatch("reject")}
+              >
+                {batchBusyLabel("reject", busyAction)}
               </button>
-              <button type="button" className="ra-btn" disabled={busy || selected.size === 0} onClick={() => runBatch("rollback")}>
-                Rollback selected
+              <button
+                type="button"
+                className="ra-btn"
+                disabled={step4BulkInFlight || busy || selected.size === 0}
+                aria-busy={busyAction === "batch_rollback" || undefined}
+                onClick={() => runBatch("rollback")}
+              >
+                {batchBusyLabel("rollback", busyAction)}
               </button>
             </div>
           </div>
@@ -1139,20 +1296,24 @@ export default function PollingIdentityPage() {
               <button
                 type="button"
                 className="ra-btn"
-                disabled={busy || !ac || statusFilter !== "draft" || selected.size > 0}
-                aria-busy={busyAction === "approve-scoped"}
+                disabled={step4ApplyGuard || !ac || statusFilter !== "draft" || selected.size > 0}
+                aria-busy={busyAction === "approve_scoped" || undefined}
                 onClick={approveScopedBulk}
               >
-                Approve scoped ({loadingScope ? "…" : eligibleBulkCount})
+                {busyAction === "approve_scoped"
+                  ? "Approving scoped…"
+                  : `Approve scoped (${loadingScope ? "…" : eligibleBulkCount})`}
               </button>
               <button
                 type="button"
                 className="ra-btn ra-btn-primary"
-                disabled={busy || !ac || statusFilter !== "approved" || selected.size > 0}
-                aria-busy={busyAction === "apply-scoped"}
+                disabled={step4ApplyGuard || !ac || statusFilter !== "approved" || selected.size > 0}
+                aria-busy={busyAction === "apply_scoped" || undefined}
                 onClick={triggerAcApplyJob}
               >
-                Apply scoped ({loadingScope ? "…" : eligibleBulkCount})
+                {busyAction === "apply_scoped"
+                  ? "Applying scoped…"
+                  : `Apply scoped (${loadingScope ? "…" : eligibleBulkCount})`}
               </button>
             </div>
           </div>

@@ -644,6 +644,15 @@
 .ra-alert-warning { background: var(--ra-warning-soft); border-color: #FDE68A; color: #92400E; }
 .ra-alert-info { background: var(--ra-info-soft); border-color: #BAE6FD; color: #075985; }
 
+.pi-step4-busy-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 12px;
+}
+
 .ra-checkbox-card {
   display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
   border: 1px solid var(--ra-border); border-radius: var(--ra-radius-8);
