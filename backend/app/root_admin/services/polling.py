@@ -1,10 +1,11 @@
 """Root Admin polling services — physical stations and election booths.
 
 Schema constraints (no invented columns):
-- polling_stations: ps_id, ac_no, name, location; UNIQUE (ac_no, name)
+- polling_stations: ps_id, ac_no, name, location, village_id; UNIQUE (ac_no, name)
 - election_booths: booth_id, election_id, ac_no, booth_no(TEXT), ps_id, village_id,
   source_file, source_line
-- No station_code, address,  booth_history
+- Hierarchy: District → AC → Locality(villages) → Polling Station → Election Booth
+- No station_code, address, booth_history
 - Constituency reassignment and destructive deletion are disabled
 """
 
@@ -113,22 +114,41 @@ async def _require_village(session: AsyncSession, village_id: int, *, ac_no: int
         await session.execute(select(Villages).where(Villages.village_id == village_id))
     ).scalars().first()
     if record is None:
-        raise LookupError(f"Village village_id={village_id} was not found.")
+        raise LookupError(f"Locality village_id={village_id} was not found.")
     if ac_no is not None and int(record.ac_no) != int(ac_no):
         raise ValueError(
-            f"Village village_id={village_id} belongs to ac_no={record.ac_no}, not ac_no={ac_no}."
+            f"Locality village_id={village_id} belongs to ac_no={record.ac_no}, not ac_no={ac_no}."
         )
     return record
+
+
+def _assert_booth_locality_matches_station(
+    station: PollingStations,
+    *,
+    village_id: int | None,
+) -> None:
+    """Reject booth locality that conflicts with the station's linked locality."""
+    station_village_id = getattr(station, "village_id", None)
+    if station_village_id is None or village_id is None:
+        return
+    if int(station_village_id) != int(village_id):
+        raise ValueError(
+            f"Booth locality village_id={village_id} conflicts with polling station "
+            f"ps_id={station.ps_id} locality village_id={station_village_id}."
+        )
 
 
 def _station_item(row: Any) -> dict[str, Any]:
     location = _parse_geojson(row["location_geojson"])
     lat, lng = _coords_from_geojson(location)
+    village_id = int(row["village_id"]) if row.get("village_id") is not None else None
     return {
         "ps_id": int(row["ps_id"]),
         "ac_no": int(row["ac_no"]),
         "ac_name": row["ac_name"],
         "name": row["name"],
+        "village_id": village_id,
+        "village_name": row.get("village_name"),
         "has_coords": location is not None,
         "location": location,
         "lat": lat,
@@ -190,12 +210,15 @@ async def list_polling_stations(
             PollingStations.ps_id,
             PollingStations.ac_no,
             PollingStations.name,
+            PollingStations.village_id,
             Ac.name.label("ac_name"),
+            Villages.name.label("village_name"),
             ST_AsGeoJSON(PollingStations.location).label("location_geojson"),
             func.coalesce(booth_count_sq.c.booth_count, 0).label("booth_count"),
         )
         .select_from(PollingStations)
         .outerjoin(Ac, Ac.ac_no == PollingStations.ac_no)
+        .outerjoin(Villages, Villages.village_id == PollingStations.village_id)
         .outerjoin(booth_count_sq, booth_count_sq.c.ps_id == PollingStations.ps_id)
     )
     if filters:
@@ -238,10 +261,13 @@ async def get_polling_station(session: AsyncSession, ps_id: int) -> dict[str, An
                 PollingStations.ps_id,
                 PollingStations.ac_no,
                 PollingStations.name,
+                PollingStations.village_id,
                 Ac.name.label("ac_name"),
+                Villages.name.label("village_name"),
                 ST_AsGeoJSON(PollingStations.location).label("location_geojson"),
             )
             .outerjoin(Ac, Ac.ac_no == PollingStations.ac_no)
+            .outerjoin(Villages, Villages.village_id == PollingStations.village_id)
             .where(PollingStations.ps_id == ps_id)
         )
     ).mappings().first()
@@ -259,6 +285,7 @@ async def create_polling_station(
     name: str,
     lat: float | None = None,
     lng: float | None = None,
+    village_id: int | None = None,
 ) -> dict[str, Any]:
     await _require_ac(session, ac_no)
     cleaned = name.strip()
@@ -280,7 +307,17 @@ async def create_polling_station(
     if (lat is None) ^ (lng is None):
         raise ValueError("Both lat and lng are required to set coordinates.")
 
-    record = PollingStations(ac_no=ac_no, name=cleaned, location=location)
+    linked_village_id = None
+    if village_id is not None:
+        await _require_village(session, village_id, ac_no=ac_no)
+        linked_village_id = int(village_id)
+
+    record = PollingStations(
+        ac_no=ac_no,
+        name=cleaned,
+        location=location,
+        village_id=linked_village_id,
+    )
     session.add(record)
     await session.flush()
 
@@ -297,6 +334,7 @@ async def create_polling_station(
             "ps_id": detail["ps_id"],
             "ac_no": detail["ac_no"],
             "name": detail["name"],
+            "village_id": detail["village_id"],
             "has_coords": detail["has_coords"],
             "entity_label": f"{detail['name']} (PS-{detail['ps_id']})",
         },
@@ -315,6 +353,8 @@ async def update_polling_station(
     lat: float | None = None,
     lng: float | None = None,
     clear_location: bool = False,
+    village_id: int | None = None,
+    clear_village_id: bool = False,
 ) -> dict[str, Any]:
     record = await _require_station(session, ps_id)
     before = await get_polling_station(session, ps_id)
@@ -346,6 +386,12 @@ async def update_polling_station(
             raise ValueError("Both lat and lng are required to set coordinates.")
         record.location = _point_wkt(lat, lng)
 
+    if clear_village_id:
+        record.village_id = None
+    elif village_id is not None:
+        await _require_village(session, village_id, ac_no=int(record.ac_no))
+        record.village_id = int(village_id)
+
     # ac_no reassignment intentionally unsupported
     await session.flush()
     after = await get_polling_station(session, ps_id)
@@ -360,6 +406,7 @@ async def update_polling_station(
             "ps_id": before["ps_id"],
             "ac_no": before["ac_no"],
             "name": before["name"],
+            "village_id": before["village_id"],
             "has_coords": before["has_coords"],
             "lat": before["lat"],
             "lng": before["lng"],
@@ -368,6 +415,7 @@ async def update_polling_station(
             "ps_id": after["ps_id"],
             "ac_no": after["ac_no"],
             "name": after["name"],
+            "village_id": after["village_id"],
             "has_coords": after["has_coords"],
             "lat": after["lat"],
             "lng": after["lng"],
@@ -402,6 +450,7 @@ def _booth_item(row: Any) -> dict[str, Any]:
         "ac_no": int(row["ac_no"]),
         "ac_name": row["ac_name"],
         "booth_no": str(row["booth_no"]),
+        "booth_name": row.get("booth_name"),
         "ps_id": int(row["ps_id"]) if row["ps_id"] is not None else None,
         "station_name": row["station_name"],
         "village_id": village_id,
@@ -459,6 +508,7 @@ async def list_election_booths(
             ElectionBooths.election_id,
             ElectionBooths.ac_no,
             ElectionBooths.booth_no,
+            ElectionBooths.booth_name,
             ElectionBooths.ps_id,
             ElectionBooths.village_id,
             ElectionBooths.source_file,
@@ -505,6 +555,7 @@ async def list_election_booths(
             "booth_history_available": False,
             "booth_history_unavailable_reason": BOOTH_HISTORY_UNAVAILABLE_REASON,
             "booth_no_type": "TEXT",
+            "booth_name_available": True,
         },
     }
 
@@ -517,6 +568,7 @@ async def get_election_booth(session: AsyncSession, booth_id: int) -> dict[str, 
                 ElectionBooths.election_id,
                 ElectionBooths.ac_no,
                 ElectionBooths.booth_no,
+                ElectionBooths.booth_name,
                 ElectionBooths.ps_id,
                 ElectionBooths.village_id,
                 ElectionBooths.source_file,
@@ -549,6 +601,7 @@ async def create_election_booth(
     election_id: int,
     ac_no: int,
     booth_no: str,
+    booth_name: str | None = None,
     ps_id: int | None = None,
     village_id: int | None = None,
     source_file: str | None = None,
@@ -560,6 +613,7 @@ async def create_election_booth(
     if not cleaned_booth:
         raise ValueError("booth_no is required.")
 
+    station = None
     if ps_id is not None:
         station = await _require_station(session, ps_id)
         if int(station.ac_no) != int(ac_no):
@@ -568,6 +622,8 @@ async def create_election_booth(
             )
     if village_id is not None:
         await _require_village(session, village_id, ac_no=ac_no)
+    if station is not None:
+        _assert_booth_locality_matches_station(station, village_id=village_id)
 
     # Soft uniqueness guard for new rows (existing historical duplicates are preserved)
     existing = (
@@ -585,10 +641,12 @@ async def create_election_booth(
         )
 
     resolved_source = source_file or "root_admin_manual_entry"
+    cleaned_booth_name = booth_name.strip() if booth_name else None
     record = ElectionBooths(
         election_id=election_id,
         ac_no=ac_no,
         booth_no=cleaned_booth,
+        booth_name=cleaned_booth_name or None,
         ps_id=ps_id,
         village_id=village_id,
         source_file=resolved_source,
@@ -611,6 +669,7 @@ async def create_election_booth(
             "election_id": detail["election_id"],
             "ac_no": detail["ac_no"],
             "booth_no": detail["booth_no"],
+            "booth_name": detail.get("booth_name"),
             "ps_id": detail["ps_id"],
             "village_id": detail["village_id"],
             "entity_label": f"Booth {detail['booth_no']} (AC {detail['ac_no']})",
@@ -626,6 +685,8 @@ async def update_election_booth(
     *,
     acting_root_admin: dict[str, Any],
     booth_id: int,
+    booth_name: str | None = None,
+    clear_booth_name: bool = False,
     ps_id: int | None = None,
     clear_ps_id: bool = False,
     village_id: int | None = None,
@@ -639,6 +700,11 @@ async def update_election_booth(
 
     before = await get_election_booth(session, booth_id)
     assert before is not None
+
+    if clear_booth_name:
+        record.booth_name = None
+    elif booth_name is not None:
+        record.booth_name = booth_name.strip() or None
 
     if clear_ps_id:
         record.ps_id = None
@@ -657,6 +723,17 @@ async def update_election_booth(
         await _require_village(session, village_id, ac_no=int(record.ac_no))
         record.village_id = village_id
 
+    effective_ps_id = None if clear_ps_id else (ps_id if ps_id is not None else record.ps_id)
+    effective_village_id = (
+        None if clear_village_id else (village_id if village_id is not None else record.village_id)
+    )
+    if effective_ps_id is not None:
+        station = await _require_station(session, int(effective_ps_id))
+        _assert_booth_locality_matches_station(
+            station,
+            village_id=int(effective_village_id) if effective_village_id is not None else None,
+        )
+
     await session.flush()
     after = await get_election_booth(session, booth_id)
     assert after is not None
@@ -668,11 +745,13 @@ async def update_election_booth(
         entity_id=booth_id,
         previous_value={
             "booth_id": before["booth_id"],
+            "booth_name": before.get("booth_name"),
             "ps_id": before["ps_id"],
             "village_id": before["village_id"],
         },
         updated_value={
             "booth_id": after["booth_id"],
+            "booth_name": after.get("booth_name"),
             "ps_id": after["ps_id"],
             "village_id": after["village_id"],
             "entity_label": f"Booth {after['booth_no']} (AC {after['ac_no']})",

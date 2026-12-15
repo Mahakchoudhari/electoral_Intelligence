@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .graphql import graphql_router
 from .agent_router import agent_router
 from .root_admin import router as root_admin_router
+from .root_admin.services.gis_integrity.worker import IntegrityWorker
 
 logger = logging.getLogger("electoral_intelligence.api")
 
@@ -59,12 +60,24 @@ async def lifespan(application: FastAPI):
             await runtime.dispose()
             raise
         application.state.database_runtime = runtime
+        # Production and Docker default to external dedicated worker; opt in explicitly for local dev.
+        embedded = os.getenv("GIS_EMBEDDED_WORKER", "false").strip().lower() in ("1", "true", "yes")
+        application.state.gis_embedded_worker = embedded
+        if embedded:
+            application.state.gis_integrity_worker = IntegrityWorker(runtime)
+            application.state.gis_integrity_worker.start()
+        else:
+            application.state.gis_integrity_worker = None
     else:
         application.state.database_runtime = None
+        application.state.gis_integrity_worker = None
+        application.state.gis_embedded_worker = False
     try:
         yield
     finally:
         if application.state.database_runtime is not None:
+            if application.state.gis_integrity_worker is not None:
+                await application.state.gis_integrity_worker.stop()
             await application.state.database_runtime.dispose()
 
 
@@ -538,7 +551,10 @@ async def root():
 
 @app.get("/health", tags=["Health"])
 async def health_check(request: Request):
-    payload: dict[str, Any] = {"status": "ok"}
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "gis_worker_mode": "embedded" if getattr(request.app.state, "gis_embedded_worker", False) else "external",
+    }
     runtime = getattr(request.app.state, "database_runtime", None)
     if runtime is not None:
         payload["database_pool"] = runtime.pool_status()

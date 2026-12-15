@@ -28,6 +28,7 @@ export async function requestJson(url, options = {}, { networkErrorMessage, auth
       body,
     });
   } catch (err) {
+    if (err?.name === "AbortError") throw err;
     if (networkErrorMessage) {
       throw new Error(networkErrorMessage, { cause: err });
     }

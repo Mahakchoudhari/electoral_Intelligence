@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import DataTable from "../../components/DataTable.jsx";
+import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import FilterBar from "../../components/FilterBar.jsx";
 import FormDrawer from "../../components/FormDrawer.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { useServerPagination } from "../../hooks/useServerPagination.js";
 import { validateGeoJsonGeometry } from "../../services/geometryValidation.js";
-import { fetchCatalogPages } from "../../services/api/pagination.js";
 import {
   importBoundariesGeoJson,
+  deleteBoundary,
+  bulkDeleteBoundaries,
   listBoundaries,
-  listConstituencies,
+  listConstituencyOptions,
   saveBoundary,
 } from "../../services/rootAdminApi.js";
 
@@ -76,10 +78,15 @@ export default function BoundariesPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [selection, setSelection] = useState({ rows: null, ids: new Set() });
+  const [bulkTargets, setBulkTargets] = useState([]);
 
   useEffect(() => {
     let active = true;
-    fetchCatalogPages(listConstituencies, {})
+    listConstituencyOptions()
       .then((data) => {
         if (active) setAcs(data.items || []);
       })
@@ -130,6 +137,19 @@ export default function BoundariesPage() {
         is_valid: b.is_valid,
       })),
   });
+
+  // Selection belongs to the loaded page; a refresh or page/filter change clears it.
+  const selectedIds = selection.rows === rows && !loading ? selection.ids : new Set();
+  const toggleRow = (objectid) => {
+    const ids = new Set(selectedIds);
+    if (ids.has(objectid)) ids.delete(objectid);
+    else ids.add(objectid);
+    setSelection({ rows, ids });
+  };
+  const toggleAll = () => {
+    const allSelected = rows.every((row) => selectedIds.has(row.objectid));
+    setSelection({ rows, ids: new Set(allSelected ? [] : rows.map((row) => row.objectid)) });
+  };
 
   const resetFilters = () => {
     setSearch("");
@@ -218,6 +238,31 @@ export default function BoundariesPage() {
     }
   };
 
+  const handleDelete = async () => {
+    if ((!deleteTarget && !bulkTargets.length) || deleting) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const count = bulkTargets.length || 1;
+      if (bulkTargets.length) {
+        await bulkDeleteBoundaries(bulkTargets);
+        pushToast(`Deleted ${count} boundary parcels.`);
+      } else {
+        await deleteBoundary(deleteTarget.objectid, deleteTarget.version_no ?? 0);
+        pushToast(`Deleted boundary #${deleteTarget.objectid} · ${deleteTarget.name}`);
+      }
+      setDeleteTarget(null);
+      setBulkTargets([]);
+      setSelection({ rows: null, ids: new Set() });
+      if (rows.length === count && page > 1) setPage(page - 1);
+      else reload();
+    } catch (err) {
+      setDeleteError(err?.message || "Failed to delete boundary.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const columns = [
     {
       key: "objectid",
@@ -274,9 +319,19 @@ export default function BoundariesPage() {
       key: "actions",
       label: "Actions",
       render: (r) => (
-        <Link to={`/root-admin/geography/boundaries/${r.objectid}/edit`} className="ra-btn ra-btn-sm ra-btn-primary">
-          Open GIS Editor
-        </Link>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <Link to={`/root-admin/geography/boundaries/${r.objectid}/edit`} className="ra-btn ra-btn-sm ra-btn-primary">
+            Open GIS Editor
+          </Link>
+          <button
+            type="button"
+            className="ra-btn ra-btn-sm ra-btn-danger"
+            aria-label={`Delete boundary ${r.name} (#${r.objectid})`}
+            onClick={() => { setDeleteError(""); setDeleteTarget(r); }}
+          >
+            Delete
+          </button>
+        </div>
       ),
     },
   ];
@@ -355,6 +410,24 @@ export default function BoundariesPage() {
         columns={columns}
         rows={rows}
         getRowId={(r) => r.objectid}
+        selectable
+        selectedIds={selectedIds}
+        onToggleRow={toggleRow}
+        onToggleAll={toggleAll}
+        onClearSelection={() => setSelection({ rows, ids: new Set() })}
+        bulkActions={
+          <button
+            type="button"
+            className="ra-btn ra-btn-sm ra-btn-danger"
+            disabled={deleting || !selectedIds.size}
+            onClick={() => {
+              setDeleteError("");
+              setBulkTargets(rows.filter((row) => selectedIds.has(row.objectid)));
+            }}
+          >
+            Delete selected ({selectedIds.size})
+          </button>
+        }
         loading={loading}
         error={error}
         onRetry={reload}
@@ -365,6 +438,19 @@ export default function BoundariesPage() {
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
       />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget) || bulkTargets.length > 0}
+        title={bulkTargets.length ? "Delete Selected Boundary Parcels" : "Delete Boundary Parcel"}
+        message={`Permanently delete ${bulkTargets.length ? `${bulkTargets.length} selected boundary parcels` : `${deleteTarget?.name} (#${deleteTarget?.objectid})`} and their version history and boundary links? This cannot be undone in the editor. Linked villages are kept.`}
+        confirmLabel={bulkTargets.length ? `Delete ${bulkTargets.length} Boundaries` : "Delete Boundary"}
+        tone="danger"
+        busy={deleting}
+        onConfirm={handleDelete}
+        onCancel={() => { setDeleteTarget(null); setBulkTargets([]); }}
+      >
+        {deleteError && <p role="alert" style={{ color: "var(--ra-danger)" }}>{deleteError}</p>}
+      </ConfirmDialog>
 
       <FormDrawer
         open={drawerOpen}

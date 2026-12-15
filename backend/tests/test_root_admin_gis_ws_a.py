@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import importlib
+import asyncio
 import secrets
 import sys
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from electoral_db.auth import ROOT_ADMIN_TOKEN_ISSUER, encode_jwt_hs256
 from fastapi.testclient import TestClient
@@ -151,6 +153,28 @@ class RootAdminGisWsAContractTests(unittest.TestCase):
         )
         return {"Authorization": f"Bearer {token}"}
 
+    def test_editor_catalogs_are_metadata_only_and_one_query(self) -> None:
+        session = AsyncMock()
+        result = MagicMock()
+        result.mappings.return_value.one.return_value = {
+            "acs": [{"ac_no": 6, "name": "Example"}], "allBoundaries": [], "villages": [],
+        }
+        session.execute.return_value = result
+        catalogs = asyncio.run(self.gis_svc.editor_catalogs(session, 6))
+        self.assertEqual(catalogs["acs"][0]["ac_no"], 6)
+        session.execute.assert_awaited_once()
+        self.assertNotIn("gis_object", str(session.execute.call_args.args[0]))
+
+    def test_editor_catalog_route_precedes_objectid_route(self) -> None:
+        with patch.object(self.gis_svc, "editor_catalogs", new=AsyncMock(
+            return_value={"acs": [], "allBoundaries": [], "villages": []}
+        )) as catalogs:
+            response = self.client.get(
+                "/api/root-admin/boundaries/editor-catalogs?ac_no=6", headers=self._root_headers(),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            catalogs.assert_awaited_once()
+
     def test_write_endpoints_are_not_501(self) -> None:
         create = self.client.post(
             "/api/root-admin/boundaries",
@@ -173,6 +197,133 @@ class RootAdminGisWsAContractTests(unittest.TestCase):
         self.assertIn(create.status_code, (400, 422))
         self.assertIn(patch.status_code, (400, 409, 422))
         self.assertIn(validate.status_code, (400, 422))
+
+    def test_bulk_delete_route_and_validation(self) -> None:
+        items = [
+            {"objectid": 9001, "expected_version_no": 2},
+            {"objectid": 9002, "expected_version_no": 0},
+        ]
+        with patch.object(self.gis_svc, "bulk_delete_boundaries", new=AsyncMock(
+            return_value={"deleted_count": 2, "objectids": [9001, 9002]}
+        )) as delete:
+            response = self.client.post(
+                "/api/root-admin/boundaries/bulk-delete",
+                headers=self._root_headers(), json={"boundaries": items},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["deleted_count"], 2)
+            self.assertEqual(delete.call_args.kwargs["boundaries"], items)
+            for invalid in ([], [items[0], items[0]], items * 51,
+                            [{"objectid": 9001, "expected_version_no": -1}],
+                            [{"objectid": 9001}]):
+                response = self.client.post(
+                    "/api/root-admin/boundaries/bulk-delete",
+                    headers=self._root_headers(), json={"boundaries": invalid},
+                )
+                self.assertEqual(response.status_code, 422)
+            self.assertEqual(delete.await_count, 1)
+
+    def test_bulk_delete_commits_once_and_rolls_back_on_failure(self) -> None:
+        from sqlalchemy.dialects import postgresql
+        items = [{"objectid": i, "expected_version_no": 2} for i in range(1, 101)]
+        for case in ("valid", "stale", "missing", "audit_failure"):
+            with self.subTest(case=case):
+                session = AsyncMock()
+                rows = [{"objectid": i, "version_no": 3 if case == "stale" else 2}
+                        for i in range(1, 101)]
+                if case == "missing":
+                    rows.pop()
+                loaded = MagicMock()
+                loaded.mappings.return_value.all.return_value = rows
+                session.execute.side_effect = [loaded,
+                    RuntimeError("audit unavailable") if case == "audit_failure" else MagicMock()]
+                call = self.gis_svc.bulk_delete_boundaries(
+                    session, acting_root_admin=ROOT_IDENTITY, boundaries=items,
+                )
+                if case == "valid":
+                    response = asyncio.run(call)
+                    self.assertEqual(response["deleted_count"], 100)
+                    self.assertEqual(session.execute.await_count, 2)
+                    session.commit.assert_awaited_once()
+                    session.rollback.assert_not_awaited()
+                    audit = session.execute.call_args_list[-1].args[0].compile(dialect=postgresql.dialect())
+                    sql = str(audit)
+                    self.assertIn("INSERT INTO root_admin_audit_logs", sql)
+                    self.assertIn("DELETE FROM village_boundaries", sql)
+                    self.assertIn("ST_AsGeoJSON", sql)
+                    self.assertIn("json_build_object", sql)
+                    self.assertNotIn("ST_Area", sql)
+                else:
+                    error = {"stale": self.gis_svc.GisConflictError, "missing": LookupError,
+                             "audit_failure": RuntimeError}[case]
+                    with self.assertRaises(error):
+                        asyncio.run(call)
+                    session.commit.assert_not_awaited()
+                    session.rollback.assert_awaited_once()
+                    if case in ("stale", "missing"):
+                        self.assertEqual(session.execute.await_count, 1)
+
+    def test_delete_boundary_route_and_validation(self) -> None:
+        with patch.object(self.gis_svc, "delete_boundary", new=AsyncMock(
+            return_value={"objectid": 9001, "deleted": True}
+        )) as delete:
+            response = self.client.delete(
+                "/api/root-admin/boundaries/9001?expected_version_no=2",
+                headers=self._root_headers(),
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["deleted"])
+            self.assertEqual(delete.call_args.kwargs["expected_version_no"], 2)
+            for query in ("", "?expected_version_no=-1"):
+                invalid = self.client.delete(
+                    f"/api/root-admin/boundaries/9001{query}",
+                    headers=self._root_headers(),
+                )
+                self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(delete.await_count, 1)
+
+    def test_delete_boundary_error_mapping(self) -> None:
+        for exc, status in (
+            (LookupError("missing"), 404),
+            (self.gis_svc.GisConflictError("stale"), 409),
+        ):
+            with patch.object(self.gis_svc, "delete_boundary", new=AsyncMock(side_effect=exc)):
+                response = self.client.delete(
+                    "/api/root-admin/boundaries/9001?expected_version_no=2",
+                    headers=self._root_headers(),
+                )
+                self.assertEqual(response.status_code, status)
+
+    def test_delete_service_audits_before_commit_and_rejects_stale_version(self) -> None:
+        session = AsyncMock()
+        boundary = object()
+        result = MagicMock()
+        result.scalars.return_value.first.return_value = boundary
+        session.execute.return_value = result
+        snapshot = {"objectid": 9001, "name": "Test parcel", "gis_object": TINY_MULTIPOLYGON}
+        with (
+            patch.object(self.gis_svc, "_assert_expected_version", new=AsyncMock()) as version,
+            patch.object(self.gis_svc, "_snapshot_dict", new=AsyncMock(return_value=snapshot)),
+            patch.object(self.gis_svc, "record_admin_audit", new=AsyncMock()) as audit,
+        ):
+            response = asyncio.run(self.gis_svc.delete_boundary(
+                session, acting_root_admin=ROOT_IDENTITY, objectid=9001, expected_version_no=2,
+            ))
+            self.assertTrue(response["deleted"])
+            self.assertEqual(audit.call_args.kwargs["previous_value"], snapshot)
+            self.assertEqual(audit.call_args.kwargs["action"], "GIS_BOUNDARY_DELETE")
+            session.delete.assert_awaited_once_with(boundary)
+            session.commit.assert_awaited_once()
+            session.reset_mock()
+            audit.reset_mock()
+            version.side_effect = self.gis_svc.GisConflictError("stale")
+            with self.assertRaises(self.gis_svc.GisConflictError):
+                asyncio.run(self.gis_svc.delete_boundary(
+                    session, acting_root_admin=ROOT_IDENTITY, objectid=9001, expected_version_no=1,
+                ))
+            session.delete.assert_not_awaited()
+            session.commit.assert_not_awaited()
+            audit.assert_not_awaited()
 
     def test_create_accepts_gis_object_alias(self) -> None:
         fake = {
@@ -204,6 +355,77 @@ class RootAdminGisWsAContractTests(unittest.TestCase):
         mocked.assert_awaited()
         kwargs = mocked.await_args.kwargs
         self.assertEqual(kwargs["geometry"]["type"], "MultiPolygon")
+
+    def test_patch_accepts_ac_reassignment_without_geometry(self) -> None:
+        with patch.object(self.gis_svc, "update_boundary", new=AsyncMock(
+            return_value={"boundary": {"objectid": 2128, "ac_no": 5}}
+        )) as update:
+            response = self.client.patch(
+                "/api/root-admin/boundaries/2128", headers=self._root_headers(),
+                json={"expected_version_no": 0, "ac_no": 5, "reason": "Verified constituency"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(update.call_args.kwargs["ac_no"], 5)
+            self.assertIsNone(update.call_args.kwargs["geometry"])
+            invalid = self.client.patch(
+                "/api/root-admin/boundaries/2128", headers=self._root_headers(),
+                json={"expected_version_no": 0, "ac_no": -1},
+            )
+            self.assertEqual(invalid.status_code, 422)
+
+    def test_ac_reassignment_preserves_geometry_and_records_history(self) -> None:
+        for village_id in (None, 123):
+            boundary = SimpleNamespace(
+                objectid=2128, ac_no=6, district_code=100, village_id=2711,
+                gis_object=TINY_MULTIPOLYGON,
+            )
+            session = AsyncMock()
+            before = {"ac_no": 6, "district_code": 100, "village_id": 2711}
+            after = {"ac_no": 5, "district_code": 101, "village_id": village_id}
+            with (
+                patch.object(self.gis_svc, "_load_boundary_row", new=AsyncMock(return_value=boundary)),
+                patch.object(self.gis_svc, "_assert_expected_version", new=AsyncMock(return_value=0)),
+                patch.object(self.gis_svc, "_resolve_fk_context", new=AsyncMock(return_value=(101, village_id))) as resolve,
+                patch.object(self.gis_svc, "_snapshot_dict", new=AsyncMock(side_effect=[before, after])),
+                patch.object(self.gis_svc, "_ensure_legacy_baseline", new=AsyncMock()) as baseline,
+                patch.object(self.gis_svc, "_current_version_no", new=AsyncMock(return_value=1)),
+                patch.object(self.gis_svc, "_insert_version", new=AsyncMock()) as history,
+                patch.object(self.gis_svc, "record_admin_audit", new=AsyncMock()) as audit,
+                patch.object(self.gis_svc, "get_boundary", new=AsyncMock(return_value={"boundary": after})),
+            ):
+                asyncio.run(self.gis_svc.update_boundary(
+                    session, acting_root_admin=ROOT_IDENTITY, objectid=2128,
+                    expected_version_no=0, ac_no=5, village_id=village_id,
+                    reason="Verified constituency",
+                ))
+                self.assertEqual(boundary.ac_no, 5)
+                self.assertEqual(boundary.district_code, 101)
+                self.assertEqual(boundary.village_id, village_id)
+                self.assertIs(boundary.gis_object, TINY_MULTIPOLYGON)
+                self.assertEqual(resolve.call_args_list[0].kwargs["village_id"], village_id)
+                baseline.assert_awaited_once()
+                history.assert_awaited_once()
+                self.assertEqual(audit.call_args.kwargs["previous_value"]["ac_no"], 6)
+                self.assertEqual(audit.call_args.kwargs["updated_value"]["ac_no"], 5)
+                session.commit.assert_awaited_once()
+
+    def test_ac_reassignment_requires_reason_and_rejects_invalid_village(self) -> None:
+        boundary = SimpleNamespace(ac_no=6, district_code=100, village_id=2711)
+        session = AsyncMock()
+        with (
+            patch.object(self.gis_svc, "_load_boundary_row", new=AsyncMock(return_value=boundary)),
+            patch.object(self.gis_svc, "_resolve_fk_context", new=AsyncMock(
+                side_effect=self.gis_svc.GisValidationError("Village belongs to another AC")
+            )),
+        ):
+            for reason in (None, "   ", "Verified constituency"):
+                with self.assertRaises(self.gis_svc.GisValidationError):
+                    asyncio.run(self.gis_svc.update_boundary(
+                        session, acting_root_admin=ROOT_IDENTITY, objectid=2128,
+                        expected_version_no=0, ac_no=5, village_id=2711, reason=reason,
+                    ))
+            self.assertEqual(boundary.ac_no, 6)
+            session.commit.assert_not_awaited()
 
     def test_patch_requires_expected_version_no(self) -> None:
         res = self.client.patch(

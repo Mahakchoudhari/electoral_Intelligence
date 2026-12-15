@@ -1,0 +1,702 @@
+"""Execute polling_identity_jobs: AC scan → draft proposals, or AC-wide apply (worker)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text as sa_text
+
+from .ai import parse_with_ai
+from .audit import scan_ac
+from .common import one, rows
+from ..audit import record_admin_audit
+from .corrections import (
+    apply_one_approved_proposal,
+    approve_all_drafts_for_ac,
+    count_proposals_for_apply,
+    insert_draft_proposal,
+)
+from .parser import normalize_token
+from .queue import PostgresIdentityQueue, get_identity_queue
+
+logger = logging.getLogger("electoral_intelligence.polling_identity_jobs")
+
+HIGH_CONF = 0.75
+
+
+@asynccontextmanager
+async def _identity_db_session(runtime, db_sem: asyncio.Semaphore | None):
+    if db_sem is None:
+        async with runtime.transaction() as session:
+            yield session
+    else:
+        async with db_sem:
+            async with runtime.transaction() as session:
+                yield session
+
+
+async def _booths_for_station(session, ps_id: int) -> list[dict[str, Any]]:
+    found = await rows(
+        session,
+        """
+        SELECT booth_id, booth_no, booth_name, village_id, election_id
+        FROM public.election_booths
+        WHERE ps_id = :pid
+        ORDER BY election_id DESC, booth_id
+        """,
+        pid=ps_id,
+    )
+    return [dict(r) for r in found]
+
+
+async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int) -> dict[str, Any] | None:
+    return await one(
+        session,
+        """
+        SELECT ps_id, name FROM public.polling_stations
+        WHERE ac_no = :ac AND name = :name AND ps_id <> :pid
+        LIMIT 1
+        """,
+        ac=ac_no,
+        name=name,
+        pid=exclude_ps_id,
+    )
+
+
+def _finding_needs_ai(finding: dict[str, Any], ai_mode: str) -> bool:
+    if ai_mode == "deterministic":
+        return False
+    if ai_mode == "full_ai":
+        return True
+    parse = finding.get("parse") or {}
+    conf = float(parse.get("confidence") or 0)
+    ambiguous = bool(parse.get("ambiguous"))
+    return ambiguous or conf < HIGH_CONF
+
+
+async def resolve_finding_with_ai(
+    finding: dict[str, Any],
+    *,
+    ai_mode: str,
+    ai_provider: str | None,
+    ai_model: str | None,
+) -> Any | None:
+    """Call Gemini/OpenAI outside any DB transaction (Neon idle-in-txn timeout is 5min)."""
+    if not _finding_needs_ai(finding, ai_mode):
+        return None
+    return await parse_with_ai(
+        station_name=finding["station_name"],
+        booth_no=str(finding["sample_booth_no"]) if finding.get("sample_booth_no") is not None else None,
+        village_name=finding.get("village_name"),
+        village_id=finding.get("village_id"),
+        ac_no=finding.get("ac_no"),
+        provider=ai_provider,
+        model=ai_model,
+    )
+
+
+async def draft_proposals_for_finding(
+    session,
+    *,
+    job_id: UUID,
+    finding: dict[str, Any],
+    created_by: int,
+    ai_mode: str,
+    ai_provider: str | None,
+    ai_model: str | None,
+    ai_out: Any | None = None,
+    skip_ai: bool = False,
+) -> list[dict[str, Any]]:
+    """Turn one audit finding into zero-or-more draft proposals.
+
+    Prefer resolving AI via ``resolve_finding_with_ai`` *before* opening a DB
+    transaction, then pass ``ai_out=...`` with ``skip_ai=True``.
+    """
+    parse = finding.get("parse") or {}
+    conf = float(parse.get("confidence") or 0)
+    source = "deterministic"
+    station_name = parse.get("station_name")
+    booth_name = parse.get("booth_name")
+    locality_type = parse.get("locality_type")
+    rationale = parse.get("rationale") or ""
+    evidence = dict(parse.get("evidence") or {})
+    evidence["finding"] = {
+        "ps_id": finding["ps_id"],
+        "has_room_token": finding.get("has_room_token"),
+        "village_in_name": finding.get("village_in_name"),
+    }
+
+    if not skip_ai and ai_out is None:
+        ai_out = await resolve_finding_with_ai(
+            finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model
+        )
+    if ai_out is not None:
+        source = "ai"
+        station_name = ai_out.station_name or station_name
+        booth_name = ai_out.booth_name or booth_name
+        if ai_out.locality_type:
+            locality_type = ai_out.locality_type
+        conf = float(ai_out.confidence)
+        rationale = ai_out.rationale or rationale
+        evidence["ai"] = ai_out.model_dump()
+
+    created: list[dict[str, Any]] = []
+    ps_id = finding["ps_id"]
+    ac_no = int(finding["ac_no"])
+    original = (finding["station_name"] or "").strip()
+
+    if station_name and normalize_token(station_name) != normalize_token(original):
+        clash = await _name_collision(session, ac_no=ac_no, name=station_name.strip(), exclude_ps_id=ps_id)
+        preview = {
+            "before_station_name": original,
+            "after_station_name": station_name.strip(),
+            "collision_ps_id": int(clash["ps_id"]) if clash else None,
+        }
+        if clash:
+            # Keep as draft with collision flag — human decides; do not invent merge apply in v1
+            prop = await insert_draft_proposal(
+                session,
+                job_id=job_id,
+                ac_no=ac_no,
+                kind="normalize_station_name",
+                created_by=created_by,
+                confidence=min(conf, 0.55),
+                source=source,
+                evidence={**evidence, "collision": serialize_safe(clash)},
+                preview=preview,
+                reason=f"Name collision with ps_id={clash['ps_id']}; human review required. {rationale}"[:2000],
+                ps_id=ps_id,
+                village_id=finding.get("village_id"),
+            )
+        else:
+            prop = await insert_draft_proposal(
+                session,
+                job_id=job_id,
+                ac_no=ac_no,
+                kind="normalize_station_name",
+                created_by=created_by,
+                confidence=conf,
+                source=source,
+                evidence=evidence,
+                preview=preview,
+                reason=rationale[:2000],
+                ps_id=ps_id,
+                village_id=finding.get("village_id"),
+            )
+        created.append(prop)
+
+    booths = await _booths_for_station(session, ps_id)
+    if booth_name and booths:
+        for booth in booths:
+            if booth.get("booth_name") and normalize_token(booth["booth_name"]) == normalize_token(booth_name):
+                continue
+            prop = await insert_draft_proposal(
+                session,
+                job_id=job_id,
+                ac_no=ac_no,
+                kind="set_booth_name",
+                created_by=created_by,
+                confidence=conf,
+                source=source,
+                evidence=evidence,
+                preview={
+                    "before_booth_name": booth.get("booth_name"),
+                    "after_booth_name": booth_name,
+                    "booth_no": booth["booth_no"],  # informational only; apply forbids mutation
+                },
+                reason=rationale[:2000],
+                ps_id=ps_id,
+                booth_id=int(booth["booth_id"]),
+                village_id=finding.get("village_id"),
+            )
+            created.append(prop)
+    elif booth_name and finding.get("sample_booth_id"):
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="set_booth_name",
+            created_by=created_by,
+            confidence=conf,
+            source=source,
+            evidence=evidence,
+            preview={
+                "before_booth_name": finding.get("sample_booth_name"),
+                "after_booth_name": booth_name,
+                "booth_no": finding.get("sample_booth_no"),
+            },
+            reason=rationale[:2000],
+            ps_id=ps_id,
+            booth_id=int(finding["sample_booth_id"]),
+            village_id=finding.get("village_id"),
+        )
+        created.append(prop)
+
+    # Locality type: unknown → village when evidence clear
+    if (
+        finding.get("village_id")
+        and locality_type == "village"
+        and (finding.get("locality_type") or "unknown") == "unknown"
+        and conf >= HIGH_CONF
+    ):
+        prop = await insert_draft_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            kind="set_locality_type",
+            created_by=created_by,
+            confidence=conf,
+            source=source,
+            evidence=evidence,
+            preview={
+                "before_locality_type": finding.get("locality_type") or "unknown",
+                "after_locality_type": "village",
+                "village_name": finding.get("village_name"),
+            },
+            reason=rationale[:2000] or "Rural village evidence from compound name parse",
+            ps_id=ps_id,
+            village_id=int(finding["village_id"]),
+        )
+        created.append(prop)
+
+    return created
+
+
+def serialize_safe(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: (str(v) if hasattr(v, "hex") else v) for k, v in row.items()}
+
+
+def _ac_targets_from_job(job: dict[str, Any]) -> list[int] | None:
+    """Return AC list when scope is ac; None means district and needs a DB lookup."""
+    scope = job.get("scope_type") or "ac"
+    if scope == "ac":
+        if not job.get("ac_no"):
+            raise ValueError("ac_no required for AC identity job")
+        return [int(job["ac_no"])]
+    if scope == "district":
+        return None
+    raise ValueError(f"unsupported scope_type {scope}")
+
+
+async def run_identity_job(
+    session,
+    job: dict[str, Any],
+    *,
+    queue: PostgresIdentityQueue | None = None,
+    progress_cb=None,
+) -> dict[str, Any]:
+    """
+    Scan AC (or district children later) and insert draft proposals.
+    Does not approve or apply. Identity handlers never touch geometry.
+
+    Prefer ``execute_claimed_job`` for worker runs — it uses short transactions
+    so Neon idle-in-transaction timeout cannot kill Full AI jobs.
+    """
+    queue = queue or get_identity_queue()
+    job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
+    lease_id = job.get("lease_id")
+    fencing = int(job.get("fencing_token") or 0)
+    created_by = int(job["requested_by"])
+    ai_mode = job.get("ai_mode") or "hybrid"
+    ai_provider = job.get("ai_provider")
+    ai_model = job.get("ai_model")
+
+    async def _progress(pct: int, phase: str) -> None:
+        if progress_cb:
+            await progress_cb(pct, phase)
+        elif lease_id is not None:
+            await queue.report_progress(
+                session,
+                job_id=job_id,
+                lease_id=lease_id if isinstance(lease_id, UUID) else UUID(str(lease_id)),
+                fencing_token=fencing,
+                progress=pct,
+                phase=phase,
+            )
+
+    ac_targets = _ac_targets_from_job(job)
+    if ac_targets is None:
+        district_code = job.get("district_code")
+        if not district_code:
+            raise ValueError("district_code required for district identity job")
+        ac_rows = await rows(
+            session,
+            "SELECT ac_no FROM public.ac WHERE district_code = :dc ORDER BY ac_no",
+            dc=int(district_code),
+        )
+        ac_targets = [int(r["ac_no"]) for r in ac_rows]
+
+    await _progress(5, f"Scanning {len(ac_targets)} AC(s)")
+    all_proposals: list[str] = []
+    findings_total = 0
+    for idx, ac_no in enumerate(ac_targets):
+        findings = await scan_ac(session, ac_no=ac_no)
+        findings_total += len(findings)
+        for f_idx, finding in enumerate(findings):
+            props = await draft_proposals_for_finding(
+                session,
+                job_id=job_id,
+                finding=finding,
+                created_by=created_by,
+                ai_mode=ai_mode,
+                ai_provider=ai_provider,
+                ai_model=ai_model,
+            )
+            all_proposals.extend(str(p["proposal_id"]) for p in props if p)
+            if progress_cb or lease_id:
+                pct = 5 + int(90 * ((idx + (f_idx + 1) / max(1, len(findings))) / max(1, len(ac_targets))))
+                await _progress(min(95, pct), f"AC {ac_no}: drafted {len(all_proposals)} proposals")
+
+    result = {
+        "ac_nos": ac_targets,
+        "findings": findings_total,
+        "proposals_drafted": len(all_proposals),
+        "proposal_ids": all_proposals[:500],
+    }
+    await _progress(100, "Identity scan complete")
+    return result
+
+
+async def execute_claimed_job(
+    runtime,
+    job: dict[str, Any],
+    *,
+    queue: PostgresIdentityQueue | None = None,
+    lease_seconds: int = 90,
+    heartbeat_seconds: float = 15.0,
+    db_sem: asyncio.Semaphore | None = None,
+) -> None:
+    """Full lease lifecycle for a claimed polling_identity job (worker entry).
+
+    Uses short DB transactions per finding. AI HTTP calls run outside transactions
+    so Neon's 5-minute idle_in_transaction_session_timeout cannot abort the job.
+    """
+    from ..gis_integrity.queue import JobCancelledError, LeaseLostError
+
+    payload = job.get("payload") or {}
+    if payload.get("op") == "apply_ac":
+        await _execute_apply_ac_job(
+            runtime,
+            job,
+            queue=queue,
+            lease_seconds=lease_seconds,
+            heartbeat_seconds=heartbeat_seconds,
+            db_sem=db_sem,
+        )
+        return
+
+    queue = queue or get_identity_queue()
+    job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
+    lease_id = job["lease_id"] if isinstance(job["lease_id"], UUID) else UUID(str(job["lease_id"]))
+    fencing = int(job["fencing_token"])
+    created_by = int(job["requested_by"])
+    ai_mode = job.get("ai_mode") or "hybrid"
+    ai_provider = job.get("ai_provider")
+    ai_model = job.get("ai_model")
+    cancel_ev = asyncio.Event()
+
+    def _check_cancel() -> None:
+        if cancel_ev.is_set():
+            raise JobCancelledError(f"Cancellation requested on polling_identity_job {job_id}")
+
+    async def _beat_loop() -> None:
+        interval = max(5.0, min(float(heartbeat_seconds), float(lease_seconds) / 3.0))
+        while True:
+            try:
+                async with _identity_db_session(runtime, db_sem) as session:
+                    await queue.heartbeat(
+                        session,
+                        job_id=job_id,
+                        lease_id=lease_id,
+                        fencing_token=fencing,
+                        lease_seconds=lease_seconds,
+                    )
+            except JobCancelledError:
+                cancel_ev.set()
+                return
+            except LeaseLostError:
+                return
+            except Exception:
+                logger.warning("Identity job heartbeat failed for %s", job_id, exc_info=True)
+                return
+            await asyncio.sleep(interval)
+
+    async def progress_cb(pct: int, phase: str) -> None:
+        _check_cancel()
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.report_progress(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                progress=pct,
+                phase=phase,
+                lease_seconds=lease_seconds,
+            )
+
+    beat = asyncio.create_task(_beat_loop(), name=f"identity-lease-{job_id}")
+    try:
+        await progress_cb(3, "Identity worker started")
+        ac_targets = _ac_targets_from_job(job)
+        if ac_targets is None:
+            async with _identity_db_session(runtime, db_sem) as session:
+                district_code = job.get("district_code")
+                if not district_code:
+                    raise ValueError("district_code required for district identity job")
+                ac_rows = await rows(
+                    session,
+                    "SELECT ac_no FROM public.ac WHERE district_code = :dc ORDER BY ac_no",
+                    dc=int(district_code),
+                )
+                ac_targets = [int(r["ac_no"]) for r in ac_rows]
+        async with _identity_db_session(runtime, db_sem) as session:
+            cleared = await session.execute(
+                sa_text(
+                    """
+                    DELETE FROM public.polling_identity_proposals
+                    WHERE job_id = :jid AND status = 'draft'
+                    """
+                ),
+                {"jid": job_id},
+            )
+            cleared_n = cleared.rowcount or 0
+        findings_by_ac: dict[int, list[dict[str, Any]]] = {}
+        for ac_no in ac_targets:
+            _check_cancel()
+            async with _identity_db_session(runtime, db_sem) as session:
+                findings_by_ac[ac_no] = await scan_ac(session, ac_no=ac_no)
+            await progress_cb(
+                5,
+                f"Scanned AC {ac_no} ({len(findings_by_ac[ac_no])} findings)",
+            )
+        phase0 = f"Scanning {len(ac_targets)} AC(s)"
+        if cleared_n:
+            phase0 = f"Cleared {cleared_n} draft(s); {phase0}"
+        await progress_cb(5, phase0)
+
+        all_proposals: list[str] = []
+        findings_total = sum(len(v) for v in findings_by_ac.values())
+        processed = 0
+        for ac_no in ac_targets:
+            findings = findings_by_ac[ac_no]
+            for finding in findings:
+                _check_cancel()
+                ai_out = await resolve_finding_with_ai(
+                    finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model
+                )
+                async with _identity_db_session(runtime, db_sem) as session:
+                    props = await draft_proposals_for_finding(
+                        session,
+                        job_id=job_id,
+                        finding=finding,
+                        created_by=created_by,
+                        ai_mode=ai_mode,
+                        ai_provider=ai_provider,
+                        ai_model=ai_model,
+                        ai_out=ai_out,
+                        skip_ai=True,
+                    )
+                    all_proposals.extend(str(p["proposal_id"]) for p in props if p)
+                processed += 1
+                pct = 5 + int(90 * (processed / max(1, findings_total)))
+                await progress_cb(
+                    min(95, pct),
+                    f"AC {ac_no}: drafted {len(all_proposals)}/{findings_total} findings",
+                )
+
+        result = {
+            "ac_nos": ac_targets,
+            "findings": findings_total,
+            "proposals_drafted": len(all_proposals),
+            "proposal_ids": all_proposals[:500],
+        }
+        await progress_cb(100, "Identity scan complete")
+        async with _identity_db_session(runtime, db_sem) as session:
+            ok = await queue.complete(
+                session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, result=result
+            )
+            if not ok:
+                raise LeaseLostError(f"Could not complete identity job {job_id}")
+    except JobCancelledError as exc:
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.mark_cancelled(
+                session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, reason=str(exc)
+            )
+    except LeaseLostError:
+        logger.warning("Lost lease on polling_identity_job %s", job_id)
+    except Exception as exc:
+        logger.exception("polling_identity_job %s failed", job_id)
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+    finally:
+        beat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beat
+
+
+async def _execute_apply_ac_job(
+    runtime,
+    job: dict[str, Any],
+    *,
+    queue: PostgresIdentityQueue | None = None,
+    lease_seconds: int = 90,
+    heartbeat_seconds: float = 15.0,
+    db_sem: asyncio.Semaphore | None = None,
+) -> None:
+    """Approve (optional) and apply all proposals for one AC — short transactions per proposal."""
+    from ..gis_integrity.queue import JobCancelledError, LeaseLostError
+
+    queue = queue or get_identity_queue()
+    job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
+    lease_id = job["lease_id"] if isinstance(job["lease_id"], UUID) else UUID(str(job["lease_id"]))
+    fencing = int(job["fencing_token"])
+    created_by = int(job["requested_by"])
+    actor = {"root_admin_id": created_by}
+    payload = job.get("payload") or {}
+    ac_no = int(job.get("ac_no") or 0)
+    if not ac_no:
+        raise ValueError("ac_no required for apply_ac job")
+    mode = payload.get("mode") or "approve_and_apply"
+    approve_drafts_first = mode == "approve_and_apply"
+    confirmation = str(payload.get("confirmation") or "")
+    reason = str(payload.get("reason") or "AC-wide identity apply")
+    cancel_ev = asyncio.Event()
+
+    def _check_cancel() -> None:
+        if cancel_ev.is_set():
+            raise JobCancelledError(f"Cancellation requested on polling_identity_job {job_id}")
+
+    async def _beat_loop() -> None:
+        interval = max(5.0, min(float(heartbeat_seconds), float(lease_seconds) / 3.0))
+        while True:
+            try:
+                async with _identity_db_session(runtime, db_sem) as session:
+                    await queue.heartbeat(
+                        session,
+                        job_id=job_id,
+                        lease_id=lease_id,
+                        fencing_token=fencing,
+                        lease_seconds=lease_seconds,
+                    )
+            except JobCancelledError:
+                cancel_ev.set()
+                return
+            except LeaseLostError:
+                return
+            except Exception:
+                logger.warning("Identity apply job heartbeat failed for %s", job_id, exc_info=True)
+                return
+            await asyncio.sleep(interval)
+
+    async def progress_cb(applied: int, *, phase: str, pct: int) -> None:
+        _check_cancel()
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.report_progress(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                progress=pct,
+                phase=phase,
+                lease_seconds=lease_seconds,
+            )
+
+    beat = asyncio.create_task(_beat_loop(), name=f"identity-apply-lease-{job_id}")
+    approved_bulk = 0
+    applied = 0
+    try:
+        await progress_cb(0, phase=f"AC {ac_no}: prepare apply", pct=3)
+        async with _identity_db_session(runtime, db_sem) as session:
+            counts = await count_proposals_for_apply(
+                session, ac_no=ac_no, approve_drafts_first=approve_drafts_first
+            )
+        to_apply = int(counts.get("to_apply") or 0)
+        await progress_cb(0, phase=f"AC {ac_no}: applying {to_apply} proposal(s)", pct=5)
+
+        if approve_drafts_first:
+            _check_cancel()
+            async with _identity_db_session(runtime, db_sem) as session:
+                approved_bulk = await approve_all_drafts_for_ac(
+                    session,
+                    actor=actor,
+                    ac_no=ac_no,
+                    confirmation=confirmation,
+                    reason=reason,
+                )
+            await progress_cb(
+                applied,
+                phase=f"AC {ac_no}: approved {approved_bulk} draft(s)",
+                pct=8,
+            )
+
+        while True:
+            _check_cancel()
+            async with _identity_db_session(runtime, db_sem) as session:
+                row = await apply_one_approved_proposal(session, actor=actor, ac_no=ac_no)
+            if row is None:
+                break
+            applied += 1
+            if applied == 1 or applied % 25 == 0 or applied == to_apply:
+                pct = 8 + int(87 * min(1.0, applied / max(1, to_apply)))
+                await progress_cb(
+                    applied,
+                    phase=f"AC {ac_no}: applied {applied}/{max(to_apply, applied)}",
+                    pct=min(95, pct),
+                )
+
+        result = {
+            "op": "apply_ac",
+            "ac_no": ac_no,
+            "mode": mode,
+            "approved_bulk": approved_bulk,
+            "applied": applied,
+            "targeted": to_apply,
+        }
+        async with _identity_db_session(runtime, db_sem) as session:
+            await record_admin_audit(
+                session,
+                acting_root_admin=actor,
+                action="POLLING_IDENTITY_APPLY_AC",
+                entity_type="polling_identity_proposals",
+                entity_id=str(ac_no),
+                previous_value={"job_id": str(job_id), "mode": mode},
+                updated_value=result,
+                reason=reason,
+            )
+            ok = await queue.complete(
+                session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, result=result
+            )
+            if not ok:
+                raise LeaseLostError(f"Could not complete identity apply job {job_id}")
+        await progress_cb(applied, phase=f"AC {ac_no}: apply complete ({applied} applied)", pct=100)
+    except JobCancelledError as exc:
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.mark_cancelled(
+                session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, reason=str(exc)
+            )
+    except LeaseLostError:
+        logger.warning("Lost lease on polling_identity apply job %s", job_id)
+    except Exception as exc:
+        logger.exception("polling_identity apply job %s failed", job_id)
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+    finally:
+        beat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beat

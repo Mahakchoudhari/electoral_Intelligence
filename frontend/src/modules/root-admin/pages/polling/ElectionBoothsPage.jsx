@@ -34,6 +34,7 @@ export default function ElectionBoothsPage() {
     ac_no: "",
     ps_id: "",
     booth_no: "",
+    booth_name: "",
     village_id: "",
   });
   const [formStations, setFormStations] = useState(EMPTY_ROWS);
@@ -122,6 +123,7 @@ export default function ElectionBoothsPage() {
       ac_no: defaultAc,
       ps_id: "",
       booth_no: "",
+      booth_name: "",
       village_id: "",
     });
     setFormError("");
@@ -137,6 +139,7 @@ export default function ElectionBoothsPage() {
       ac_no: String(row.ac_no),
       ps_id: row.ps_id != null ? String(row.ps_id) : "",
       booth_no: String(row.booth_no),
+      booth_name: row.booth_name != null ? String(row.booth_name) : "",
       village_id: row.village_id != null ? String(row.village_id) : "",
     });
     setFormError("");
@@ -174,6 +177,18 @@ export default function ElectionBoothsPage() {
       render: (r) => <span className="ra-code">{r.booth_no}</span>,
     },
     {
+      key: "booth_name",
+      label: "booth_name",
+      render: (r) =>
+        r.booth_name ? (
+          <span>{r.booth_name}</span>
+        ) : (
+          <span className="ra-code" style={{ color: "var(--ra-text-muted)" }}>
+            —
+          </span>
+        ),
+    },
+    {
       key: "election_year",
       label: "Election",
       render: (r) => (
@@ -202,11 +217,11 @@ export default function ElectionBoothsPage() {
     },
     {
       key: "village_name",
-      label: "Village",
+      label: "Locality",
       render: (r) =>
         r.village_id != null ? (
           <span>
-            {r.village_name || "Unmapped village"}{" "}
+            {r.village_name || "Unmapped locality"}{" "}
             <span className="ra-code">#{r.village_id}</span>
           </span>
         ) : (
@@ -243,7 +258,7 @@ export default function ElectionBoothsPage() {
           <h1>Election Booths</h1>
           <p>
             Election-specific booth numbers (<span className="ra-code">election_booths</span>) linked
-            to elections, polling stations, and villages. <span className="ra-code">booth_no</span> is
+            to elections, polling stations, and localities. <span className="ra-code">booth_no</span> is
             TEXT. Booth lineage is unavailable in the active schema.
           </p>
         </div>
@@ -272,7 +287,7 @@ export default function ElectionBoothsPage() {
           setSearch(v);
           setPage(1);
         }}
-        searchPlaceholder="Search booth_no, station, village, or AC..."
+        searchPlaceholder="Search booth_no, station, locality, or AC..."
         onReset={() => {
           setSearch("");
           setElectionFilter("ALL");
@@ -332,8 +347,8 @@ export default function ElectionBoothsPage() {
         title={isEdit ? `Edit Election Booth #${form.booth_id}` : "Create Election Booth"}
         subtitle={
           isEdit
-            ? "Safe mapping corrections only: ps_id and village_id. election_id, ac_no, booth_no are immutable."
-            : "Creates a booth mapping. booth_no accepts alphanumeric TEXT values."
+            ? "Safe mapping corrections: ps_id, village_id, booth_name. election_id, ac_no, booth_no are immutable."
+            : "Creates a booth mapping. booth_no accepts alphanumeric TEXT values; booth_name is the room/subunit label."
         }
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
@@ -374,6 +389,19 @@ export default function ElectionBoothsPage() {
               placeholder="e.g. 12 or 12A"
             />
           </div>
+        </div>
+
+        <div className="ra-form-field">
+          <label className="ra-form-label" htmlFor="ra-eb-name">
+            booth_name (room / subunit label)
+          </label>
+          <input
+            id="ra-eb-name"
+            className="ra-input"
+            value={form.booth_name}
+            onChange={(e) => setForm((p) => ({ ...p, booth_name: e.target.value }))}
+            placeholder="e.g. ROOM NO 1"
+          />
         </div>
 
         <div className="ra-form-field">
@@ -426,7 +454,7 @@ export default function ElectionBoothsPage() {
 
         <div className="ra-form-field">
           <label className="ra-form-label" htmlFor="ra-eb-vil">
-            village_id (FK → villages)
+            village_id (FK → localities / villages)
           </label>
           <select
             id="ra-eb-vil"
@@ -444,7 +472,7 @@ export default function ElectionBoothsPage() {
         </div>
 
         <p style={{ fontSize: "12px", color: "var(--ra-text-muted)", margin: 0 }}>
-          Village mappings are scoped to the booth’s constituency.
+          Locality mappings are scoped to the booth’s constituency.
         </p>
       </FormDrawer>
     </div>

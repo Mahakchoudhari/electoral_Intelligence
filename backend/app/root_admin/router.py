@@ -12,8 +12,10 @@ from .routes import (
     elections,
     geography,
     gis,
+    gis_integrity,
     imports,
     polling,
+    polling_identity,
     results,
     settings,
     users,
@@ -30,7 +32,9 @@ router.include_router(users.router)
 router.include_router(dashboard.router)
 router.include_router(geography.router)
 router.include_router(gis.router)
+router.include_router(gis_integrity.router)
 router.include_router(polling.router)
+router.include_router(polling_identity.router)
 router.include_router(elections.router)
 router.include_router(results.router)
 router.include_router(audit_logs.router)

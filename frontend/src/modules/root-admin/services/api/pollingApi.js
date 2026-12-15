@@ -60,6 +60,16 @@ export async function savePollingStation(payload, isEdit = false) {
     body.clear_location = true;
   }
 
+  const villageId =
+    payload.village_id !== undefined && payload.village_id !== ""
+      ? Number(payload.village_id)
+      : null;
+  if (payload.clear_village_id || (isEdit && villageId === null && payload.village_id === "")) {
+    body.clear_village_id = true;
+  } else if (Number.isFinite(villageId) && villageId > 0) {
+    body.village_id = villageId;
+  }
+
   if (isEdit) {
     const psId = Number(payload.ps_id);
     if (!psId) throw new Error("ps_id is required for edit.");
@@ -95,6 +105,10 @@ export async function saveElectionBooth(payload, isEdit = false) {
   const electionId = Number(payload.election_id);
   const acNo = Number(payload.ac_no);
   const boothNo = String(payload.booth_no || "").trim();
+  const boothName =
+    payload.booth_name !== undefined && payload.booth_name !== null
+      ? String(payload.booth_name).trim()
+      : "";
   const psId =
     payload.ps_id !== undefined && payload.ps_id !== "" ? Number(payload.ps_id) : null;
   const villageId =
@@ -116,6 +130,11 @@ export async function saveElectionBooth(payload, isEdit = false) {
     } else if (Number.isFinite(villageId) && villageId > 0) {
       body.village_id = villageId;
     }
+    if (payload.clear_booth_name || boothName === "") {
+      body.clear_booth_name = true;
+    } else {
+      body.booth_name = boothName;
+    }
     return rootAdminRequest(`/api/root-admin/election-booths/${encodeURIComponent(boothId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -131,6 +150,7 @@ export async function saveElectionBooth(payload, isEdit = false) {
     ac_no: acNo,
     booth_no: boothNo,
   };
+  if (boothName) body.booth_name = boothName;
   if (Number.isFinite(psId) && psId > 0) body.ps_id = psId;
   if (Number.isFinite(villageId) && villageId > 0) body.village_id = villageId;
 

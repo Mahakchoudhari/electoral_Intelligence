@@ -8,13 +8,16 @@ const UserDetailPage = lazy(() => import("../pages/users/UserDetailPage.jsx"));
 const DistrictsPage = lazy(() => import("../pages/geography/DistrictsPage.jsx"));
 const ConstituenciesPage = lazy(() => import("../pages/geography/ConstituenciesPage.jsx"));
 const VillagesPage = lazy(() => import("../pages/geography/VillagesPage.jsx"));
+const LocalityGeometryPage = lazy(() => import("../pages/geography/LocalityGeometryPage.jsx"));
 const AdminEntityBoundaryEditorPage = lazy(
   () => import("../pages/geography/AdminEntityBoundaryEditorPage.jsx")
 );
 const BoundariesPage = lazy(() => import("../pages/gis/BoundariesPage.jsx"));
 const BoundaryEditorPage = lazy(() => import("../pages/gis/BoundaryEditorPage.jsx"));
+const GisIntegrityPage = lazy(() => import("../pages/gis-integrity/GisIntegrityPage.jsx"));
 const PollingStationsPage = lazy(() => import("../pages/polling/PollingStationsPage.jsx"));
 const ElectionBoothsPage = lazy(() => import("../pages/polling/ElectionBoothsPage.jsx"));
+const PollingIdentityPage = lazy(() => import("../pages/polling-identity/PollingIdentityPage.jsx"));
 const ElectionsPage = lazy(() => import("../pages/elections/ElectionsPage.jsx"));
 const ElectionDetailPage = lazy(() => import("../pages/elections/ElectionDetailPage.jsx"));
 const PartiesPage = lazy(() => import("../pages/parties/PartiesPage.jsx"));
@@ -44,10 +47,13 @@ export default function RootAdminRoutes() {
           element={<AdminEntityBoundaryEditorPage entityType="ac" />}
         />
         <Route path="geography/villages" element={<VillagesPage />} />
+        <Route path="geography/villages/:id/geometry" element={<LocalityGeometryPage />} />
         <Route path="geography/boundaries" element={<BoundariesPage />} />
         <Route path="geography/boundaries/:id/edit" element={<BoundaryEditorPage />} />
+        <Route path="gis-integrity" element={<GisIntegrityPage />} />
         <Route path="polling/stations" element={<PollingStationsPage />} />
         <Route path="polling/booths" element={<ElectionBoothsPage />} />
+        <Route path="polling/identity" element={<PollingIdentityPage />} />
         <Route path="elections" element={<ElectionsPage />} />
         <Route path="elections/:id" element={<ElectionDetailPage />} />
         <Route path="parties" element={<PartiesPage />} />

@@ -26,8 +26,9 @@ export const ROOT_ADMIN_NAV_GROUPS = [
     items: [
       { to: "/root-admin/geography/districts", label: "Districts", icon: "building" },
       { to: "/root-admin/geography/constituencies", label: "Assembly Constituencies", icon: "assembly" },
-      { to: "/root-admin/geography/villages", label: "Villages", icon: "village" },
+      { to: "/root-admin/geography/villages", label: "Localities", icon: "village" },
       { to: "/root-admin/geography/boundaries", label: "GIS Boundaries", icon: "map" },
+      { to: "/root-admin/gis-integrity", label: "GIS Integrity", icon: "shield" },
     ],
   },
   {
@@ -37,6 +38,7 @@ export const ROOT_ADMIN_NAV_GROUPS = [
     items: [
       { to: "/root-admin/polling/stations", label: "Polling Stations", icon: "pin" },
       { to: "/root-admin/polling/booths", label: "Election Booths", icon: "booths" },
+      { to: "/root-admin/polling/identity", label: "Polling Identity", icon: "shield" },
     ],
   },
   {

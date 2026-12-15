@@ -65,6 +65,7 @@ async def create_polling_station(
             name=payload.name,
             lat=payload.lat,
             lng=payload.lng,
+            village_id=payload.village_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -88,6 +89,8 @@ async def patch_polling_station(
             lat=payload.lat,
             lng=payload.lng,
             clear_location=payload.clear_location,
+            village_id=payload.village_id,
+            clear_village_id=payload.clear_village_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -158,6 +161,7 @@ async def create_election_booth(
             election_id=payload.election_id,
             ac_no=payload.ac_no,
             booth_no=payload.booth_no,
+            booth_name=payload.booth_name,
             ps_id=payload.ps_id,
             village_id=payload.village_id,
             source_file=payload.source_file,
@@ -181,6 +185,8 @@ async def patch_election_booth(
             session,
             acting_root_admin=root_admin,
             booth_id=booth_id,
+            booth_name=payload.booth_name,
+            clear_booth_name=payload.clear_booth_name,
             ps_id=payload.ps_id,
             clear_ps_id=payload.clear_ps_id,
             village_id=payload.village_id,

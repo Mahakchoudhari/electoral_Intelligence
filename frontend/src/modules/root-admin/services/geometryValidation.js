@@ -146,6 +146,7 @@ function ringHasSelfIntersection(ring) {
 export function validateGeoJsonGeometry(geometry) {
   const errors = [];
   const warnings = [];
+  let topologyChecked = true;
 
   if (!geometry || typeof geometry !== "object") {
     return { valid: false, errors: ["Geometry object is missing."], warnings };
@@ -201,7 +202,13 @@ export function validateGeoJsonGeometry(geometry) {
       }
 
       const closedRing = closed ? ring : [...ring, ring[0]];
-      if (ringHasSelfIntersection(closedRing)) {
+      // Avoid quadratic work on the browser's main thread for detailed parcels.
+      // Geometry writes are still validated by PostGIS on the server.
+      if (closedRing.length > 1000) {
+        topologyChecked = false;
+        warnings.push("Detailed polygon: use Validate (server) to check self-intersections.");
+      }
+      if (closedRing.length <= 1000 && ringHasSelfIntersection(closedRing)) {
         errors.push(`Polygon #${polyIdx + 1} ring #${ringIdx + 1} has self-intersecting edges.`);
       } else if (ringAreaDegrees(closedRing) <= 1e-15) {
         errors.push(`Polygon #${polyIdx + 1} ring #${ringIdx + 1} has zero area.`);
@@ -216,6 +223,7 @@ export function validateGeoJsonGeometry(geometry) {
 
   return {
     valid: errors.length === 0,
+    topologyChecked,
     errors,
     warnings: Array.from(new Set(warnings)),
     vertexCount: countGeometryVertices(geometry),

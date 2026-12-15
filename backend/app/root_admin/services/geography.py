@@ -2,8 +2,8 @@
 
 Constraints:
 - District CREATE requires a valid MultiPolygon gis_boundary (NOT NULL).
-- Village edit must not reassign ac_no.
-- Village identifiers and AC assignments remain stable.
+- Locality AC reassignment requires a valid constituency and an audit reason.
+- Locality identifiers stay stable; linked records are not moved implicitly.
 """
 
 from __future__ import annotations
@@ -14,15 +14,23 @@ from typing import Any
 
 from geoalchemy2.elements import WKTElement
 from geoalchemy2.functions import ST_AsGeoJSON
-from sqlalchemy import String, and_, cast, func, or_, select, text
+from sqlalchemy import String, and_, cast, delete, exists, func, insert, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import Select
 
-from electoral_db.models import Ac, Districts, ElectionBooths, Villages
+from electoral_db.models import (
+    Ac, Districts, ElectionBooths, RootAdminAuditLogs, VillageBoundaries,
+    VillageBoundaryCsvMatchReview, VillageBoundaryVillageLinks, Villages,
+)
 
 from .audit import record_admin_audit
 
 MAX_PAGE_SIZE = 100
+
+
+class LocalityInUseError(ValueError):
+    """The locality cannot be removed while other records reference it."""
 
 
 def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
@@ -148,6 +156,26 @@ def _district_base_filters(
     if state_code and state_code != "ALL":
         clauses.append(Districts.state_code == str(state_code))
     return clauses
+
+
+async def district_options(session: AsyncSession) -> dict[str, Any]:
+    """Lean district dropdown payload — code/lgd/name only, no counts or geometry."""
+    rows = (
+        await session.execute(
+            select(Districts.district_code, Districts.district_lgd, Districts.name).order_by(
+                Districts.district_code.asc()
+            )
+        )
+    ).mappings().all()
+    items = [
+        {
+            "district_code": int(row["district_code"]),
+            "district_lgd": int(row["district_lgd"]) if row["district_lgd"] is not None else None,
+            "name": row["name"],
+        }
+        for row in rows
+    ]
+    return {"items": items, "total": len(items)}
 
 
 async def list_districts(
@@ -481,6 +509,18 @@ async def create_district(
 # ---------------------------------------------------------------------------
 
 
+async def constituency_options(
+    session: AsyncSession, *, district_code: int | None = None,
+) -> dict[str, Any]:
+    """Complete small AC dropdown, without geometry or per-AC aggregates."""
+    statement = select(Ac.ac_no, Ac.name, Ac.district_code).order_by(Ac.ac_no)
+    if district_code is not None:
+        statement = statement.where(Ac.district_code == district_code)
+    rows = (await session.execute(statement)).mappings().all()
+    items = [dict(row) for row in rows]
+    return {"items": items, "total": len(items)}
+
+
 async def list_constituencies(
     session: AsyncSession,
     *,
@@ -790,6 +830,54 @@ async def update_constituency(
 # ---------------------------------------------------------------------------
 
 
+async def _village_boundary_links(
+    session: AsyncSession, ids: list[int],
+) -> dict[int, list[dict[str, Any]]]:
+    """Fetch direct and shared geometry links for one page, without coordinates."""
+    boundary_by_village: dict[int, list[dict[str, Any]]] = {}
+    if not ids:
+        return boundary_by_village
+    direct = select(
+        VillageBoundaries.village_id.label("village_id"),
+        VillageBoundaries.objectid, VillageBoundaries.name, VillageBoundaries.ac_no,
+        VillageBoundaries.village_id.label("primary_village_id"),
+        literal("primary_village_id").label("match_method"),
+        literal(True).label("confirmed"),
+    ).where(VillageBoundaries.village_id.in_(ids), VillageBoundaries.gis_object.isnot(None))
+    shared = select(
+        VillageBoundaryVillageLinks.village_id,
+        VillageBoundaries.objectid, VillageBoundaries.name, VillageBoundaries.ac_no,
+        VillageBoundaries.village_id.label("primary_village_id"),
+        VillageBoundaryVillageLinks.match_method,
+        or_(
+            VillageBoundaryVillageLinks.match_method == "existing_reviewed_link",
+            exists(select(VillageBoundaryCsvMatchReview.village_id).where(
+                VillageBoundaryCsvMatchReview.boundary_objectid == VillageBoundaryVillageLinks.boundary_objectid,
+                VillageBoundaryCsvMatchReview.village_id == VillageBoundaryVillageLinks.village_id,
+                VillageBoundaryCsvMatchReview.review_status == "mapped",
+            )),
+        ).label("confirmed"),
+    ).join(
+        VillageBoundaries,
+        VillageBoundaries.objectid == VillageBoundaryVillageLinks.boundary_objectid,
+    ).where(VillageBoundaryVillageLinks.village_id.in_(ids), VillageBoundaries.gis_object.isnot(None))
+    links = (await session.execute(direct.union(shared).order_by("village_id", "objectid"))).mappings().all()
+    unique_links: dict[tuple[int, int], dict[str, Any]] = {}
+    for link in links:
+        key = (int(link["village_id"]), int(link["objectid"]))
+        candidate = {
+            "objectid": int(link["objectid"]), "name": link["name"], "ac_no": int(link["ac_no"]),
+            "primary_village_id": link["primary_village_id"],
+            "match_method": link["match_method"], "confirmed": bool(link["confirmed"]),
+        }
+        previous = unique_links.get(key)
+        if previous is None or (candidate["confirmed"] and not previous["confirmed"]) or candidate["match_method"] == "primary_village_id":
+            unique_links[key] = candidate
+    for (village_id, _), boundary in unique_links.items():
+        boundary_by_village.setdefault(village_id, []).append(boundary)
+    return boundary_by_village
+
+
 async def list_villages(
     session: AsyncSession,
     *,
@@ -829,6 +917,7 @@ async def list_villages(
             Villages.name,
             Villages.village_code,
             Villages.sentiment,
+            Villages.locality_type,
             Ac.name.label("ac_name"),
             Ac.district_code,
             Districts.name.label("district_name"),
@@ -854,6 +943,8 @@ async def list_villages(
         )
     ).mappings().all()
 
+    boundary_by_village = await _village_boundary_links(session, [int(row["village_id"]) for row in rows])
+
     items = [
         {
             "village_id": int(row["village_id"]),
@@ -864,8 +955,10 @@ async def list_villages(
             "name": row["name"],
             "village_code": row["village_code"],
             "sentiment": row["sentiment"],
+            "locality_type": row["locality_type"] or "unknown",
             "has_geometry": bool(row["has_geometry"]),
             "booth_count": int(row["booth_count"] or 0),
+            "boundaries": boundary_by_village.get(int(row["village_id"]), []),
             # Fields not in active ORM schema — explicit nulls for FE compatibility
             "village_lgd": None,
             "habitation_status": None,
@@ -882,6 +975,19 @@ async def list_villages(
     }
 
 
+async def get_village_geometry(session: AsyncSession, village_id: int) -> dict[str, Any] | None:
+    row = (await session.execute(select(
+        Villages.village_id, Villages.name, Villages.ac_no,
+        ST_AsGeoJSON(Villages.gis_object).label("geometry"),
+    ).where(Villages.village_id == village_id))).mappings().first()
+    if row is None:
+        return None
+    return {
+        "village_id": int(row["village_id"]), "name": row["name"], "ac_no": int(row["ac_no"]),
+        "geometry": json.loads(row["geometry"]) if row["geometry"] else None,
+    }
+
+
 async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] | None:
     booth_count = await _scalar_count(
         session,
@@ -895,6 +1001,7 @@ async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] 
                 Villages.name,
                 Villages.village_code,
                 Villages.sentiment,
+                Villages.locality_type,
                 Ac.name.label("ac_name"),
                 Ac.district_code,
                 Districts.name.label("district_name"),
@@ -916,12 +1023,25 @@ async def get_village(session: AsyncSession, village_id: int) -> dict[str, Any] 
         "name": row["name"],
         "village_code": row["village_code"],
         "sentiment": row["sentiment"],
+        "locality_type": row["locality_type"] or "unknown",
         "has_geometry": bool(row["has_geometry"]),
         "booth_count": booth_count,
         "village_lgd": None,
         "habitation_status": None,
         "identity_disambiguator": None,
     }
+
+
+_LOCALITY_TYPES = frozenset({"village", "city_town", "ward", "area", "unknown"})
+
+
+def _normalize_locality_type(value: str | None) -> str:
+    cleaned = (value or "unknown").strip().lower() or "unknown"
+    if cleaned not in _LOCALITY_TYPES:
+        raise ValueError(
+            "locality_type must be one of: village, city_town, ward, area, unknown"
+        )
+    return cleaned
 
 
 async def create_village(
@@ -932,10 +1052,12 @@ async def create_village(
     ac_no: int,
     village_code: str | None = None,
     sentiment: str | None = None,
+    locality_type: str = "unknown",
 ) -> dict[str, Any]:
     cleaned = name.strip()
     if not cleaned:
-        raise ValueError("Village name is required.")
+        raise ValueError("Locality name is required.")
+    locality = _normalize_locality_type(locality_type)
     ac = (await session.execute(select(Ac.ac_no).where(Ac.ac_no == ac_no))).first()
     if ac is None:
         raise ValueError(f"Constituency ac_no={ac_no} was not found.")
@@ -957,13 +1079,14 @@ async def create_village(
         )
     ).first()
     if name_conflict is not None:
-        raise ValueError(f'Village "{cleaned}" already exists in AC {ac_no}.')
+        raise ValueError(f'Locality "{cleaned}" already exists in AC {ac_no}.')
 
     record = Villages(
         ac_no=ac_no,
         name=cleaned,
         village_code=code,
         sentiment=(sentiment or "").strip() or None,
+        locality_type=locality,
     )
     session.add(record)
     await session.flush()
@@ -989,22 +1112,143 @@ async def create_village(
     return after
 
 
+async def delete_village(
+    session: AsyncSession,
+    *,
+    acting_root_admin: dict[str, Any],
+    village_id: int,
+    _commit: bool = True,
+) -> dict[str, Any]:
+    record = (
+        await session.execute(
+            select(Villages).where(Villages.village_id == village_id).with_for_update()
+        )
+    ).scalars().first()
+    if record is None:
+        raise LookupError(f"Locality village_id={village_id} was not found.")
+    before = {
+        "village_id": int(record.village_id),
+        "name": record.name,
+        "ac_no": int(record.ac_no),
+        "village_code": record.village_code,
+        "sentiment": record.sentiment,
+        "locality_type": getattr(record, "locality_type", None) or "unknown",
+    }
+    try:
+        await session.delete(record)
+        # Foreign keys protect linked booths, polling stations, boundaries,
+        # contacts and calls. Never cascade-delete these records through this API.
+        await session.flush()
+        await record_admin_audit(
+            session,
+            acting_root_admin=acting_root_admin,
+            action="VILLAGE_DELETE",
+            entity_type="village",
+            entity_id=village_id,
+            previous_value=before,
+            updated_value={"village_id": village_id, "deleted": True},
+            reason="Deleted locality from Root Admin list",
+        )
+        if _commit:
+            await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if code == "23503":
+            raise LocalityInUseError(
+                "This locality is linked to other records. Reassign or unlink its booths, "
+                "polling stations, boundaries, contacts or calls before deleting it."
+            ) from exc
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+    return {"village_id": village_id, "deleted": True}
+
+
+async def bulk_delete_villages(
+    session: AsyncSession,
+    *,
+    acting_root_admin: dict[str, Any],
+    village_ids: list[int],
+) -> dict[str, Any]:
+    if not 1 <= len(village_ids) <= MAX_PAGE_SIZE or len(set(village_ids)) != len(village_ids):
+        raise ValueError("Select 1–100 unique localities to delete.")
+    try:
+        rows = (await session.execute(
+            select(
+                Villages.village_id, Villages.name, Villages.ac_no,
+                Villages.village_code, Villages.sentiment, Villages.locality_type,
+            )
+            .where(Villages.village_id.in_(village_ids))
+            .order_by(Villages.village_id)
+            .with_for_update()
+        )).mappings().all()
+        found = {int(row["village_id"]) for row in rows}
+        missing = sorted(set(village_ids) - found)
+        if missing:
+            raise LookupError(f"Localities were not found: {', '.join(map(str, missing))}.")
+
+        # Core statements avoid per-row ORM deletes and audit flushes. Foreign
+        # keys still reject the entire DELETE when any locality is referenced.
+        await session.execute(
+            delete(Villages.__table__).where(Villages.village_id.in_(village_ids))
+        )
+        audit_rows = []
+        for row in rows:
+            village_id = int(row["village_id"])
+            entity = {"entity_type": "village", "entity_id": village_id}
+            audit_rows.append({
+                "acting_root_admin_id": int(acting_root_admin["root_admin_id"]),
+                "acting_username": str(acting_root_admin["username"]),
+                "target_user_pid": None,
+                "action": "VILLAGE_DELETE",
+                "outcome": "SUCCESS",
+                "entity_type": "village",
+                "entity_id": str(village_id),
+                "previous_value": {**dict(row), "locality_type": row["locality_type"] or "unknown", **entity},
+                "updated_value": {"village_id": village_id, "deleted": True, **entity},
+                "reason": "Deleted locality from Root Admin list",
+            })
+        await session.execute(insert(RootAdminAuditLogs.__table__).values(audit_rows))
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if code == "23503":
+            raise LocalityInUseError(
+                "One or more selected localities are linked to other records. "
+                "Reassign or unlink their booths, polling stations, boundaries, contacts "
+                "or calls first. No localities were deleted."
+            ) from exc
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+    return {"deleted_count": len(village_ids), "village_ids": village_ids}
+
+
 async def update_village(
     session: AsyncSession,
     *,
     acting_root_admin: dict[str, Any],
     village_id: int,
+    ac_no: int | None = None,
+    reason: str | None = None,
     name: str | None = None,
     village_code: str | None = None,
     sentiment: str | None = None,
+    locality_type: str | None = None,
     clear_village_code: bool = False,
     clear_sentiment: bool = False,
 ) -> dict[str, Any]:
     record = (
-        await session.execute(select(Villages).where(Villages.village_id == village_id))
+        await session.execute(
+            select(Villages).where(Villages.village_id == village_id).with_for_update()
+        )
     ).scalars().first()
     if record is None:
-        raise LookupError(f"Village village_id={village_id} was not found.")
+        raise LookupError(f"Locality village_id={village_id} was not found.")
 
     before = {
         "village_id": int(record.village_id),
@@ -1012,26 +1256,36 @@ async def update_village(
         "ac_no": int(record.ac_no),
         "village_code": record.village_code,
         "sentiment": record.sentiment,
+        "locality_type": getattr(record, "locality_type", None) or "unknown",
     }
 
-    if name is not None:
-        cleaned = name.strip()
+    target_ac = int(ac_no) if ac_no is not None else int(record.ac_no)
+    ac_changed = target_ac != int(record.ac_no)
+    if ac_changed:
+        if not reason or not reason.strip():
+            raise ValueError("A reason is required when changing a locality's AC.")
+        ac = (await session.execute(select(Ac.ac_no).where(Ac.ac_no == target_ac))).first()
+        if ac is None:
+            raise ValueError(f"Constituency ac_no={target_ac} was not found.")
+
+    if name is not None or ac_changed:
+        cleaned = name.strip() if name is not None else record.name
         if not cleaned:
-            raise ValueError("Village name is required.")
+            raise ValueError("Locality name is required.")
         name_conflict = (
             await session.execute(
                 select(Villages.village_id).where(
-                    Villages.ac_no == record.ac_no,
+                    Villages.ac_no == target_ac,
                     Villages.name == cleaned,
                     Villages.village_id != village_id,
                 )
             )
         ).first()
         if name_conflict is not None:
-            raise ValueError(f'Village "{cleaned}" already exists in AC {record.ac_no}.')
+            raise ValueError(f'Locality "{cleaned}" already exists in AC {target_ac}.')
         record.name = cleaned
 
-    # Do NOT reassign ac_no on edit (preserve geographic relationships).
+    record.ac_no = target_ac
 
     if clear_village_code:
         record.village_code = None
@@ -1055,6 +1309,9 @@ async def update_village(
     elif sentiment is not None:
         record.sentiment = sentiment.strip() or None
 
+    if locality_type is not None:
+        record.locality_type = _normalize_locality_type(locality_type)
+
     await session.flush()
     after = await get_village(session, village_id)
     assert after is not None
@@ -1071,9 +1328,10 @@ async def update_village(
             "ac_no": after["ac_no"],
             "village_code": after["village_code"],
             "sentiment": after["sentiment"],
+            "locality_type": after["locality_type"],
             "entity_label": f"{after['name']} (AC {after['ac_no']})",
         },
-        reason="Updated village",
+        reason=reason.strip() if reason and reason.strip() else "Updated locality",
     )
     await session.commit()
     return after

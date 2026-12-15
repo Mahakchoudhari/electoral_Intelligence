@@ -1,13 +1,14 @@
 """Root Admin GIS boundary APIs — write-enabled against village_boundaries.
 
 Supports create/update/validate, version history + rollback, GeoJSON import/export,
-and advanced snap/split/merge. Every successful mutation inserts a
-village_boundary_versions row and records root_admin_audit_logs in the same txn.
+and advanced snap/split/merge. Geometry mutations insert a version row;
+all mutations, including deletion, record an audit entry in the same transaction.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Literal
 
 from geoalchemy2 import Geography
@@ -25,12 +26,13 @@ from geoalchemy2.functions import (
     ST_Snap,
     ST_Union,
 )
-from sqlalchemy import String, and_, cast, func, or_, select, text
+from sqlalchemy import BigInteger, String, and_, cast, delete, func, insert, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from electoral_db.models import (
     Ac,
     Districts,
+    RootAdminAuditLogs,
     VillageBoundaries,
     VillageBoundaryVersions,
     Villages,
@@ -54,6 +56,48 @@ class GisValidationError(ValueError):
 
 class GisConflictError(RuntimeError):
     """Stale version or conflicting state — maps to HTTP 409."""
+
+
+async def _guard_budhana_identity(
+    session: AsyncSession, *, ac_no: int, name: str,
+    geometry: dict[str, Any], source_properties: dict[str, Any] | None,
+    village_id: int | None, objectid: int | None = None,
+) -> None:
+    """AC11 correction contract: no generated identities or silent polygon copies."""
+    if int(ac_no) != 11:
+        return
+    if not name.strip() or re.fullmatch(r"(?:Locality|Imported boundary)\s+\d+", name.strip(), re.I):
+        raise GisValidationError("Budhana boundaries require a source village name; generated placeholder names are not accepted.")
+    props = source_properties or {}
+    review = props.get("shared_boundary_review") or {}
+    reviewed_shared = (
+        isinstance(review, dict) and review.get("verified") is True
+        and bool(str(review.get("evidence") or "").strip()) and village_id is not None
+    )
+    source_acs = props.get("ac_nos")
+    if isinstance(source_acs, list) and source_acs and "11" not in {str(a) for a in source_acs} and not reviewed_shared:
+        raise GisValidationError("Source AC metadata excludes Budhana; verify identity instead of applying a default AC.")
+    # Serialize AC11 application writes so concurrent imports cannot pass the same
+    # duplicate check before either transaction commits. No schema objects added.
+    await session.execute(text("SELECT pg_advisory_xact_lock(17497,11)"))
+    source_id = props.get("polygon_object_id")
+    if source_id is not None:
+        if not str(source_id).isdigit():
+            raise GisValidationError("polygon_object_id must be a numeric source identifier.")
+        source_id = int(source_id)
+    duplicate = (await session.execute(text("""
+        SELECT objectid, ac_no FROM public.village_boundaries
+        WHERE (CAST(:objectid AS bigint) IS NULL OR objectid<>:objectid)
+          AND (objectid=CAST(:source_id AS bigint) OR (
+            gis_object && ST_SetSRID(ST_GeomFromGeoJSON(:geometry),4326)
+            AND ST_Equals(gis_object,ST_SetSRID(ST_GeomFromGeoJSON(:geometry),4326))))
+        ORDER BY (ac_no=11) DESC,objectid LIMIT 1
+    """), {"objectid": objectid, "source_id": source_id, "geometry": _geometry_json(geometry)})).mappings().first()
+    if duplicate and not (reviewed_shared and int(duplicate["ac_no"]) != 11):
+        raise GisConflictError(
+            f"Geometry already exists as boundary {duplicate['objectid']}; reuse its village links. "
+            "A shared cross-AC boundary requires an explicit identity review with evidence."
+        )
 
 
 def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
@@ -460,6 +504,25 @@ async def list_boundaries(
     }
 
 
+async def editor_catalogs(session: AsyncSession, ac_no: int) -> dict[str, Any]:
+    """Small metadata-only dropdowns in one round trip, independent of geometry."""
+    row = (await session.execute(text("""
+        SELECT
+          COALESCE((SELECT json_agg(x) FROM (
+            SELECT ac_no, name FROM ac ORDER BY ac_no
+          ) x), '[]'::json) AS acs,
+          COALESCE((SELECT json_agg(x) FROM (
+            SELECT objectid, name, ac_no FROM village_boundaries
+            WHERE ac_no=:ac_no ORDER BY name, objectid LIMIT 500
+          ) x), '[]'::json) AS "allBoundaries",
+          COALESCE((SELECT json_agg(x) FROM (
+            SELECT village_id, name, ac_no FROM villages
+            WHERE ac_no=:ac_no ORDER BY name, village_id LIMIT 1000
+          ) x), '[]'::json) AS villages
+    """), {"ac_no": ac_no})).mappings().one()
+    return dict(row)
+
+
 async def get_boundary(
     session: AsyncSession,
     objectid: int,
@@ -470,9 +533,14 @@ async def get_boundary(
     is_valid_expr = ST_IsValid(VillageBoundaries.gis_object)
     vertex_expr = ST_NPoints(VillageBoundaries.gis_object)
     area_expr = ST_Area(cast(VillageBoundaries.gis_object, Geography)) / 1_000_000.0
-    version_no = await _current_version_no(session, objectid)
+    version_expr = (
+        select(func.coalesce(func.max(VillageBoundaryVersions.version_no), 0))
+        .where(VillageBoundaryVersions.objectid == objectid)
+        .scalar_subquery()
+    )
 
     cols = [
+        version_expr.label("version_no"),
         VillageBoundaries.objectid,
         VillageBoundaries.village_id,
         VillageBoundaries.ac_no,
@@ -511,6 +579,7 @@ async def get_boundary(
     ).mappings().first()
     if row is None:
         return None
+    version_no = int(row["version_no"] or 0)
 
     geom_type = row["geom_type"]
     if isinstance(geom_type, str) and geom_type.startswith("ST_"):
@@ -587,15 +656,21 @@ async def create_boundary(
     alternate_name: str | None = None,
     source_properties: dict[str, Any] | None = None,
     reason: str | None = None,
+    _commit: bool = True,
 ) -> dict[str, Any]:
     cleaned_name = (name or "").strip()
     if not cleaned_name:
         raise GisValidationError("Boundary name is required.")
 
+    validation = await _validate_geometry_expr(session, geometry)
+    await _guard_budhana_identity(
+        session, ac_no=ac_no, name=cleaned_name, geometry=geometry,
+        source_properties=source_properties, village_id=village_id,
+    )
+
     resolved_district, resolved_village = await _resolve_fk_context(
         session, ac_no=ac_no, district_code=district_code, village_id=village_id
     )
-    validation = await _validate_geometry_expr(session, geometry)
     geom_expr = _geom_expr_from_geojson(geometry)
 
     objectid = int(
@@ -645,7 +720,8 @@ async def create_boundary(
         },
         reason=reason or "Created village boundary",
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
     detail = await get_boundary(session, objectid, include_geojson="full")
     assert detail is not None
     return detail
@@ -657,6 +733,7 @@ async def update_boundary(
     acting_root_admin: dict[str, Any],
     objectid: int,
     expected_version_no: int,
+    ac_no: int | None = None,
     geometry: dict[str, Any] | None = None,
     name: str | None = None,
     alternate_name: str | None = None,
@@ -667,11 +744,36 @@ async def update_boundary(
     source_properties: dict[str, Any] | None = None,
     reason: str | None = None,
     change_type: str = "update",
+    _commit: bool = True,
 ) -> dict[str, Any]:
     if change_type not in ALLOWED_CHANGE_TYPES:
         raise GisValidationError(f"Unsupported change_type '{change_type}'.")
 
     boundary = await _load_boundary_row(session, objectid)
+    target_ac = int(ac_no) if ac_no is not None else int(boundary.ac_no)
+    ac_changed = target_ac != int(boundary.ac_no)
+    target_village = None if clear_village_id else (
+        village_id if village_id is not None else (None if ac_changed else boundary.village_id)
+    )
+    target_district = int(boundary.district_code)
+    if ac_changed:
+        if not reason or not str(reason).strip():
+            raise GisValidationError("reason is required when reassigning a boundary AC.")
+        target_district, _ = await _resolve_fk_context(
+            session, ac_no=target_ac, district_code=None, village_id=target_village,
+        )
+    ac11_validation = None
+    if target_ac == 11 and (ac_changed or geometry is not None or name is not None or source_properties is not None):
+        if geometry is not None:
+            ac11_validation = await _validate_geometry_expr(session, geometry)
+        current_detail = await get_boundary(session, objectid, include_geojson="full")
+        await _guard_budhana_identity(
+            session, ac_no=target_ac, name=name if name is not None else boundary.name,
+            geometry=geometry if geometry is not None else current_detail["boundary"]["gis_object"],
+            source_properties=source_properties if source_properties is not None else boundary.source_properties,
+            village_id=target_village,
+            objectid=objectid,
+        )
     current = await _assert_expected_version(session, objectid, expected_version_no)
     before = await _snapshot_dict(session, objectid)
 
@@ -682,12 +784,17 @@ async def update_boundary(
         )
     current_after_baseline = await _current_version_no(session, objectid)
 
+    if ac_changed:
+        boundary.ac_no = target_ac
+        boundary.district_code = target_district
+        boundary.village_id = target_village
+
     validation = None
     geom_expr = None
     if geometry is not None:
         if not reason or not str(reason).strip():
             raise GisValidationError("reason is required when overwriting boundary geometry.")
-        validation = await _validate_geometry_expr(session, geometry)
+        validation = ac11_validation or await _validate_geometry_expr(session, geometry)
         geom_expr = _geom_expr_from_geojson(geometry)
         boundary.gis_object = geom_expr
 
@@ -750,10 +857,122 @@ async def update_boundary(
         },
         reason=reason or "Updated village boundary",
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
     detail = await get_boundary(session, objectid, include_geojson="full")
     assert detail is not None
     return detail
+
+
+async def delete_boundary(
+    session: AsyncSession,
+    *,
+    acting_root_admin: dict[str, Any],
+    objectid: int,
+    expected_version_no: int,
+    _commit: bool = True,
+) -> dict[str, Any]:
+    """Delete a parcel and preserve its final snapshot in the immutable audit log."""
+    boundary = (
+        await session.execute(
+            select(VillageBoundaries)
+            .where(VillageBoundaries.objectid == objectid)
+            .with_for_update()
+        )
+    ).scalars().first()
+    if boundary is None:
+        raise LookupError(f"Boundary objectid={objectid} was not found.")
+    await _assert_expected_version(session, objectid, expected_version_no)
+    before = await _snapshot_dict(session, objectid)
+    await record_admin_audit(
+        session,
+        acting_root_admin=acting_root_admin,
+        action="GIS_BOUNDARY_DELETE",
+        entity_type=ENTITY_TYPE,
+        entity_id=str(objectid),
+        previous_value=before,
+        updated_value={"objectid": objectid, "deleted": True},
+        reason="Deleted boundary parcel from Root Admin list",
+    )
+    await session.delete(boundary)
+    if _commit:
+        await session.commit()
+    return {"objectid": objectid, "deleted": True}
+
+
+async def bulk_delete_boundaries(
+    session: AsyncSession,
+    *,
+    acting_root_admin: dict[str, Any],
+    boundaries: list[dict[str, int]],
+) -> dict[str, Any]:
+    """Delete a bounded selection atomically, auditing each parcel."""
+    ids = [item["objectid"] for item in boundaries]
+    if not 1 <= len(ids) <= MAX_PAGE_SIZE or len(set(ids)) != len(ids):
+        raise GisValidationError("Select 1–100 unique boundaries to delete.")
+    try:
+        # Lock in a consistent order before mutations to avoid batch deadlocks.
+        current_version = (
+            select(func.coalesce(func.max(VillageBoundaryVersions.version_no), 0))
+            .where(VillageBoundaryVersions.objectid == VillageBoundaries.objectid)
+            .correlate(VillageBoundaries)
+            .scalar_subquery()
+        )
+        rows = (await session.execute(
+            select(
+                VillageBoundaries.objectid, current_version.label("version_no"),
+            )
+            .where(VillageBoundaries.objectid.in_(ids))
+            .order_by(VillageBoundaries.objectid)
+            .with_for_update()
+        )).mappings().all()
+        missing = sorted(set(ids) - {int(row["objectid"]) for row in rows})
+        if missing:
+            raise LookupError(f"Boundaries were not found: {', '.join(map(str, missing))}.")
+        versions = {int(row["objectid"]): int(row["version_no"]) for row in rows}
+        for item in boundaries:
+            current = int(versions.get(item["objectid"], 0))
+            if item["expected_version_no"] != current:
+                raise GisConflictError(
+                    f"Stale boundary version for objectid={item['objectid']}: "
+                    f"expected_version_no={item['expected_version_no']} but current is {current}."
+                )
+        boundary = VillageBoundaries.__table__.c
+        entity_id = cast(boundary.objectid, String)
+        snapshot = func.json_build_object(
+            "objectid", boundary.objectid, "name", boundary.name,
+            "alternate_name", boundary.alternate_name, "ac_no", boundary.ac_no,
+            "district_code", boundary.district_code, "village_id", boundary.village_id,
+            "vil_lgd", boundary.vil_lgd, "source_properties", boundary.source_properties,
+            "gis_object", cast(ST_AsGeoJSON(boundary.gis_object), RootAdminAuditLogs.__table__.c.previous_value.type),
+            "version_no", current_version, "entity_type", ENTITY_TYPE, "entity_id", entity_id,
+            "entity_label", func.concat(boundary.name, " (#", entity_id, ")"),
+        )
+        audit = insert(RootAdminAuditLogs.__table__).from_select(
+            ["acting_root_admin_id", "acting_username", "action", "outcome",
+             "entity_type", "entity_id", "previous_value", "updated_value", "reason"],
+            select(
+                literal(int(acting_root_admin["root_admin_id"])),
+                literal(str(acting_root_admin["username"])),
+                literal("GIS_BOUNDARY_DELETE"), literal("SUCCESS"), literal(ENTITY_TYPE),
+                entity_id, snapshot,
+                func.json_build_object("objectid", boundary.objectid, "deleted", True,
+                                       "entity_type", ENTITY_TYPE, "entity_id", entity_id),
+                literal("Deleted boundary parcel from Root Admin list"),
+            ).where(boundary.objectid.in_(ids)),
+        ).returning(RootAdminAuditLogs.__table__.c.entity_id).cte("audited_boundaries")
+        # A data-modifying CTE keeps full geometry snapshots inside PostgreSQL.
+        # Deletion depends on the audit insert and shares its atomic statement.
+        await session.execute(
+            delete(VillageBoundaries.__table__).where(
+                boundary.objectid.in_(select(cast(audit.c.entity_id, BigInteger)))
+            )
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+    return {"deleted_count": len(ids), "objectids": ids}
 
 
 async def list_versions(
@@ -932,10 +1151,20 @@ async def rollback_boundary(
             f"Version version_no={target_version_no} for objectid={objectid} was not found."
         )
 
+    if int(target.ac_no) == 11:
+        target_detail = await get_version(session, objectid, target_version_no)
+        await _guard_budhana_identity(
+            session, ac_no=11, name=target.name,
+            geometry=target_detail["gis_object"], source_properties=target.source_properties,
+            village_id=target.village_id, objectid=objectid,
+        )
+
     # Copy target geometry onto live boundary
     boundary.gis_object = target.gis_object
     boundary.name = target.name
     boundary.alternate_name = target.alternate_name
+    boundary.ac_no = target.ac_no
+    boundary.district_code = target.district_code
     boundary.village_id = target.village_id
     boundary.vil_lgd = target.vil_lgd
     boundary.source_properties = target.source_properties or {}
@@ -1044,73 +1273,81 @@ async def import_geojson(
         raise GisValidationError("GeoJSON import contains no features.")
 
     results: list[dict[str, Any]] = []
-    for idx, feature in enumerate(features):
-        if not isinstance(feature, dict):
-            raise GisValidationError(f"Feature #{idx + 1} is not an object.")
-        geometry = feature.get("geometry")
-        props = feature.get("properties") or {}
-        if not isinstance(props, dict):
-            props = {}
-        if geometry is None:
-            raise GisValidationError(f"Feature #{idx + 1} is missing geometry.")
+    try:
+        for idx, feature in enumerate(features):
+            if not isinstance(feature, dict):
+                raise GisValidationError(f"Feature #{idx + 1} is not an object.")
+            geometry = feature.get("geometry")
+            props = feature.get("properties") or {}
+            if not isinstance(props, dict):
+                props = {}
+            if geometry is None:
+                raise GisValidationError(f"Feature #{idx + 1} is missing geometry.")
 
-        objectid = props.get("objectid")
-        if objectid is not None:
-            expected = props.get("expected_version_no")
-            if expected is None:
-                raise GisValidationError(
-                    f"Feature #{idx + 1} update requires properties.expected_version_no."
+            objectid = props.get("objectid")
+            if objectid is not None:
+                expected = props.get("expected_version_no")
+                if expected is None:
+                    raise GisValidationError(
+                        f"Feature #{idx + 1} update requires properties.expected_version_no."
+                    )
+                detail = await update_boundary(
+                    session,
+                    acting_root_admin=acting_root_admin,
+                    objectid=int(objectid),
+                    expected_version_no=int(expected),
+                    geometry=geometry,
+                    name=props.get("name"),
+                    alternate_name=props.get("alternate_name"),
+                    village_id=int(props["village_id"]) if props.get("village_id") is not None else None,
+                    vil_lgd=int(props["vil_lgd"]) if props.get("vil_lgd") is not None else None,
+                    source_properties={k: v for k, v in props.items() if k not in {
+                        "objectid", "expected_version_no", "name", "alternate_name",
+                        "village_id", "vil_lgd", "ac_no", "district_code",
+                    }},
+                    reason=cleaned_reason,
+                    change_type="import",
+                    _commit=False,
                 )
-            detail = await update_boundary(
-                session,
-                acting_root_admin=acting_root_admin,
-                objectid=int(objectid),
-                expected_version_no=int(expected),
-                geometry=geometry,
-                name=props.get("name"),
-                alternate_name=props.get("alternate_name"),
-                village_id=int(props["village_id"]) if props.get("village_id") is not None else None,
-                vil_lgd=int(props["vil_lgd"]) if props.get("vil_lgd") is not None else None,
-                source_properties={k: v for k, v in props.items() if k not in {
-                    "objectid", "expected_version_no", "name", "alternate_name",
-                    "village_id", "vil_lgd", "ac_no", "district_code",
-                }},
-                reason=cleaned_reason,
-                change_type="import",
-            )
-            # update_boundary commits; continue with fresh session state
-            results.append({"action": "update", "objectid": int(objectid), "detail": detail})
-        else:
-            ac_no = props.get("ac_no", default_ac_no)
-            if ac_no is None:
-                raise GisValidationError(
-                    f"Feature #{idx + 1} create requires properties.ac_no or default_ac_no."
+                # Keep the complete import in one transaction, including audit/version rows.
+                results.append({"action": "update", "objectid": int(objectid), "detail": detail})
+            else:
+                ac_no = props.get("ac_no", default_ac_no)
+                if ac_no is None:
+                    raise GisValidationError(
+                        f"Feature #{idx + 1} create requires properties.ac_no or default_ac_no."
+                    )
+                name = props.get("name") or f"Imported boundary {idx + 1}"
+                detail = await create_boundary(
+                    session,
+                    acting_root_admin=acting_root_admin,
+                    name=str(name),
+                    ac_no=int(ac_no),
+                    geometry=geometry,
+                    district_code=(
+                        int(props["district_code"])
+                        if props.get("district_code") is not None
+                        else default_district_code
+                    ),
+                    village_id=int(props["village_id"]) if props.get("village_id") is not None else None,
+                    vil_lgd=int(props["vil_lgd"]) if props.get("vil_lgd") is not None else None,
+                    alternate_name=props.get("alternate_name"),
+                    source_properties={k: v for k, v in props.items() if k not in {
+                        "name", "alternate_name", "village_id", "vil_lgd", "ac_no", "district_code",
+                    }},
+                    reason=cleaned_reason,
+                    _commit=False,
                 )
-            name = props.get("name") or f"Imported boundary {idx + 1}"
-            detail = await create_boundary(
-                session,
-                acting_root_admin=acting_root_admin,
-                name=str(name),
-                ac_no=int(ac_no),
-                geometry=geometry,
-                district_code=(
-                    int(props["district_code"])
-                    if props.get("district_code") is not None
-                    else default_district_code
-                ),
-                village_id=int(props["village_id"]) if props.get("village_id") is not None else None,
-                vil_lgd=int(props["vil_lgd"]) if props.get("vil_lgd") is not None else None,
-                alternate_name=props.get("alternate_name"),
-                source_properties={k: v for k, v in props.items() if k not in {
-                    "name", "alternate_name", "village_id", "vil_lgd", "ac_no", "district_code",
-                }},
-                reason=cleaned_reason,
-            )
-            results.append({
-                "action": "create",
-                "objectid": detail["boundary"]["objectid"],
-                "detail": detail,
-            })
+                results.append({
+                    "action": "create",
+                    "objectid": detail["boundary"]["objectid"],
+                    "detail": detail,
+                })
+
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
 
     return {
         "imported": len(results),

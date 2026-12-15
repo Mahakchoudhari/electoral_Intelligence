@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..dependencies import get_database_session, require_root_admin
 from ..schemas.geography import (
+    BoundaryBulkDeleteIn,
     BoundaryCreateIn,
     BoundaryImportIn,
     BoundaryMergeIn,
@@ -56,6 +57,31 @@ async def list_boundaries(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/boundaries/bulk-delete")
+async def bulk_delete_boundaries(
+    payload: BoundaryBulkDeleteIn,
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await gis_service.bulk_delete_boundaries(
+            session,
+            acting_root_admin=root_admin,
+            boundaries=[item.model_dump() for item in payload.boundaries],
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _http_from_gis(exc) from exc
+
+
+@router.get("/boundaries/editor-catalogs")
+async def boundary_editor_catalogs(
+    ac_no: int = Query(gt=0),
+    _: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    return await gis_service.editor_catalogs(session, ac_no)
 
 
 @router.get("/boundaries/{objectid}")
@@ -117,6 +143,7 @@ async def patch_boundary(
             acting_root_admin=root_admin,
             objectid=objectid,
             expected_version_no=payload.expected_version_no,
+            ac_no=payload.ac_no,
             geometry=payload.geometry,
             name=payload.name,
             alternate_name=payload.alternate_name,
@@ -126,6 +153,24 @@ async def patch_boundary(
             clear_vil_lgd=payload.clear_vil_lgd,
             source_properties=payload.source_properties,
             reason=payload.reason,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _http_from_gis(exc) from exc
+
+
+@router.delete("/boundaries/{objectid}")
+async def delete_boundary(
+    objectid: int,
+    expected_version_no: int = Query(ge=0),
+    root_admin: dict[str, Any] = Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    try:
+        return await gis_service.delete_boundary(
+            session,
+            acting_root_admin=root_admin,
+            objectid=objectid,
+            expected_version_no=expected_version_no,
         )
     except Exception as exc:  # noqa: BLE001
         raise _http_from_gis(exc) from exc

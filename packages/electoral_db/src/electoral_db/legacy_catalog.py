@@ -114,11 +114,14 @@ POLLING_STATIONS_TABLE = sa.Table('polling_stations', metadata,
     sa.Column('ac_no', BIGINT(), nullable=False),
     sa.Column('name', TEXT(), nullable=False),
     sa.Column('location', Geometry(geometry_type='POINT', srid=4326, dimension=2, spatial_index=False), nullable=True),
+    sa.Column('village_id', BIGINT(), nullable=True),
     sa.PrimaryKeyConstraint('ps_id', name='polling_stations_pkey'),
     sa.ForeignKeyConstraint(['ac_no'], ['ac.ac_no'], name='polling_stations_ac_no_fkey', ),
+    sa.ForeignKeyConstraint(['village_id'], ['villages.village_id'], name='polling_stations_village_id_fkey', ),
     sa.UniqueConstraint('ac_no', 'name', name='uq_polling_station_ac_name'),
 )
 sa.Index('idx_stations_ac', POLLING_STATIONS_TABLE.c['ac_no'], unique=False)
+sa.Index('idx_stations_village', POLLING_STATIONS_TABLE.c['village_id'], unique=False)
 
 STAGING_ELECTION_CSV_TABLE = sa.Table('staging_election_csv', metadata,
     sa.Column('staging_id', BIGINT(), sa.Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=9223372036854775807, cache=1, cycle=False), nullable=False),
@@ -153,8 +156,13 @@ VILLAGES_TABLE = sa.Table('villages', metadata,
     sa.Column('sentiment', TEXT(), nullable=True),
     sa.Column('village_code', TEXT(), nullable=True),
     sa.Column('location', Geometry(geometry_type='POINT', srid=4326, dimension=2, spatial_index=False), nullable=True),
+    sa.Column('locality_type', TEXT(), server_default=sa.text("'unknown'"), nullable=False),
     sa.PrimaryKeyConstraint('village_id', name='villages_pkey'),
     sa.ForeignKeyConstraint(['ac_no'], ['ac.ac_no'], name='villages_ac_no_fkey', ),
+    sa.CheckConstraint(
+        "locality_type IN ('village','city_town','ward','area','unknown')",
+        name='villages_locality_type_check',
+    ),
     sa.UniqueConstraint('ac_no', 'name', name='uq_village_ac_name'),
 )
 sa.Index('idx_villages_ac', VILLAGES_TABLE.c['ac_no'], unique=False)
@@ -167,6 +175,7 @@ ELECTION_BOOTHS_TABLE = sa.Table('election_booths', metadata,
     sa.Column('election_id', BIGINT(), nullable=False),
     sa.Column('ac_no', BIGINT(), nullable=False),
     sa.Column('booth_no', TEXT(), nullable=False),
+    sa.Column('booth_name', TEXT(), nullable=True),
     sa.Column('ps_id', BIGINT(), nullable=True),
     sa.Column('village_id', BIGINT(), nullable=True),
     sa.Column('source_file', TEXT(), nullable=True),

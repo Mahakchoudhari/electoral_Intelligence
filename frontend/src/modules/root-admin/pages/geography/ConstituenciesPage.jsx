@@ -151,10 +151,10 @@ export default function ConstituenciesPage() {
     { key: "district_name", label: "District (district_code)", sortable: false },
     {
       key: "villages",
-      label: "Villages",
+      label: "Localities",
       render: (row) => (
         <span style={{ fontSize: "12px", color: "var(--ra-text-secondary)" }}>
-          {row.village_count} villages
+          {row.village_count} localities
         </span>
       ),
     },

@@ -23,9 +23,9 @@ from electoral_db.models import (
 
 class SchemaMetadataTests(unittest.TestCase):
     def test_application_scope_matches_active_legacy_plus_auth_tables(self) -> None:
-        self.assertEqual(len(APP_PUBLIC_TABLE_NAMES), 26)
-        self.assertEqual(len(MANAGED_TABLE_NAMES), 26)
-        self.assertEqual(len(Base.metadata.tables), 26)
+        self.assertEqual(len(APP_PUBLIC_TABLE_NAMES), 40)
+        self.assertEqual(len(MANAGED_TABLE_NAMES), 40)
+        self.assertEqual(len(Base.metadata.tables), 40)
         self.assertEqual(len(LegacyBase.metadata.tables), 19)
         self.assertIn("sampark_sutra_audit_log", APP_PUBLIC_TABLE_NAMES)
         for table_name in ("auth_roles", "user_role_assignments", "root_admins", "root_admin_audit_logs"):
@@ -35,19 +35,26 @@ class SchemaMetadataTests(unittest.TestCase):
             "village_boundary_versions",
             "booth_result_corrections",
             "data_quality_resolutions",
+            "gis_integrity_audits",
+            "gis_integrity_issues",
+            "gis_integrity_plans",
+            "ac_boundary_versions",
+            "polling_identity_jobs",
+            "polling_identity_proposals",
         ):
             self.assertIn(table_name, APP_PUBLIC_TABLE_NAMES)
             self.assertNotIn(table_name, LegacyBase.metadata.tables)
+        self.assertIn("booth_name", Base.metadata.tables["election_booths"].c)
         self.assertEqual(EXCLUDED_PUBLIC_TABLE_NAMES, {"spatial_ref_sys", "alembic_version"})
 
     def test_catalog_constraint_and_index_counts_match_canonical_registry(self) -> None:
         tables = list(Base.metadata.tables.values())
-        self.assertEqual(sum(len(table.columns) for table in tables), 263)
-        self.assertEqual(sum(len(table.constraints) for table in tables), 100)
-        self.assertEqual(sum(len(table.indexes) for table in tables), 34)
+        self.assertEqual(sum(len(table.columns) for table in tables), 535)
+        self.assertEqual(sum(len(table.constraints) for table in tables), 214)
+        self.assertEqual(sum(len(table.indexes) for table in tables), 64)
         self.assertEqual(
             sum(1 for table in tables for column in table.columns if isinstance(column.type, Geometry)),
-            9,
+            10,
         )
 
     def test_spatial_indexes_match_canonical_legacy_schema(self) -> None:
@@ -125,6 +132,13 @@ class SchemaMetadataTests(unittest.TestCase):
         self.assertNotIn("urban_wards", Base.metadata.tables)
         self.assertEqual(Base.metadata.tables["booth_result_corrections"].name, "booth_result_corrections")
         self.assertEqual(Base.metadata.tables["data_quality_resolutions"].name, "data_quality_resolutions")
+        villages = Base.metadata.tables["villages"]
+        self.assertIn("locality_type", villages.c)
+        self.assertFalse(villages.c.locality_type.nullable)
+        stations = Base.metadata.tables["polling_stations"]
+        self.assertIn("village_id", stations.c)
+        self.assertTrue(stations.c.village_id.nullable)
+        self.assertIn("idx_stations_village", {index.name for index in stations.indexes})
 
 
 if __name__ == "__main__":

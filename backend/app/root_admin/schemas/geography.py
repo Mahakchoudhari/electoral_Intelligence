@@ -139,25 +139,53 @@ class ConstituencyUpdateIn(BaseModel):
         return self
 
 
+_LOCALITY_TYPES = frozenset({"village", "city_town", "ward", "area", "unknown"})
+
+
 class VillageCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     ac_no: int = Field(gt=0)
     village_code: str | None = Field(default=None, max_length=100)
     sentiment: str | None = Field(default=None, max_length=50)
+    locality_type: str = Field(default="unknown", max_length=32)
 
     @field_validator("name")
     @classmethod
     def strip_name(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Village name is required")
+            raise ValueError("Locality name is required")
+        return cleaned
+
+    @field_validator("locality_type")
+    @classmethod
+    def validate_locality_type(cls, value: str) -> str:
+        cleaned = (value or "unknown").strip().lower()
+        if cleaned not in _LOCALITY_TYPES:
+            raise ValueError(
+                "locality_type must be one of: village, city_town, ward, area, unknown"
+            )
         return cleaned
 
 
+class VillageBulkDeleteIn(BaseModel):
+    village_ids: list[int] = Field(min_length=1, max_length=100)
+
+    @field_validator("village_ids")
+    @classmethod
+    def validate_ids(cls, value: list[int]) -> list[int]:
+        if any(item <= 0 for item in value) or len(set(value)) != len(value):
+            raise ValueError("Select unique positive locality IDs")
+        return value
+
+
 class VillageUpdateIn(BaseModel):
+    ac_no: int | None = Field(default=None, gt=0)
+    reason: str | None = Field(default=None, max_length=2000)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     village_code: str | None = Field(default=None, max_length=100)
     sentiment: str | None = Field(default=None, max_length=50)
+    locality_type: str | None = Field(default=None, max_length=32)
     clear_village_code: bool = False
     clear_sentiment: bool = False
 
@@ -168,7 +196,19 @@ class VillageUpdateIn(BaseModel):
             return None
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Village name is required")
+            raise ValueError("Locality name is required")
+        return cleaned
+
+    @field_validator("locality_type")
+    @classmethod
+    def validate_locality_type(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in _LOCALITY_TYPES:
+            raise ValueError(
+                "locality_type must be one of: village, city_town, ward, area, unknown"
+            )
         return cleaned
 
 
@@ -240,6 +280,7 @@ class BoundaryCreateIn(BaseModel):
 
 class BoundaryUpdateIn(BaseModel):
     expected_version_no: int = Field(ge=0)
+    ac_no: int | None = Field(default=None, gt=0)
     geometry: dict[str, Any] | None = Field(
         default=None,
         validation_alias=AliasChoices("geometry", "gis_object"),
@@ -275,6 +316,7 @@ class BoundaryUpdateIn(BaseModel):
         touched = any(
             [
                 self.geometry is not None,
+                self.ac_no is not None,
                 self.name is not None,
                 self.alternate_name is not None,
                 self.village_id is not None,
@@ -286,6 +328,22 @@ class BoundaryUpdateIn(BaseModel):
         )
         if not touched:
             raise ValueError("At least one boundary field must be provided")
+        return self
+
+
+class BoundaryDeleteItem(BaseModel):
+    objectid: int = Field(gt=0)
+    expected_version_no: int = Field(ge=0)
+
+
+class BoundaryBulkDeleteIn(BaseModel):
+    boundaries: list[BoundaryDeleteItem] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def unique_boundaries(self) -> BoundaryBulkDeleteIn:
+        ids = [item.objectid for item in self.boundaries]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Boundary objectids must be unique")
         return self
 
 

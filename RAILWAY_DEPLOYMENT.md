@@ -15,6 +15,7 @@ Set **Root Directory = `/`** (repository root) for **all three services** so Doc
 | **Frontend** | `development` | `/` | `frontend/railway.toml` | `frontend/Dockerfile` | `/health` |
 | **Analytics Backend** | `development` | `/` | `backend/railway.toml` | `backend/Dockerfile` | `/health` |
 | **Caller Service** | `development` | `/` | `caller-service/railway.toml` | `caller-service/Dockerfile` | `/health` |
+| **GIS Worker Service** | `development` | `/` | `workers/gis_worker/railway.toml` | `workers/gis_worker/Dockerfile` | Private (`python -m gis_worker.main --healthcheck`) |
 
 ---
 
@@ -24,9 +25,13 @@ Set **Root Directory = `/`** (repository root) for **all three services** so Doc
   - Build: `npm ci` + `npm run build` (embeds `VITE_API_URL`, `VITE_GRAPHQL_API`, `VITE_CALLER_API_URL` at build time)
   - Start: `nginx -g "daemon off;"` using `frontend/nginx.conf.template` listening on dynamic `${PORT:-8080}`, with SPA fallback (`/* -> /index.html`) and `/health` returning `200 ok`.
 - **Analytics Backend (`backend/Dockerfile`)**
-  - Build: installs `packages/electoral_db` and FastAPI/Strawberry/Uvicorn dependencies.
+  - Build: installs `packages/electoral_db` and FastAPI/Strawberry/Uvicorn dependencies (`GIS_EMBEDDED_WORKER=false`).
   - Start: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`
   - Health: `GET /health`
+- **Dedicated GIS Worker Service (`workers/gis_worker/Dockerfile`)**
+  - Build: installs `packages/electoral_db`, shared `backend/app/root_admin/services/gis_integrity`, and `workers/gis_worker` (2 vCPU / 2 GB RAM initial recommendation; no public endpoint).
+  - Start: `python -m gis_worker.main`
+  - Health: DB heartbeats (`public.gis_worker_heartbeats`), checked via `python -m gis_worker.main --healthcheck`. See [RAILWAY_GIS_WORKER_RUNBOOK.md](file:///home/mayank/Projects/electoral-intelligence-final/RAILWAY_GIS_WORKER_RUNBOOK.md).
 - **Caller Service (`caller-service/Dockerfile`)**
   - Build: installs `caller-service/requirements.txt` (including sibling `../packages/electoral_db`).
   - Start: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8001}`

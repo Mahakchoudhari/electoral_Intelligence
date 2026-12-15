@@ -7,6 +7,8 @@ from .legacy_catalog import metadata as baseline_metadata
 from .legacy_models import NAMES as BASE_NAMES, _relationships
 from .auth_catalog import metadata as auth_metadata
 from .admin_ops_catalog import metadata as admin_ops_metadata
+from .gis_integrity_catalog import metadata as gis_integrity_metadata
+from .polling_identity_catalog import metadata as polling_identity_metadata
 
 metadata = sa.MetaData()
 for table in baseline_metadata.sorted_tables:
@@ -101,6 +103,12 @@ for name in (
 ):
     admin_ops_metadata.tables[name].to_metadata(metadata)
 
+for table in gis_integrity_metadata.tables.values():
+    table.to_metadata(metadata)
+
+for table in polling_identity_metadata.tables.values():
+    table.to_metadata(metadata)
+
 NAMES = {
     **BASE_NAMES,
     "auth_roles": "AuthRoles",
@@ -110,6 +118,20 @@ NAMES = {
     "village_boundary_versions": "VillageBoundaryVersions",
     "booth_result_corrections": "BoothResultCorrections",
     "data_quality_resolutions": "DataQualityResolutions",
+    "gis_integrity_audits": "GisIntegrityAudits",
+    "gis_integrity_issues": "GisIntegrityIssues",
+    "gis_integrity_plans": "GisIntegrityPlans",
+    "ac_boundary_versions": "AcBoundaryVersions",
+    "gis_jobs": "GisJobs",
+    "gis_worker_heartbeats": "GisWorkerHeartbeats",
+    "gis_evidence": "GisEvidence",
+    "gis_ai_runs": "GisAiRuns",
+    "gis_verified_exceptions": "GisVerifiedExceptions",
+    "gis_repair_history": "GisRepairHistory",
+    "gis_anomaly_clusters": "GisAnomalyClusters",
+    "gis_investigations": "GisInvestigations",
+    "polling_identity_jobs": "PollingIdentityJobs",
+    "polling_identity_proposals": "PollingIdentityProposals",
 }
 Base = automap_base(metadata=metadata)
 Base.prepare(classname_for_table=lambda base, name, table: NAMES[name], generate_relationship=_relationships)

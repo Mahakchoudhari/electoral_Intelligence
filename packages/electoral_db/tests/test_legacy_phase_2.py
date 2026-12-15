@@ -12,10 +12,10 @@ from electoral_db.database_compatibility import (
 
 class CurrentLegacyModelsTests(unittest.TestCase):
  def test_current_catalog_import_before_public_models(self):
-  result=subprocess.run([sys.executable,'-c','import electoral_db.application_models; from electoral_db.models import Base, CallCentreUser, AuthRoles; assert len(Base.metadata.tables)==26'],capture_output=True)
+  result=subprocess.run([sys.executable,'-c','import electoral_db.application_models; from electoral_db.models import Base, CallCentreUser, AuthRoles; assert len(Base.metadata.tables)==40'],capture_output=True)
   self.assertEqual(result.returncode,0,result.stderr.decode())
  def test_active_metadata_expands_auth_without_mutating_baseline(self):
-  self.assertEqual(len(models.Base.metadata.tables),26)
+  self.assertEqual(len(models.Base.metadata.tables),40)
   self.assertEqual(len(LegacyBase.metadata.tables),19)
   self.assertNotIn('is_active',LegacyBase.metadata.tables['call_centre_user'].c)
   self.assertIn('is_active',models.CallCentreUser.__table__.c)

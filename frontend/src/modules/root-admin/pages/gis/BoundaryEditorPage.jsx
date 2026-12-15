@@ -17,6 +17,7 @@ import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminResource } from "../../hooks/useRootAdminResource.js";
 import { useRootAdminToast } from "../../hooks/useToast.js";
+import { getBoundaryEditorCatalogs } from "../../services/api/gisApi.js";
 import {
   cloneGeometry,
   closeRing,
@@ -38,6 +39,7 @@ import {
 } from "../../services/rootAdminApi.js";
 
 const DEFAULT_SNAP_TOLERANCE_DEG = 0.00015;
+const VERTEX_PAGE_SIZE = 200;
 
 const SAMPLE_UPLOAD_GEOJSON = {
   type: "Feature",
@@ -117,7 +119,7 @@ function boundaryMetadata(boundary) {
     alternate_name: boundary.alternate_name || "",
     ac_no: String(boundary.ac_no ?? ""),
     village_id: String(boundary.village_id ?? ""),
-    v_lgd: String(boundary.v_lgd ?? ""),
+    v_lgd: String(boundary.vil_lgd ?? boundary.v_lgd ?? ""),
   };
 }
 
@@ -137,7 +139,7 @@ function createMidpointIcon() {
 export default function BoundaryEditorPage() {
   const { id } = useParams();
   const { data, loading, error } = useRootAdminResource(
-    () => getBoundaryById(id, { include_geojson: "full" }),
+    ({ signal }) => getBoundaryById(id, { include_geojson: "full", signal }),
     id
   );
 
@@ -175,11 +177,16 @@ function BoundaryEditor({ id, data }) {
     () => data.expected_version_no ?? data.boundary?.version_no ?? 0
   );
   const [meta, setMeta] = useState(() => boundaryMetadata(saved));
+  const [villageCatalog, setVillageCatalog] = useState({ ac: String(saved.ac_no), items: data.villages || [] });
+  const [editorCatalog, setEditorCatalog] = useState({ acs: [], allBoundaries: [] });
+  const [villagesLoading, setVillagesLoading] = useState(false);
+  const [villagesError, setVillagesError] = useState("");
   const [draft, setDraft] = useState(() => initialDraft(saved.gis_object));
   const draftGeom = draft.geometry;
   const originalGeom = saved.gis_object;
   const [activePolyIdx, setActivePolyIdx] = useState(0);
   const [selectedVertexIdx, setSelectedVertexIdx] = useState(null);
+  const [vertexPage, setVertexPage] = useState(0);
   const [showOriginalOverlay, setShowOriginalOverlay] = useState(true);
   const [showBasemap, setShowBasemap] = useState(true);
   const [drawMode, setDrawMode] = useState(false);
@@ -199,6 +206,8 @@ function BoundaryEditor({ id, data }) {
   const [pendingRoute, setPendingRoute] = useState("");
   const [geojsonError, setGeojsonError] = useState("");
   const [saveReason, setSaveReason] = useState("");
+  const [confirmSave, setConfirmSave] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [versions, setVersions] = useState([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [rollbackVersionNo, setRollbackVersionNo] = useState("");
@@ -207,6 +216,27 @@ function BoundaryEditor({ id, data }) {
   const fileInputRef = useRef(null);
   const readOnly = data?.read_only === true || data?.writable === false;
   const canEdit = !readOnly;
+
+  useEffect(() => {
+    if (!meta.ac_no) return;
+    let active = true;
+    const controller = new AbortController();
+    (async () => {
+      setVillagesLoading(true);
+      setVillagesError("");
+      try {
+        const result = await getBoundaryEditorCatalogs(meta.ac_no, { signal: controller.signal });
+        if (!active) return;
+        setVillageCatalog({ ac: meta.ac_no, items: result.villages || [] });
+        setEditorCatalog(result);
+      } catch (err) {
+        if (active) setVillagesError(err?.message || "Unable to load villages for this AC.");
+      } finally {
+        if (active) setVillagesLoading(false);
+      }
+    })();
+    return () => { active = false; controller.abort(); };
+  }, [meta.ac_no]);
 
   const clearAdvancedTool = () => {
     setToolMode("idle");
@@ -223,9 +253,13 @@ function BoundaryEditor({ id, data }) {
   const last = activeOuterRing.at(-1);
   const isClosed = first && last && first[0] === last[0] && first[1] === last[1];
   const editableVertices = isClosed ? activeOuterRing.slice(0, -1) : activeOuterRing;
+  const vertexPageCount = Math.max(1, Math.ceil(editableVertices.length / VERTEX_PAGE_SIZE));
+  const visibleVertexPage = Math.min(vertexPage, vertexPageCount - 1);
+  const vertexOffset = visibleVertexPage * VERTEX_PAGE_SIZE;
+  const visibleVertices = editableVertices.slice(vertexOffset, vertexOffset + VERTEX_PAGE_SIZE);
   const savedMeta = boundaryMetadata(saved);
-  const isDirty = Object.keys(meta).some((key) => meta[key] !== savedMeta[key]) ||
-    JSON.stringify(draftGeom) !== JSON.stringify(originalGeom);
+  const geometryDirty = useMemo(() => JSON.stringify(draftGeom) !== JSON.stringify(originalGeom), [draftGeom, originalGeom]);
+  const isDirty = Object.keys(meta).some((key) => meta[key] !== savedMeta[key]) || geometryDirty;
   const hasUnsavedEdits = isDirty || drawnPoints.length > 0;
 
   useEffect(() => {
@@ -260,6 +294,7 @@ function BoundaryEditor({ id, data }) {
   const selectPart = (index) => {
     setActivePolyIdx(index);
     setSelectedVertexIdx(null);
+    setVertexPage(0);
   };
 
   const requestRoute = (path) => {
@@ -272,11 +307,12 @@ function BoundaryEditor({ id, data }) {
   };
 
   const commitDraftGeometry = (nextGeom) => {
-    setDraft((current) => ({
-      geometry: nextGeom,
-      undo: [...current.undo.slice(-24), current.geometry],
-      redo: [],
-    }));
+    setDraft((current) => {
+      const undo = [...current.undo.slice(-24), current.geometry];
+      let vertices = undo.reduce((sum, geom) => sum + countGeometryVertices(geom), 0);
+      while (undo.length > 1 && vertices > 250000) vertices -= countGeometryVertices(undo.shift());
+      return { geometry: nextGeom, undo, redo: [] };
+    });
   };
 
   const updateVertex = (vertexIdx, nextLng, nextLat) => {
@@ -444,6 +480,7 @@ function BoundaryEditor({ id, data }) {
   };
 
   const handleSave = async () => {
+    if (saving || !confirmSave) return;
     if (!canEdit) {
       pushToast("GIS boundary updates are not available in this session.", { type: "warning" });
       return;
@@ -454,14 +491,16 @@ function BoundaryEditor({ id, data }) {
     }
     const reason = saveReason.trim();
     if (!reason) {
-      pushToast("Enter a reason before saving geometry changes.", { type: "warning" });
+      setSaveError("Enter a reason before saving boundary changes.");
       return;
     }
+    setSaveError("");
     setSaving(true);
     try {
       const result = await saveBoundary({
         objectid: Number(id),
-        geometry: draftGeom,
+        geometry: geometryDirty ? draftGeom : undefined,
+        ac_no: Number(meta.ac_no),
         expected_version_no: expectedVersionNo,
         name: meta.name,
         alternate_name: meta.alternate_name || null,
@@ -480,17 +519,17 @@ function BoundaryEditor({ id, data }) {
       setDraft(initialDraft(nextBoundary.gis_object));
       setFitTriggerGeom(nextBoundary.gis_object);
       setSaveReason("");
+      setConfirmSave(false);
       setDrawMode(false);
       setDrawnPoints([]);
       pushToast(`Saved boundary #${nextBoundary.objectid} as version ${nextBoundary.version_no}.`);
     } catch (err) {
       const status = err?.status || err?.statusCode;
-      pushToast(
+      setSaveError(
         err?.message ||
           (status === 409
             ? "Stale version — reload the boundary and retry."
-            : "Failed to save boundary."),
-        { type: status === 409 ? "warning" : "error" }
+            : "Failed to save boundary.")
       );
     } finally {
       setSaving(false);
@@ -745,9 +784,13 @@ function BoundaryEditor({ id, data }) {
     }
   };
 
-  const allBoundaries = data?.allBoundaries || [];
-  const villages = data?.villages || [];
-  const acs = data?.acs || [];
+  const allBoundaries = editorCatalog.allBoundaries.some((b) => b.objectid === saved.objectid)
+    ? editorCatalog.allBoundaries : [saved, ...editorCatalog.allBoundaries];
+  const villageOptions = villageCatalog.ac === meta.ac_no ? villageCatalog.items : [];
+  const villages = meta.village_id && !villageOptions.some((v) => String(v.village_id) === meta.village_id)
+    ? [{ village_id: Number(meta.village_id), name: saved.village_name || `Village #${meta.village_id}` }, ...villageOptions]
+    : villageOptions;
+  const acs = editorCatalog.acs.length ? editorCatalog.acs : [{ ac_no: saved.ac_no, name: saved.ac_name || `AC ${saved.ac_no}` }];
 
   return (
     <div className="ra-page">
@@ -807,7 +850,11 @@ function BoundaryEditor({ id, data }) {
                 ? "Save geometry and metadata (reason required)"
                 : "GIS writes unavailable for this session"
             }
-            onClick={handleSave}
+            onClick={() => {
+              setSaveReason("");
+              setSaveError("");
+              setConfirmSave(true);
+            }}
           >
             {saving ? "Saving…" : "Save Boundary"}
           </button>
@@ -936,6 +983,7 @@ function BoundaryEditor({ id, data }) {
           <div className="ra-card-body" style={{ padding: "12px" }}>
             <div className="ra-map-frame">
               <MapContainer
+                preferCanvas
                 center={[29.02, 77.22]}
                 zoom={12}
                 zoomAnimation={false}
@@ -1020,7 +1068,9 @@ function BoundaryEditor({ id, data }) {
                 ))}
 
                 {canEdit && !drawMode && toolMode === "idle" && !saving &&
-                  editableVertices.map((pt, idx) => (
+                  visibleVertices.map((pt, localIdx) => {
+                    const idx = vertexOffset + localIdx;
+                    return (
                     <Marker
                       key={`v-${activePolyIdx}-${idx}-${pt[0]}-${pt[1]}`}
                       position={[pt[1], pt[0]]}
@@ -1038,11 +1088,13 @@ function BoundaryEditor({ id, data }) {
                         Vertex #{idx + 1} ({pt[1].toFixed(4)}, {pt[0].toFixed(4)})
                       </Tooltip>
                     </Marker>
-                  ))}
+                    );
+                  })}
 
                 {canEdit && !drawMode && toolMode === "idle" && !saving &&
                   editableVertices.length >= 2 &&
-                  editableVertices.map((pt, idx) => {
+                  visibleVertices.map((pt, localIdx) => {
+                    const idx = vertexOffset + localIdx;
                     const nextPt = editableVertices[(idx + 1) % editableVertices.length];
                     const midLat = (pt[1] + nextPt[1]) / 2;
                     const midLng = (pt[0] + nextPt[0]) / 2;
@@ -1252,7 +1304,7 @@ function BoundaryEditor({ id, data }) {
             <div className="ra-card-header">
               <h2>Geometry Validation</h2>
               <StatusBadge tone={validation.valid ? "success" : "danger"}>
-                {validation.valid ? "Valid SRID 4326" : "Invalid Geometry"}
+                {validation.valid ? (validation.topologyChecked ? "Valid SRID 4326" : "Structure valid") : "Invalid Geometry"}
               </StatusBadge>
             </div>
             <div className="ra-card-body" style={{ display: "grid", gap: "8px" }}>
@@ -1319,10 +1371,13 @@ function BoundaryEditor({ id, data }) {
                     id="ra-gis-ac"
                     className="ra-select"
                     value={meta.ac_no}
-                    disabled
-                    title="AC reassignment is not supported on boundary PATCH."
+                    disabled={!canEdit || saving}
+                    onChange={(e) => {
+                      setMeta((prev) => ({ ...prev, ac_no: e.target.value, village_id: "" }));
+                      clearAdvancedTool();
+                    }}
                   >
-                    <option value="">Unassigned</option>
+                    <option value="" disabled>Select constituency</option>
                     {acs.map((a) => (
                       <option key={a.ac_no} value={a.ac_no}>
                         AC {a.ac_no} · {a.name}
@@ -1336,7 +1391,7 @@ function BoundaryEditor({ id, data }) {
                     id="ra-gis-vil"
                     className="ra-select"
                     value={meta.village_id}
-                    disabled={!canEdit || saving}
+                    disabled={!canEdit || saving || villagesLoading}
                     onChange={(e) =>
                       setMeta((prev) => ({ ...prev, village_id: e.target.value }))
                     }
@@ -1350,6 +1405,14 @@ function BoundaryEditor({ id, data }) {
                   </select>
                 </div>
               </div>
+
+              {meta.ac_no !== savedMeta.ac_no && (
+                <div className="ra-alert ra-alert-warning">
+                  Changing AC clears the previous village link. Select a village in the new AC or leave it unlinked. The polygon stays the same unless you edit it.
+                </div>
+              )}
+              {villagesLoading && <p role="status">Loading villages for selected AC…</p>}
+              {villagesError && <p role="alert">{villagesError}</p>}
 
               {polygons.length > 1 && (
                 <div className="ra-form-field">
@@ -1369,20 +1432,6 @@ function BoundaryEditor({ id, data }) {
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
-
-              {canEdit && (
-                <div className="ra-form-field">
-                  <label className="ra-form-label" htmlFor="ra-gis-reason">Save reason (required)</label>
-                  <input
-                    id="ra-gis-reason"
-                    className="ra-input"
-                    value={saveReason}
-                    disabled={saving}
-                    placeholder="Why is this geometry changing?"
-                    onChange={(e) => setSaveReason(e.target.value)}
-                  />
                 </div>
               )}
 
@@ -1420,6 +1469,13 @@ function BoundaryEditor({ id, data }) {
               <h2>Vertices (Part #{activePolyIdx + 1})</h2>
               <span className="ra-badge ra-badge-neutral">{editableVertices.length} pts</span>
             </div>
+            {vertexPageCount > 1 && (
+              <div className="ra-card-body" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button type="button" className="ra-btn ra-btn-sm" disabled={visibleVertexPage === 0} onClick={() => setVertexPage(visibleVertexPage - 1)}>Previous vertices</button>
+                <span role="status">{vertexOffset + 1}–{Math.min(vertexOffset + VERTEX_PAGE_SIZE, editableVertices.length)} of {editableVertices.length}</span>
+                <button type="button" className="ra-btn ra-btn-sm" disabled={visibleVertexPage + 1 >= vertexPageCount} onClick={() => setVertexPage(visibleVertexPage + 1)}>Next vertices</button>
+              </div>
+            )}
             <div className="ra-table-scroll" style={{ maxHeight: "200px" }}>
               <table className="ra-table">
                 <thead>
@@ -1430,7 +1486,9 @@ function BoundaryEditor({ id, data }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {editableVertices.map((pt, idx) => (
+                  {visibleVertices.map((pt, localIdx) => {
+                    const idx = vertexOffset + localIdx;
+                    return (
                     <tr key={idx} className={selectedVertexIdx === idx ? "is-selected" : ""}>
                       <td><span className="ra-code">{idx + 1}</span></td>
                       <td style={{ fontFamily: "monospace", fontSize: "11.5px" }}>
@@ -1447,7 +1505,8 @@ function BoundaryEditor({ id, data }) {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1531,6 +1590,34 @@ function BoundaryEditor({ id, data }) {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmSave}
+        title={`Save Boundary #${id}`}
+        message="Enter the reason for these changes. It will be recorded in version history and the audit log."
+        confirmLabel="Save changes"
+        busy={saving}
+        confirmDisabled={!saveReason.trim()}
+        onCancel={() => setConfirmSave(false)}
+        onConfirm={handleSave}
+      >
+        <div className="ra-form-field">
+          <label className="ra-form-label" htmlFor="ra-gis-reason">Save reason (required)</label>
+          <textarea
+            id="ra-gis-reason"
+            className="ra-input"
+            value={saveReason}
+            disabled={saving}
+            placeholder="Why is this boundary changing?"
+            onChange={(e) => setSaveReason(e.target.value)}
+            maxLength={2000}
+            rows={3}
+            required
+            autoFocus
+          />
+        </div>
+        {saveError && <p className="ra-alert ra-alert-error" role="alert">{saveError}</p>}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={confirmDiscard}

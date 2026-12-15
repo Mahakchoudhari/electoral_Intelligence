@@ -1,38 +1,38 @@
 import { geographySearchParams, rootAdminRequest } from "./http.js";
-import { listConstituencies, listVillages } from "./geographyApi.js";
-import { fetchCatalogPages } from "./pagination.js";
 
 export async function listBoundaries(params = {}) {
   const query = geographySearchParams(params);
   return rootAdminRequest(`/api/root-admin/boundaries?${query}`);
 }
 
-export async function getBoundaryById(objectid, { include_geojson = "full" } = {}) {
+export async function deleteBoundary(objectid, expectedVersionNo) {
+  const query = new URLSearchParams({ expected_version_no: expectedVersionNo });
+  return rootAdminRequest(`/api/root-admin/boundaries/${encodeURIComponent(objectid)}?${query}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bulkDeleteBoundaries(boundaries) {
+  return rootAdminRequest("/api/root-admin/boundaries/bulk-delete", {
+    method: "POST",
+    body: {
+      boundaries: boundaries.map((boundary) => ({
+        objectid: boundary.objectid,
+        expected_version_no: boundary.version_no ?? 0,
+      })),
+    },
+  });
+}
+
+export async function getBoundaryById(objectid, { include_geojson = "full", signal } = {}) {
   const search = new URLSearchParams({ include_geojson });
   const detail = await rootAdminRequest(
-    `/api/root-admin/boundaries/${encodeURIComponent(objectid)}?${search.toString()}`
+    `/api/root-admin/boundaries/${encodeURIComponent(objectid)}?${search.toString()}`,
+    { signal }
   );
-  const acNo = detail?.boundary?.ac_no ?? detail?.ac_no;
-  // Companion catalogs for editor dropdowns — page through small AC set; scope
-  // same-AC boundaries/villages so we never hydrate the full 15k/36k tables.
-  const [boundaries, villages, constituencies] = await Promise.all([
-    fetchCatalogPages(listBoundaries, acNo != null ? { ac_no: acNo } : {}, {
-      maxItems: 500,
-      maxPages: 5,
-    }),
-    fetchCatalogPages(
-      listVillages,
-      { ...(acNo != null ? { ac_no: acNo } : {}) },
-      { maxItems: 500, maxPages: 5 }
-    ),
-    fetchCatalogPages(listConstituencies, {}),
-  ]);
   const readOnly = detail?.read_only === true || detail?.writable === false;
   return {
     ...detail,
-    allBoundaries: boundaries.items || [],
-    villages: villages.items || [],
-    acs: constituencies.items || [],
     read_only: readOnly,
     writable: !readOnly,
     expected_version_no:
@@ -40,6 +40,10 @@ export async function getBoundaryById(objectid, { include_geojson = "full" } = {
       detail?.boundary?.version_no ??
       0,
   };
+}
+
+export async function getBoundaryEditorCatalogs(acNo, { signal } = {}) {
+  return rootAdminRequest(`/api/root-admin/boundaries/editor-catalogs?ac_no=${encodeURIComponent(acNo)}`, { signal });
 }
 
 /**
@@ -69,7 +73,7 @@ export async function saveBoundary(payload = {}) {
   } = payload;
 
   const geom = geometry || gis_object;
-  if (!geom) {
+  if (!geom && objectid == null) {
     throw new Error("geometry is required to save a boundary.");
   }
 
@@ -85,6 +89,7 @@ export async function saveBoundary(payload = {}) {
       geometry: geom,
       reason: String(reason).trim(),
     };
+    if (ac_no != null) body.ac_no = Number(ac_no);
     if (name != null) body.name = name;
     if (alternate_name != null) body.alternate_name = alternate_name;
     if (village_id != null) body.village_id = Number(village_id);

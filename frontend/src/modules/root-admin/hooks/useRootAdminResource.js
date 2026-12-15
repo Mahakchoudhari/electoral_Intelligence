@@ -15,9 +15,10 @@ export function useRootAdminResource(fetcher, resourceKey) {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     async function load() {
       try {
-        const data = await fetchResource();
+        const data = await fetchResource({ signal: controller.signal });
         if (active) setResult({ resourceKey, revision, data, error: "" });
       } catch (err) {
         if (active) {
@@ -33,6 +34,7 @@ export function useRootAdminResource(fetcher, resourceKey) {
     load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [resourceKey, revision]);
 

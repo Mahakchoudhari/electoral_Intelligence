@@ -13,6 +13,7 @@ REVISION = 'legacy_20261210_01'
 PORT = 55434
 DATABASES = frozenset({
     'legacy_village_clone','legacy_village_empty',
+    'legacy_gis_integrity','legacy_gis_integrity_empty',
     'legacy_source_01','legacy_adopt_01','legacy_rebuild_01','legacy_write_01','legacy_refresh_01',
     'legacy_p2_migrate','legacy_p2_empty','legacy_p2_api','legacy_p2_replay',
     'legacy_p3b_caller','legacy_p4_combined',
@@ -35,7 +36,7 @@ _FORBIDDEN_REMOTE_HOST_MARKERS = frozenset({
     'pooler.supabase.com',    # LIVE_PROD
     'supabase.co',
 })
-_ALLOWED_REMOTE_QUERY = frozenset({'sslmode', 'channel_binding'})
+_ALLOWED_REMOTE_QUERY = frozenset({'sslmode', 'sslrootcert', 'channel_binding'})
 _remote_auth: ContextVar[dict | None] = ContextVar('legacy_remote_auth', default=None)
 
 def remote_authorization() -> dict | None:
