@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from typing import Any
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -13,10 +14,30 @@ from sqlalchemy import text
 from ..gis_integrity.common import actor_id, digest, one, rows, serialize
 
 
+def identity_job_payload(job: dict) -> dict[str, Any]:
+    """Normalize polling_identity_jobs.payload (JSONB dict; tolerate serialized str)."""
+    raw = job.get("payload")
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def identity_job_op(job: dict) -> str:
+    return str(identity_job_payload(job).get("op") or "").strip()
+
+
 def actor_from_identity_job(job: dict) -> dict:
     """Build audit actor dict from a queued polling_identity_job row."""
     created_by = int(job["requested_by"])
-    payload = job.get("payload") or {}
+    payload = identity_job_payload(job)
     username = payload.get("requested_by_username") or payload.get("acting_username")
     if not str(username or "").strip():
         username = f"root_admin:{created_by}"
@@ -42,8 +63,13 @@ def serialize_job_summary(row: dict) -> dict:
     return {k: data[k] for k in _JOB_LIST_SUMMARY_KEYS if k in data}
 
 
+_IDENTITY_SCAN_OPS = frozenset({"", "scan", "scan_ac"})
+
 __all__ = [
+    "_IDENTITY_SCAN_OPS",
     "actor_from_identity_job",
+    "identity_job_op",
+    "identity_job_payload",
     "actor_id",
     "digest",
     "one",

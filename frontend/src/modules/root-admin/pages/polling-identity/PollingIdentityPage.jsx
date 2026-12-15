@@ -1009,6 +1009,14 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
   const isRetryAi = job.payload?.op === "retry_ai";
+  const retryLooksLikeScan =
+    isRetryAi &&
+    (job.status === "running" || job.status === "queued") &&
+    typeof job.phase === "string" &&
+    (/\bstations processed\b/i.test(job.phase) ||
+      /\bdrafted \d+\/\d+ findings\b/i.test(job.phase) ||
+      /\bScanning\b/i.test(job.phase) ||
+      /\bScanned AC\b/i.test(job.phase));
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
   const applySummary = summarizeApplyJobResult(job.result);
@@ -1051,6 +1059,13 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
+      {retryLooksLikeScan ? (
+        <p className="ra-alert ra-alert-danger" style={{ margin: 0, fontSize: 13 }}>
+          This job is labeled <strong>AI retry</strong> but the worker is running a <strong>full AC scan</strong>{" "}
+          (old GIS worker build). <strong>Cancel</strong> this job, redeploy the GIS worker, then retry on one
+          correction again. Stage should say &quot;Calling AI provider&quot;, not hundreds of findings.
+        </p>
+      ) : null}
       {job.status === "completed" && isRetryAi ? (
         <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
           AI updated the draft correction. Open Review to see the new preview.

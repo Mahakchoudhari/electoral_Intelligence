@@ -12,7 +12,14 @@ from sqlalchemy import text as sa_text
 
 from .ai import parse_with_ai
 from .audit import scan_ac
-from .common import actor_from_identity_job, one, rows
+from .common import (
+    _IDENTITY_SCAN_OPS,
+    actor_from_identity_job,
+    identity_job_op,
+    identity_job_payload,
+    one,
+    rows,
+)
 from ..audit import record_admin_audit
 from . import corrections
 from .corrections import (
@@ -745,8 +752,10 @@ async def execute_claimed_job(
     """
     from ..gis_integrity.queue import JobCancelledError, LeaseLostError
 
-    payload = job.get("payload") or {}
-    if payload.get("op") == "apply_ac":
+    job = {**job, "payload": identity_job_payload(job)}
+    payload = job["payload"]
+    op = identity_job_op(job)
+    if op == "apply_ac":
         await _execute_apply_ac_job(
             runtime,
             job,
@@ -756,7 +765,7 @@ async def execute_claimed_job(
             db_sem=db_sem,
         )
         return
-    if payload.get("op") == "retry_ai":
+    if op == "retry_ai":
         await _execute_retry_ai_job(
             runtime,
             job,
@@ -765,6 +774,27 @@ async def execute_claimed_job(
             heartbeat_seconds=heartbeat_seconds,
             db_sem=db_sem,
         )
+        return
+
+    if op and op not in _IDENTITY_SCAN_OPS:
+        queue = queue or get_identity_queue()
+        job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
+        lease_id = job.get("lease_id")
+        fencing = int(job.get("fencing_token") or 0)
+        if lease_id is not None:
+            lease_id = lease_id if isinstance(lease_id, UUID) else UUID(str(lease_id))
+            async with _identity_db_session(runtime, db_sem) as session:
+                await queue.fail_or_retry(
+                    session,
+                    job_id=job_id,
+                    lease_id=lease_id,
+                    fencing_token=fencing,
+                    error=(
+                        f"Unsupported polling_identity job op {op!r} on this worker "
+                        "(deploy latest GIS worker; retry_ai must not run as AC scan)"
+                    ),
+                )
+        logger.error("polling_identity job %s refused scan fallback for op=%r", job_id, op)
         return
 
     queue = queue or get_identity_queue()
