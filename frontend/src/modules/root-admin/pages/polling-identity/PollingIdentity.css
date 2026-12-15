@@ -1,0 +1,307 @@
+.pi-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ra-space-300);
+}
+
+.pi-workspace-header h1 {
+  margin: 0 0 var(--ra-space-50);
+  color: var(--ra-structural);
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.pi-workspace-header p {
+  margin: 0;
+  max-width: 52rem;
+}
+
+.pi-scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ra-space-200);
+  align-items: flex-end;
+  padding: var(--ra-space-200);
+  background: var(--ra-surface);
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+  box-shadow: var(--ra-shadow-sm);
+}
+
+.pi-scope-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ra-space-200);
+  margin-left: auto;
+  font-size: 12.5px;
+}
+
+.pi-worker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--ra-radius-full);
+  background: var(--ra-structural-soft);
+  color: var(--ra-structural);
+  font-weight: 500;
+}
+
+.pi-worker-pill.is-online::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ra-success);
+}
+
+.pi-worker-pill.is-offline::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ra-text-muted);
+}
+
+.pi-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ra-space-75);
+  border-bottom: 1px solid var(--ra-border);
+  padding-bottom: var(--ra-space-75);
+}
+
+.pi-tab {
+  padding: 8px 14px;
+  border: none;
+  border-radius: var(--ra-radius-8) var(--ra-radius-8) 0 0;
+  background: transparent;
+  color: var(--ra-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.pi-tab:hover:not(:disabled) {
+  color: var(--ra-structural);
+  background: var(--ra-surface-muted);
+}
+
+.pi-tab.is-active {
+  color: var(--ra-accent-accessible);
+  background: var(--ra-accent-soft);
+  box-shadow: inset 0 -2px 0 var(--ra-accent);
+}
+
+.pi-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pi-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--ra-space-200);
+}
+
+.pi-metric-card {
+  padding: var(--ra-space-200);
+  background: var(--ra-surface);
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+}
+
+.pi-metric-card h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ra-text-muted);
+}
+
+.pi-metric-card strong {
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: var(--ra-structural);
+  line-height: 1.1;
+}
+
+.pi-panel {
+  padding: var(--ra-space-300);
+  background: var(--ra-surface);
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+}
+
+.pi-scan-modes {
+  display: grid;
+  gap: var(--ra-space-100);
+  margin-top: var(--ra-space-200);
+}
+
+.pi-scan-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ra-space-100);
+  padding: var(--ra-space-100);
+  border-radius: var(--ra-radius-8);
+  cursor: pointer;
+}
+
+.pi-scan-mode:has(input:checked) {
+  background: var(--ra-structural-soft);
+}
+
+.pi-scan-mode input {
+  margin-top: 3px;
+}
+
+.pi-job-card {
+  display: grid;
+  gap: var(--ra-space-100);
+  padding: var(--ra-space-200);
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+  background: var(--ra-bg-elevated);
+}
+
+.pi-job-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ra-space-100);
+}
+
+.pi-job-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ra-structural);
+}
+
+.pi-job-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  gap: var(--ra-space-100);
+  font-size: 12px;
+}
+
+.pi-job-meta-grid dt {
+  margin: 0;
+  color: var(--ra-text-muted);
+  font-weight: 500;
+}
+
+.pi-job-meta-grid dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  color: var(--ra-text);
+}
+
+.pi-job-error {
+  margin: 0;
+  padding: var(--ra-space-100);
+  border-radius: var(--ra-radius-8);
+  background: var(--ra-danger-soft);
+  color: var(--ra-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.pi-review-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--ra-space-200);
+}
+
+@media (min-width: 960px) {
+  .pi-review-split {
+    grid-template-columns: 3fr 2fr;
+    align-items: start;
+  }
+}
+
+.pi-correction-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+  max-height: min(70vh, 640px);
+  overflow: auto;
+}
+
+.pi-correction-row {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  padding: var(--ra-space-100) var(--ra-space-200);
+  border: none;
+  border-bottom: 1px solid var(--ra-border);
+  background: var(--ra-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.pi-correction-row:last-child {
+  border-bottom: none;
+}
+
+.pi-correction-row:hover {
+  background: var(--ra-surface-muted);
+}
+
+.pi-correction-row.is-selected {
+  background: var(--ra-accent-soft);
+  box-shadow: inset 3px 0 0 var(--ra-accent);
+}
+
+.pi-detail-panel {
+  position: sticky;
+  top: var(--ra-space-200);
+  padding: var(--ra-space-200);
+  border: 1px solid var(--ra-border);
+  border-radius: var(--ra-radius-12);
+  background: var(--ra-bg-elevated);
+  max-height: min(70vh, 640px);
+  overflow: auto;
+}
+
+.pi-detail-panel h3 {
+  margin: 0 0 var(--ra-space-100);
+  font-size: 14px;
+  color: var(--ra-structural);
+}
+
+.pi-actions-sticky {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ra-space-100);
+  padding-top: var(--ra-space-200);
+  margin-top: var(--ra-space-200);
+  border-top: 1px solid var(--ra-border);
+}
+
+.pi-tech-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ra-text-muted);
+  margin-top: var(--ra-space-100);
+}
+
+.pi-tech-details pre {
+  margin: var(--ra-space-75) 0 0;
+  padding: var(--ra-space-100);
+  font-size: 11px;
+  background: var(--ra-surface-muted);
+  border-radius: var(--ra-radius-8);
+  overflow: auto;
+  max-height: 200px;
+}

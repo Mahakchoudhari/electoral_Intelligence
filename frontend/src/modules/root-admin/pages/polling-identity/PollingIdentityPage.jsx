@@ -1,110 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import DataTable from "../../components/DataTable.jsx";
 import Pagination from "../../components/Pagination.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { DEFAULT_PAGE_SIZE } from "../../services/api/pagination.js";
 import { listConstituencyOptions, listDistrictOptions } from "../../services/api/geographyApi.js";
+import { getWorkersStatus } from "../../services/api/gisIntegrityApi.js";
 import * as api from "../../services/api/pollingIdentityApi.js";
 import { useJobEventStream } from "../../hooks/useJobEventStream.js";
 import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
+import "./PollingIdentity.css";
+import {
+  BATCH_MAX,
+  TABS,
+  TERMINAL_JOB_STATUSES,
+  encodingLabel,
+  formatWhen,
+  isStep4BulkAction,
+  jobDisplayTitle,
+  jobStatusTone,
+  kindLabel,
+  previewCell,
+  shortJobId,
+} from "./pollingIdentityUtils.js";
 
 const EMPTY = [];
-const BATCH_MAX = 200;
-const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const APPLY_JOB_POLL_MS = 2000;
 const APPLY_JOB_TIMEOUT_MS = 15 * 60 * 1000;
-
-function isStep4BulkAction(action) {
-  return (
-    action === "approve_scoped" ||
-    action === "apply_scoped" ||
-    (typeof action === "string" && action.startsWith("batch_"))
-  );
-}
 
 function batchBusyLabel(action, busyAction) {
   const key = `batch_${action}`;
   if (busyAction !== key) {
-    const titles = {
-      approve: "Approve selected",
-      apply: "Apply selected",
-      reject: "Reject selected",
-      rollback: "Rollback selected",
-    };
-    return titles[action] || action;
+    return { approve: "Approve", apply: "Apply", reject: "Reject", rollback: "Rollback" }[action] || action;
   }
-  const progress = {
-    approve: "Approving selected…",
-    apply: "Applying selected…",
-    reject: "Rejecting selected…",
-    rollback: "Rolling back selected…",
-  };
-  return progress[action] || `${action}…`;
-}
-
-const STEPS = [
-  { id: 1, title: "Scope", hint: "District, AC & scan" },
-  { id: 2, title: "Jobs", hint: "Track identity jobs" },
-  { id: 3, title: "Review", hint: "Filter proposals" },
-  { id: 4, title: "Apply", hint: "Approve & commit" },
-];
-
-function shortJobId(jobId) {
-  if (!jobId) return "—";
-  return jobId.length > 8 ? `${jobId.slice(0, 8)}…` : jobId;
-}
-
-function jobStatusTone(status, cancelRequested) {
-  if (cancelRequested) return "warning";
-  if (status === "completed") return "success";
-  if (status === "failed") return "danger";
-  if (status === "cancelled") return "neutral";
-  if (status === "running" || status === "queued") return "info";
-  return "neutral";
-}
-
-function computeDefaultStep({ hasActiveJobs, proposalsTotal, jobsCount }) {
-  if (hasActiveJobs) return 2;
-  if (proposalsTotal > 0) return 3;
-  if (jobsCount > 0) return 2;
-  return 1;
-}
-
-function previewCell(row) {
-  const p = row.preview || {};
-  if (row.kind === "normalize_station_name") {
-    return `${p.before_station_name || "—"} → ${p.after_station_name || "—"}`;
-  }
-  if (row.kind === "set_booth_name") {
-    return `${p.before_booth_name || "(none)"} → ${p.after_booth_name || "—"}`;
-  }
-  if (row.kind === "set_locality_type") {
-    return `${p.before_locality_type || "—"} → ${p.after_locality_type || "—"}`;
-  }
-  if (row.kind === "link_station_locality") {
-    const vn = p.village_name ? ` (${p.village_name})` : "";
-    return `village_id → ${p.after_village_id || "—"}${vn}`;
-  }
-  if (row.kind === "link_booth_locality") {
-    return `booth ${p.booth_no || "?"} → vil ${p.after_village_id || "—"} (${p.match_method || "—"})`;
-  }
-  if (row.kind === "investigate_village_conflict") {
-    return `conflict: ${p.original_value || "—"} vs ${p.proposed_value || "?"}`;
-  }
-  if (row.kind === "unresolved_encoding") {
-    return `unresolved: ${p.original_value || "—"}`;
-  }
-  if (p.decoded_unicode) {
-    return `${p.before_station_name || "—"} → ${p.decoded_unicode}`;
-  }
-  return JSON.stringify(p).slice(0, 120);
-}
-
-function encodingLabel(row) {
-  const sr = row.evidence?.script_repair;
-  if (!sr) return "—";
-  return sr.encoding_type || "—";
+  return { approve: "Approving…", apply: "Applying…", reject: "Rejecting…", rollback: "Rolling back…" }[action] || "…";
 }
 
 export default function PollingIdentityPage() {
@@ -113,38 +41,51 @@ export default function PollingIdentityPage() {
   const [acs, setAcs] = useState(EMPTY);
   const [district, setDistrict] = useState("");
   const [ac, setAc] = useState("");
+  const [activeTab, setActiveTab] = useState("overview");
+
   const [jobs, setJobs] = useState(EMPTY);
   const [proposals, setProposals] = useState(EMPTY);
   const [proposalsTotal, setProposalsTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [selected, setSelected] = useState(() => new Set());
+  const [focusedProposalId, setFocusedProposalId] = useState(null);
+
   const [statusFilter, setStatusFilter] = useState("draft");
   const [reason, setReason] = useState("Identity repair after AC scan review");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
+
   const [aiMode, setAiMode] = useState("hybrid");
   const [encodingFilter, setEncodingFilter] = useState("all");
   const [jobFilter, setJobFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
   const [scopeSummary, setScopeSummary] = useState(null);
-  const [breakdown, setBreakdown] = useState(null);
-  const [showBreakdown, setShowBreakdown] = useState(false);
+  const [acMetrics, setAcMetrics] = useState(null);
+
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [loadingScope, setLoadingScope] = useState(false);
-  const [loadingBreakdown, setLoadingBreakdown] = useState(false);
-  const [activeStep, setActiveStep] = useState(1);
-  const [stepTouched, setStepTouched] = useState(false);
-  const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  const [workerOnline, setWorkerOnline] = useState(false);
   const [applyJobTrack, setApplyJobTrack] = useState(null);
   const trackedApplyJobIdRef = useRef(null);
 
-  const dataLoading = loadingJobs || loadingProposals || loadingScope;
   const step4BulkInFlight = busy && isStep4BulkAction(busyAction);
   const step4ApplyGuard = step4BulkInFlight || Boolean(applyJobTrack);
+
+  const acLabel = useMemo(() => {
+    const row = acs.find((r) => String(r.ac_no) === String(ac));
+    return row ? `AC ${row.ac_no} — ${row.name}` : ac ? `AC ${ac}` : "";
+  }, [acs, ac]);
+
+  const districtLabel = useMemo(() => {
+    const row = districts.find((d) => String(d.district_code) === String(district));
+    return row?.name || "";
+  }, [districts, district]);
 
   useEffect(() => {
     let stopped = false;
@@ -178,77 +119,154 @@ export default function PollingIdentityPage() {
     };
   }, [district]);
 
-  const reload = useCallback(async (options = {}) => {
-    const { silent = false } = options;
+  const loadAcMetrics = useCallback(async () => {
     if (!ac) {
-      setJobs([]);
-      setProposals([]);
-      setProposalsTotal(0);
-      setScopeSummary(null);
-      setLoadingJobs(false);
-      setLoadingProposals(false);
-      setLoadingScope(false);
+      setAcMetrics(null);
       return;
     }
-    if (!silent) {
-      setLoadingJobs(true);
-      setLoadingProposals(true);
-      setLoadingScope(true);
-    }
-    setError("");
+    setLoadingMetrics(true);
     try {
-      const scopeParams = {
-        ac_no: Number(ac),
-        status: statusFilter !== "ALL" ? statusFilter : "draft",
-        job_id: jobFilter || undefined,
-        kind: kindFilter || undefined,
-        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
-      };
-      const [j, p, scope] = await Promise.all([
-        api.listIdentityJobs({ ac_no: ac, limit: 20, summary: true }),
-        api.listIdentityProposals({
+      const acNo = Number(ac);
+      const [draft, approved, applied, breakdown] = await Promise.all([
+        api.getProposalScopeSummary({ ac_no: acNo, status: "draft" }),
+        api.getProposalScopeSummary({ ac_no: acNo, status: "approved" }),
+        api.getProposalScopeSummary({ ac_no: acNo, status: "applied" }),
+        api.getProposalBreakdown(acNo),
+      ]);
+      const conflicts = breakdown?.field_conflicts_among_active?.length || 0;
+      const byKind = breakdown?.by_kind || {};
+      const informational =
+        (byKind.investigate_village_conflict || 0) + (byKind.unresolved_encoding || 0);
+      setAcMetrics({
+        pending: draft.eligible_count ?? 0,
+        readyToApply: approved.eligible_count ?? 0,
+        applied: applied.eligible_count ?? 0,
+        needsInvestigation: conflicts + informational,
+        latestScanJobId: draft.latest_completed_scan_job_id,
+      });
+    } catch {
+      setAcMetrics(null);
+    } finally {
+      setLoadingMetrics(false);
+    }
+  }, [ac]);
+
+  const loadJobs = useCallback(
+    async ({ silent = false, fullDetail = false } = {}) => {
+      if (!ac) {
+        setJobs([]);
+        return;
+      }
+      if (!silent) setLoadingJobs(true);
+      try {
+        const j = await api.listIdentityJobs({
           ac_no: ac,
-          status: statusFilter !== "ALL" ? statusFilter : undefined,
+          limit: 25,
+          summary: !fullDetail,
+        });
+        setJobs(j.items || []);
+      } catch (err) {
+        if (!silent) setError(err?.message || "Failed to load jobs");
+      } finally {
+        if (!silent) setLoadingJobs(false);
+      }
+    },
+    [ac]
+  );
+
+  const loadProposals = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!ac) {
+        setProposals([]);
+        setProposalsTotal(0);
+        setScopeSummary(null);
+        return;
+      }
+      if (!silent) {
+        setLoadingProposals(true);
+        setLoadingScope(true);
+      }
+      try {
+        const scopeParams = {
+          ac_no: Number(ac),
+          status: statusFilter !== "ALL" ? statusFilter : "draft",
           job_id: jobFilter || undefined,
           kind: kindFilter || undefined,
-          page,
-          page_size: pageSize,
-        }),
-        api.getProposalScopeSummary(scopeParams),
-      ]);
-      setJobs(j.items || []);
-      setProposals(p.items || []);
-      setProposalsTotal(Number(p.total) || 0);
-      setScopeSummary(scope);
-    } catch (err) {
-      setError(err?.message || "Failed to load polling identity data");
-    } finally {
-      if (!silent) {
-        setLoadingJobs(false);
-        setLoadingProposals(false);
-        setLoadingScope(false);
+          encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
+        };
+        const [p, scope] = await Promise.all([
+          api.listIdentityProposals({
+            ac_no: ac,
+            status: statusFilter !== "ALL" ? statusFilter : undefined,
+            job_id: jobFilter || undefined,
+            kind: kindFilter || undefined,
+            page,
+            page_size: pageSize,
+          }),
+          api.getProposalScopeSummary(scopeParams),
+        ]);
+        setProposals(p.items || []);
+        setProposalsTotal(Number(p.total) || 0);
+        setScopeSummary(scope);
+      } catch (err) {
+        setError(err?.message || "Failed to load proposals");
+      } finally {
+        if (!silent) {
+          setLoadingProposals(false);
+          setLoadingScope(false);
+        }
       }
-    }
-  }, [ac, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]);
+    },
+    [ac, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]
+  );
 
   useEffect(() => {
-    reload();
-  }, [reload]);
+    if (!ac) return;
+    loadAcMetrics();
+  }, [ac, loadAcMetrics]);
 
   useEffect(() => {
     if (!ac) return undefined;
-    let stopped = false;
+    if (activeTab === "jobs") loadJobs({ fullDetail: true });
+    else if (activeTab === "review" || activeTab === "history") {
+      loadProposals();
+      loadJobs({ silent: true, fullDetail: false });
+    } else if (activeTab === "overview") loadJobs({ silent: true, fullDetail: false });
+    return undefined;
+  }, [ac, activeTab, loadJobs, loadProposals]);
+
+  useEffect(() => {
+    if (!ac) return;
     api
       .getProposalScopeSummary({ ac_no: Number(ac), status: "draft" })
       .then((scope) => {
-        if (!stopped && scope?.latest_completed_scan_job_id) {
-          setJobFilter(scope.latest_completed_scan_job_id);
-        }
+        if (scope?.latest_completed_scan_job_id) setJobFilter(scope.latest_completed_scan_job_id);
       })
       .catch(() => {});
-    return () => {
-      stopped = true;
-    };
+  }, [ac]);
+
+  useEffect(() => {
+    if (activeTab === "history" && statusFilter === "draft") {
+      setStatusFilter("applied");
+      setPage(1);
+    }
+    if (activeTab === "review" && (statusFilter === "applied" || statusFilter === "rejected")) {
+      setStatusFilter("draft");
+      setPage(1);
+    }
+  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps -- tab-driven defaults only
+
+  useEffect(() => {
+    if (activeTab === "review" || activeTab === "history") loadProposals();
+  }, [page, pageSize, statusFilter, jobFilter, kindFilter, encodingFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setPage(1);
+    setSelected(new Set());
+    setFocusedProposalId(null);
+    trackedApplyJobIdRef.current = null;
+    setApplyJobTrack(null);
+    if (!ac) setActiveTab("overview");
   }, [ac]);
 
   const onJobEvent = useCallback(
@@ -256,6 +274,7 @@ export default function PollingIdentityPage() {
       if (envelope?.domain && envelope.domain !== "polling_identity") return;
       const jobId = envelope?.job_id;
       const payload = envelope?.payload || {};
+
       if (
         trackedApplyJobIdRef.current &&
         jobId === trackedApplyJobIdRef.current &&
@@ -265,18 +284,18 @@ export default function PollingIdentityPage() {
       ) {
         trackedApplyJobIdRef.current = null;
         setApplyJobTrack(null);
-        if (envelope.type === "job.completed") {
-          pushToast(`Apply job ${shortJobId(jobId)} completed`);
-        } else if (envelope.type === "job.failed") {
-          setError(payload.error || payload.message || "Apply job failed");
-        } else {
-          pushToast(`Apply job ${shortJobId(jobId)} ${envelope.type.replace("job.", "")}`);
-        }
-        reload({ silent: true });
+        if (envelope.type === "job.completed") pushToast(`Apply job ${shortJobId(jobId)} completed`);
+        else if (envelope.type === "job.failed") setError(payload.error || payload.message || "Apply job failed");
+        loadAcMetrics();
+        if (activeTab === "jobs") loadJobs({ fullDetail: true, silent: true });
+        if (activeTab === "review" || activeTab === "history") loadProposals({ silent: true });
         return;
       }
+
       if (envelope?.type === "job.completed" || envelope?.type === "proposals.batch") {
-        reload({ silent: true });
+        loadAcMetrics();
+        if (activeTab === "jobs") loadJobs({ fullDetail: true, silent: true });
+        loadProposals({ silent: true });
         return;
       }
       if (!jobId) return;
@@ -295,11 +314,38 @@ export default function PollingIdentityPage() {
         );
       }
       if (envelope.type === "job.failed" || envelope.type === "job.cancelled") {
-        reload({ silent: true });
+        loadJobs({ fullDetail: true, silent: true });
       }
     },
-    [reload, pushToast]
+    [activeTab, loadAcMetrics, loadJobs, loadProposals, pushToast]
   );
+
+  const { streamHealthy } = useJobEventStream({
+    acNo: ac ? Number(ac) : null,
+    domains: JOB_STREAM_DOMAINS,
+    onEvent: onJobEvent,
+    enabled: Boolean(ac),
+  });
+
+  useEffect(() => {
+    let stopped = false;
+    const poll = () =>
+      getWorkersStatus()
+        .then((ws) => {
+          if (stopped || !ws) return;
+          const online = (ws.workers || []).some((w) => w.healthy);
+          setWorkerOnline(online);
+        })
+        .catch(() => {
+          if (!stopped) setWorkerOnline(false);
+        });
+    poll();
+    const id = window.setInterval(poll, streamHealthy ? 60000 : 15000);
+    return () => {
+      stopped = true;
+      clearInterval(id);
+    };
+  }, [streamHealthy]);
 
   useEffect(() => {
     if (!applyJobTrack?.jobId) return undefined;
@@ -310,7 +356,7 @@ export default function PollingIdentityPage() {
       if (Date.now() - startedAt > APPLY_JOB_TIMEOUT_MS) {
         trackedApplyJobIdRef.current = null;
         setApplyJobTrack(null);
-        pushToast("Bulk apply still running — open Jobs to monitor.");
+        pushToast("Bulk apply still running — check Jobs tab.");
         return;
       }
       try {
@@ -319,358 +365,33 @@ export default function PollingIdentityPage() {
         if (TERMINAL_JOB_STATUSES.has(job.status)) {
           trackedApplyJobIdRef.current = null;
           setApplyJobTrack(null);
-          if (job.status === "completed") {
-            pushToast(`Apply job ${shortJobId(job.job_id)} completed`);
-          } else if (job.status === "failed") {
-            setError("Apply job failed");
-          }
-          await reload({ silent: true });
+          if (job.status === "completed") pushToast(`Apply job ${shortJobId(job.job_id)} completed`);
+          else if (job.status === "failed") setError(job.error || "Apply job failed");
+          loadAcMetrics();
+          loadJobs({ fullDetail: true, silent: true });
+          loadProposals({ silent: true });
         }
       } catch {
-        /* transient poll errors */
+        /* ignore */
       }
     };
     poll();
     const id = window.setInterval(poll, APPLY_JOB_POLL_MS);
     return () => {
       stopped = true;
-      window.clearInterval(id);
+      clearInterval(id);
     };
-  }, [applyJobTrack, reload, pushToast]);
+  }, [applyJobTrack, loadAcMetrics, loadJobs, loadProposals, pushToast]);
 
-  const { streamHealthy } = useJobEventStream({
-    acNo: ac ? Number(ac) : null,
-    domains: JOB_STREAM_DOMAINS,
-    onEvent: onJobEvent,
-    enabled: Boolean(ac),
-  });
-
-  const hasActiveJobs = useMemo(
-    () =>
-      jobs.some(
-        (j) => (j.status === "queued" || j.status === "running") && !j.cancel_requested
-      ),
+  const latestCompletedJob = useMemo(
+    () => jobs.find((j) => j.status === "completed" && j.payload?.op !== "apply_ac"),
     [jobs]
   );
 
-  const stepComplete = useMemo(
-    () => ({
-      1: Boolean(ac),
-      2: jobs.length > 0 && !hasActiveJobs,
-      3: proposalsTotal > 0,
-      4: false,
-    }),
-    [ac, jobs.length, hasActiveJobs, proposalsTotal]
+  const focusedProposal = useMemo(
+    () => proposals.find((p) => p.proposal_id === focusedProposalId) || null,
+    [proposals, focusedProposalId]
   );
-
-  const goToStep = (stepId) => {
-    if (!ac && stepId > 1) return;
-    setStepTouched(true);
-    setActiveStep(stepId);
-  };
-
-  useEffect(() => {
-    setStepTouched(false);
-    trackedApplyJobIdRef.current = null;
-    setApplyJobTrack(null);
-    if (!ac) setActiveStep(1);
-  }, [ac]);
-
-  useEffect(() => {
-    if (!ac || stepTouched || dataLoading) return;
-    setActiveStep(
-      computeDefaultStep({
-        hasActiveJobs,
-        proposalsTotal,
-        jobsCount: jobs.length,
-      })
-    );
-  }, [ac, stepTouched, dataLoading, hasActiveJobs, proposalsTotal, jobs.length]);
-
-  useEffect(() => {
-    if (!ac || !hasActiveJobs || streamHealthy) return undefined;
-    let stopped = false;
-    const pollJobs = async () => {
-      try {
-        const j = await api.listIdentityJobs({
-          ac_no: Number(ac),
-          limit: 10,
-          summary: true,
-          active_only: true,
-        });
-        if (stopped) return;
-        const active = j.items || [];
-        if (active.length === 0) {
-          await reload({ silent: true });
-          return;
-        }
-        setJobs((prev) => {
-          const touch = new Map(active.map((row) => [row.job_id, row]));
-          const merged = prev.map((row) =>
-            touch.has(row.job_id) ? { ...row, ...touch.get(row.job_id) } : row
-          );
-          for (const row of active) {
-            if (!merged.some((m) => m.job_id === row.job_id)) merged.unshift(row);
-          }
-          return merged;
-        });
-      } catch {
-        /* keep last snapshot on transient poll failures */
-      }
-    };
-    const timer = setInterval(pollJobs, 5000);
-    void pollJobs();
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [ac, hasActiveJobs, reload, streamHealthy]);
-
-  useEffect(() => {
-    setPage(1);
-    setSelected(new Set());
-    setJobFilter("");
-    setKindFilter("");
-    setBreakdown(null);
-  }, [ac, statusFilter]);
-
-  const loadBreakdown = async () => {
-    if (!ac) return;
-    setLoadingBreakdown(true);
-    setError("");
-    try {
-      const data = await api.getProposalBreakdown(Number(ac));
-      setBreakdown(data);
-      setShowBreakdown(true);
-    } catch (err) {
-      setError(err?.message || "Breakdown failed");
-    } finally {
-      setLoadingBreakdown(false);
-    }
-  };
-
-  const eligibleBulkCount = useMemo(() => {
-    if (selected.size > 0) return selected.size;
-    if (statusFilter !== "draft" && statusFilter !== "approved") return 0;
-    return Number(scopeSummary?.eligible_count) || 0;
-  }, [selected.size, scopeSummary, statusFilter]);
-
-  const previewScan = async () => {
-    if (!ac) return;
-    setBusy(true);
-    setBusyAction("preview");
-    setError("");
-    try {
-      const res = await api.scanPollingIdentityAc(Number(ac));
-      pushToast(
-        `Scan: ${res.count} findings — encodings: ${JSON.stringify(res.summary?.by_encoding_type || {})}`
-      );
-    } catch (err) {
-      setError(err?.message || "Scan failed");
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
-
-  const submitJob = async () => {
-    if (!ac) {
-      setError("Select an AC first");
-      return;
-    }
-    setBusy(true);
-    setBusyAction("submit");
-    setError("");
-    try {
-      const job = await api.submitIdentityJob({
-        scope_type: "ac",
-        ac_no: Number(ac),
-        ai_mode: aiMode,
-        idempotency_key: `ac-${ac}-${Date.now()}`,
-      });
-      pushToast(
-        job.deduplicated
-          ? `Reused queued identity job ${job.job_id}`
-          : `Submitted identity job ${job.job_id}`
-      );
-      setActiveStep(2);
-      setStepTouched(true);
-      await reload({ silent: true });
-    } catch (err) {
-      setError(err?.message || "Failed to submit identity job");
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
-
-  const cancelJob = async (jobId) => {
-    if (!jobId) return;
-    setBusy(true);
-    setBusyAction("cancel");
-    setError("");
-    try {
-      const job = await api.cancelIdentityJob(jobId);
-      pushToast(
-        job.status === "cancelled"
-          ? `Cancelled job ${job.job_id}`
-          : `Cancel requested for job ${job.job_id} (stops on next heartbeat)`
-      );
-      await reload({ silent: true });
-    } catch (err) {
-      setError(err?.message || "Failed to cancel identity job");
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
-
-  const runBatch = async (action) => {
-    const ids = [...selected];
-    if (!ac || ids.length === 0) {
-      setError("Select at least one proposal");
-      return;
-    }
-    const expectedApply = `APPLY AC ${ac}`;
-    const expectedRollback = `ROLLBACK AC ${ac}`;
-    if ((action === "approve" || action === "apply") && confirmation.trim() !== expectedApply) {
-      setError(`Confirmation must be exactly "${expectedApply}"`);
-      return;
-    }
-    if (action === "rollback" && confirmation.trim() !== expectedRollback) {
-      setError(`Confirmation must be exactly "${expectedRollback}"`);
-      return;
-    }
-    setBusy(true);
-    setBusyAction(`batch_${action}`);
-    setError("");
-    try {
-      let processed = 0;
-      for (let i = 0; i < ids.length; i += BATCH_MAX) {
-        const proposal_ids = ids.slice(i, i + BATCH_MAX);
-        const body = {
-          ac_no: Number(ac),
-          proposal_ids,
-          reason: reason.trim(),
-          confirmation: confirmation.trim(),
-        };
-        if (action === "approve") await api.approveIdentityProposals(body);
-        else if (action === "reject")
-          await api.rejectIdentityProposals({
-            ac_no: Number(ac),
-            proposal_ids,
-            reason: reason.trim(),
-          });
-        else if (action === "apply") await api.applyIdentityProposals(body);
-        else if (action === "rollback") await api.rollbackIdentityProposals(body);
-        processed += proposal_ids.length;
-      }
-      pushToast(`${action} completed for ${processed} proposal(s)`);
-      setSelected(new Set());
-      await reload({ silent: true });
-    } catch (err) {
-      setError(err?.message || `Failed to ${action}`);
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
-
-  const approveScopedBulk = async () => {
-    if (!ac) return;
-    const expectedApply = `APPLY AC ${ac}`;
-    if (confirmation.trim() !== expectedApply) {
-      setError(`Confirmation must be exactly "${expectedApply}"`);
-      return;
-    }
-    if (statusFilter !== "draft") {
-      setError('Scoped bulk approve requires proposal status "draft".');
-      return;
-    }
-    setBusy(true);
-    setBusyAction("approve_scoped");
-    setError("");
-    try {
-      const res = await api.approveScopedAc({
-        ac_no: Number(ac),
-        reason: reason.trim(),
-        confirmation: confirmation.trim(),
-        job_id: jobFilter || undefined,
-        kind: kindFilter || undefined,
-        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
-      });
-      pushToast(`Approved ${res.approved_count} proposal(s) in scope`);
-      await reload({ silent: true });
-    } catch (err) {
-      setError(err?.message || "Scoped approve failed");
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
-
-  const triggerAcApplyJob = async () => {
-    if (!ac) return;
-    const expectedApply = `APPLY AC ${ac}`;
-    if (confirmation.trim() !== expectedApply) {
-      setError(`Confirmation must be exactly "${expectedApply}"`);
-      return;
-    }
-    if (selected.size > BATCH_MAX) {
-      setError(`Selection exceeds ${BATCH_MAX}; clear selection and use Apply all AC`);
-      return;
-    }
-    if (selected.size > 0) {
-      if (statusFilter === "draft") {
-        await runBatch("approve");
-        await runBatch("apply");
-      } else if (statusFilter === "approved") {
-        await runBatch("apply");
-      } else {
-        setError('Use status "draft" or "approved" when applying a manual selection');
-      }
-      return;
-    }
-    if (statusFilter !== "approved") {
-      setError('Set proposal status to "approved" before scoped apply (approve scoped drafts first).');
-      return;
-    }
-    setBusy(true);
-    setBusyAction("apply_scoped");
-    setError("");
-    try {
-      const res = await api.triggerApplyAc({
-        ac_no: Number(ac),
-        mode: "apply_approved",
-        reason: reason.trim(),
-        confirmation: confirmation.trim(),
-        job_id: selected.size > 0 ? undefined : jobFilter || undefined,
-        kind: kindFilter || undefined,
-        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
-      });
-      const count = res.counts?.to_apply ?? eligibleBulkCount;
-      pushToast(
-        res.deduplicated
-          ? `Apply job already running (${res.job_id})`
-          : `Queued apply job ${res.job_id} for ${count} proposal(s). Watch Recent jobs.`
-      );
-      trackedApplyJobIdRef.current = res.job_id;
-      setApplyJobTrack({
-        jobId: res.job_id,
-        count,
-        deduplicated: Boolean(res.deduplicated),
-        queuedAt: Date.now(),
-      });
-      setSelected(new Set());
-      setActiveStep(4);
-      await reload({ silent: true });
-    } catch (err) {
-      setError(err?.message || "Failed to queue AC apply job");
-    } finally {
-      setBusy(false);
-      setBusyAction("");
-    }
-  };
 
   const visibleProposals = useMemo(() => {
     if (encodingFilter === "all") return proposals;
@@ -683,656 +404,767 @@ export default function PollingIdentityPage() {
     return proposals.filter((r) => r.evidence?.script_repair?.encoding_type === encodingFilter);
   }, [proposals, encodingFilter]);
 
-  const toggleRow = (proposalId) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(proposalId)) next.delete(proposalId);
-      else next.add(proposalId);
-      return next;
-    });
+  const eligibleBulkCount = useMemo(() => {
+    if (selected.size > 0) return selected.size;
+    if (statusFilter !== "draft" && statusFilter !== "approved") return 0;
+    return Number(scopeSummary?.eligible_count) || 0;
+  }, [selected.size, scopeSummary, statusFilter]);
+
+  const expectedApply = ac ? `APPLY AC ${ac}` : "";
+  const expectedRollback = ac ? `ROLLBACK AC ${ac}` : "";
+
+  const submitJob = async () => {
+    if (!ac) return;
+    setBusy(true);
+    setBusyAction("submit");
+    setError("");
+    try {
+      const job = await api.submitIdentityJob({
+        scope_type: "ac",
+        ac_no: Number(ac),
+        ai_mode: aiMode,
+        idempotency_key: `ac-${ac}-${Date.now()}`,
+      });
+      pushToast(job.deduplicated ? `Job already queued (${shortJobId(job.job_id)})` : `Scan queued (${shortJobId(job.job_id)})`);
+      setActiveTab("jobs");
+      await loadJobs({ fullDetail: true });
+    } catch (err) {
+      setError(err?.message || "Failed to start scan");
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
   };
 
-  const toggleAllVisible = () => {
-    const visibleIds = visibleProposals.map((row) => row.proposal_id);
-    const allVisible = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (allVisible) {
-        visibleIds.forEach((id) => next.delete(id));
-      } else {
-        visibleIds.forEach((id) => next.add(id));
+  const cancelJob = async (jobId) => {
+    setBusy(true);
+    setBusyAction("cancel");
+    try {
+      const job = await api.cancelIdentityJob(jobId);
+      pushToast(job.status === "cancelled" ? "Job cancelled" : "Cancel requested");
+      await loadJobs({ fullDetail: true });
+    } catch (err) {
+      setError(err?.message || "Cancel failed");
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
+  };
+
+  const runBatch = async (action) => {
+    const ids = [...selected];
+    if (!ac || ids.length === 0) {
+      setError("Select at least one correction");
+      return;
+    }
+    if ((action === "approve" || action === "apply") && confirmation.trim() !== expectedApply) {
+      setError(`Type exactly: ${expectedApply}`);
+      return;
+    }
+    if (action === "rollback" && confirmation.trim() !== expectedRollback) {
+      setError(`Type exactly: ${expectedRollback}`);
+      return;
+    }
+    setBusy(true);
+    setBusyAction(`batch_${action}`);
+    setError("");
+    try {
+      for (let i = 0; i < ids.length; i += BATCH_MAX) {
+        const proposal_ids = ids.slice(i, i + BATCH_MAX);
+        const body = { ac_no: Number(ac), proposal_ids, reason: reason.trim(), confirmation: confirmation.trim() };
+        if (action === "approve") await api.approveIdentityProposals(body);
+        else if (action === "reject") await api.rejectIdentityProposals({ ac_no: Number(ac), proposal_ids, reason: reason.trim() });
+        else if (action === "apply") await api.applyIdentityProposals(body);
+        else if (action === "rollback") await api.rollbackIdentityProposals(body);
       }
-      return next;
-    });
+      pushToast(`${action} completed for ${ids.length} correction(s)`);
+      setSelected(new Set());
+      await loadProposals();
+      await loadAcMetrics();
+    } catch (err) {
+      setError(err?.message || `Failed to ${action}`);
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
   };
 
-  const columns = [
-    { key: "kind", label: "Kind", render: (r) => <span className="ra-code">{r.kind}</span> },
-    {
-      key: "encoding",
-      label: "Encoding",
-      render: (r) => <span className="ra-muted">{encodingLabel(r)}</span>,
-    },
-    { key: "status", label: "Status", render: (r) => (r.has_conflict ? `${r.status} ⚠` : r.status) },
-    {
-      key: "confidence",
-      label: "Conf.",
-      render: (r) => (r.confidence != null ? Number(r.confidence).toFixed(2) : "—"),
-    },
-    { key: "source", label: "Source" },
-    {
-      key: "preview",
-      label: "Before → After",
-      render: (r) => <span className="ra-muted">{previewCell(r)}</span>,
-    },
-    {
-      key: "ids",
-      label: "Targets",
-      render: (r) => (
-        <span className="ra-muted">
-          ps={r.ps_id ?? "—"} booth={r.booth_id ?? "—"} vil={r.village_id ?? "—"}
-        </span>
-      ),
-    },
-  ];
+  const approveScopedBulk = async () => {
+    if (confirmation.trim() !== expectedApply) {
+      setError(`Type exactly: ${expectedApply}`);
+      return;
+    }
+    setBusy(true);
+    setBusyAction("approve_scoped");
+    try {
+      const res = await api.approveScopedAc({
+        ac_no: Number(ac),
+        reason: reason.trim(),
+        confirmation: confirmation.trim(),
+        job_id: jobFilter || undefined,
+        kind: kindFilter || undefined,
+        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
+      });
+      pushToast(`Approved ${res.approved_count} correction(s)`);
+      await loadProposals();
+      await loadAcMetrics();
+    } catch (err) {
+      setError(err?.message || "Scoped approve failed");
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
+  };
 
-  const scopeCallout =
-    ac && scopeSummary ? (
-      <p className="ra-scope-callout" role="status">
-        <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
-        {loadingScope ? "…" : scopeSummary.unique_polling_stations} stations ·{" "}
-        {loadingScope ? "…" : scopeSummary.unique_booths} booths ·{" "}
-        {loadingScope ? "…" : scopeSummary.unique_villages} villages (current filters).
-      </p>
-    ) : ac && loadingScope && !scopeSummary ? (
-      <p className="ra-scope-callout ra-muted" role="status" aria-live="polite">
-        Loading scope summary…
-      </p>
-    ) : null;
+  const triggerAcApplyJob = async () => {
+    if (confirmation.trim() !== expectedApply) {
+      setError(`Type exactly: ${expectedApply}`);
+      return;
+    }
+    if (selected.size > 0) {
+      if (statusFilter === "draft") {
+        await runBatch("approve");
+        await runBatch("apply");
+      } else if (statusFilter === "approved") {
+        await runBatch("apply");
+      }
+      return;
+    }
+    if (statusFilter !== "approved") {
+      setError('Filter status to "approved" or approve drafts first.');
+      return;
+    }
+    setBusy(true);
+    setBusyAction("apply_scoped");
+    try {
+      const res = await api.triggerApplyAc({
+        ac_no: Number(ac),
+        mode: "apply_approved",
+        reason: reason.trim(),
+        confirmation: confirmation.trim(),
+        job_id: jobFilter || undefined,
+        kind: kindFilter || undefined,
+        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
+      });
+      trackedApplyJobIdRef.current = res.job_id;
+      setApplyJobTrack({ jobId: res.job_id, count: res.counts?.to_apply, queuedAt: Date.now() });
+      pushToast(`Apply job queued (${shortJobId(res.job_id)})`);
+      setActiveTab("jobs");
+      await loadJobs({ fullDetail: true });
+    } catch (err) {
+      setError(err?.message || "Failed to queue apply");
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
+  };
 
-  const expectedApply = ac ? `APPLY AC ${ac}` : "APPLY AC n";
-  const expectedRollback = ac ? `ROLLBACK AC ${ac}` : "ROLLBACK AC n";
+  const goReviewForJob = (jobId) => {
+    if (jobId) setJobFilter(jobId);
+    setStatusFilter("draft");
+    setActiveTab("review");
+  };
 
   return (
-    <div className="ra-page">
-      <header className="ra-page-header">
-        <div>
-          <h1>Polling Identity</h1>
-          <p className="ra-muted">
-            Script repair (Kruti Dev / case corruption), compound-name parsing, and village linking.
-            Never rewrites ECI booth_no. Informational proposals (conflicts, unresolved encoding) require manual review.
-          </p>
-        </div>
+    <div className="ra-page pi-workspace">
+      <header className="pi-workspace-header">
+        <h1>Polling Identity</h1>
+        <p className="ra-muted">
+          Investigate and correct polling station records for the selected constituency. Scans and apply
+          jobs run on the dedicated worker — details stay on Jobs unless you need them.
+        </p>
       </header>
 
-      {error ? <div className="ra-alert ra-alert-error">{error}</div> : null}
+      {error ? (
+        <div className="ra-alert ra-alert-error" role="alert">
+          {error}
+          <button type="button" className="ra-btn ra-btn-sm" style={{ marginLeft: 8 }} onClick={() => setError("")}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
-      <nav className="ra-stepper" aria-label="Polling identity workflow">
-        {STEPS.map((step) => {
-          const isActive = activeStep === step.id;
-          const isComplete = stepComplete[step.id];
-          const disabled = step.id > 1 && !ac;
-          return (
-            <button
-              key={step.id}
-              type="button"
-              className={[
-                "ra-stepper-item",
-                isActive ? "is-active" : "",
-                isComplete ? "is-complete" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              disabled={disabled}
-              aria-current={isActive ? "step" : undefined}
-              onClick={() => goToStep(step.id)}
-            >
-              <span className="ra-stepper-index" aria-hidden="true">
-                {isComplete && !isActive ? "✓" : step.id}
+      <div className="pi-scope-bar">
+        <label className="ra-form-field">
+          <span className="ra-form-label">District</span>
+          <select
+            className="ra-input"
+            value={district}
+            onChange={(e) => {
+              setDistrict(e.target.value);
+              setAc("");
+            }}
+          >
+            <option value="">Select district</option>
+            {districts.map((d) => (
+              <option key={d.district_code} value={d.district_code}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="ra-form-field">
+          <span className="ra-form-label">Assembly constituency</span>
+          <select className="ra-input" value={ac} disabled={!district} onChange={(e) => setAc(e.target.value)}>
+            <option value="">{district ? "Select AC" : "Select district first"}</option>
+            {acs.map((row) => (
+              <option key={row.ac_no} value={row.ac_no}>
+                AC {String(row.ac_no).padStart(2, "0")} — {row.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {ac ? (
+          <div className="pi-scope-meta">
+            <span className={`pi-worker-pill ${workerOnline ? "is-online" : "is-offline"}`}>
+              {workerOnline ? "Worker online" : "Worker offline"}
+            </span>
+            {latestCompletedJob ? (
+              <span className="ra-muted">Last scan: {formatWhen(latestCompletedJob.finished_at)}</span>
+            ) : null}
+            {districtLabel && acLabel ? (
+              <span className="ra-muted">
+                {districtLabel} · {acLabel}
               </span>
-              <span className="ra-stepper-label">
-                <strong>
-                  Step {step.id} — {step.title}
-                </strong>
-                <span>{step.hint}</span>
-              </span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {activeStep === 1 ? (
-        <section className="ra-panel" style={{ display: "grid", gap: "0.75rem", marginBottom: "1rem" }}>
-          <h2>Choose scope</h2>
-          <p className="ra-muted" style={{ margin: 0 }}>
-            Pick district and assembly constituency, then preview findings or submit a full identity job.
-          </p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
-            <label className="ra-form-field">
-              <span className="ra-form-label">District</span>
-              <select
-                className="ra-input"
-                value={district}
-                onChange={(e) => {
-                  setDistrict(e.target.value);
-                  setAc("");
-                  setPage(1);
-                  setSelected(new Set());
-                }}
-              >
-                <option value="">Select district</option>
-                {districts.map((d) => (
-                  <option key={d.district_code} value={d.district_code}>
-                    {d.name} ({d.district_code})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ra-form-field">
-              <span className="ra-form-label">Assembly Constituency</span>
-              <select
-                className="ra-input"
-                value={ac}
-                disabled={!district}
-                onChange={(e) => {
-                  setAc(e.target.value);
-                  setPage(1);
-                  setSelected(new Set());
-                }}
-              >
-                <option value="">{district ? "Select AC" : "Select a district first"}</option>
-                {acs.map((row) => (
-                  <option key={row.ac_no} value={row.ac_no}>
-                    AC {row.ac_no} — {row.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ra-form-field">
-              <span className="ra-form-label">AI mode</span>
-              <select className="ra-input" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
-                <option value="deterministic">Deterministic</option>
-                <option value="hybrid">Hybrid</option>
-                <option value="full_ai">Full AI</option>
-              </select>
-            </label>
-          </div>
-          <div className="ra-action-row">
-            <button
-              type="button"
-              className="ra-btn ra-btn-primary"
-              disabled={busy || !ac}
-              aria-busy={busyAction === "submit"}
-              onClick={submitJob}
-            >
-              {busyAction === "submit" ? "Submitting…" : "Submit AC identity job"}
-            </button>
-            <button
-              type="button"
-              className="ra-btn"
-              disabled={busy || !ac}
-              aria-busy={busyAction === "preview"}
-              onClick={previewScan}
-            >
-              {busyAction === "preview" ? "Running scan…" : "Preview AC scan"}
-            </button>
-            <button
-              type="button"
-              className="ra-btn"
-              disabled={busy || !ac || dataLoading}
-              aria-busy={dataLoading}
-              onClick={() => reload()}
-            >
-              {dataLoading ? "Refreshing…" : "Refresh data"}
-            </button>
-            {ac ? (
-              <button type="button" className="ra-btn" disabled={!ac} onClick={() => goToStep(2)}>
-                Next: Jobs →
-              </button>
             ) : null}
           </div>
+        ) : null}
+      </div>
+
+      {ac ? (
+        <div className="pi-metrics" aria-live="polite">
+          {[
+            { label: "Pending corrections", value: acMetrics?.pending, load: loadingMetrics },
+            { label: "Ready to apply", value: acMetrics?.readyToApply, load: loadingMetrics },
+            { label: "Needs investigation", value: acMetrics?.needsInvestigation, load: loadingMetrics },
+            { label: "Applied corrections", value: acMetrics?.applied, load: loadingMetrics },
+          ].map((m) => (
+            <div key={m.label} className="pi-metric-card">
+              <h3>{m.label}</h3>
+              <strong>{m.load ? "…" : (m.value ?? "—")}</strong>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <nav className="pi-tabs" aria-label="Polling identity sections">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`pi-tab ${activeTab === tab.id ? "is-active" : ""}`}
+            disabled={!ac && tab.id !== "overview"}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      {!ac ? (
+        <section className="pi-panel">
+          <p className="ra-muted">Select a district and assembly constituency to open this workspace.</p>
         </section>
       ) : null}
 
-      {activeStep === 2 ? (
-        <section
-          className="ra-panel"
-          style={{ marginBottom: "1rem" }}
-          aria-busy={loadingJobs || undefined}
-        >
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              marginBottom: "0.75rem",
-            }}
-          >
-            <h2 style={{ margin: 0 }}>Recent jobs</h2>
-            <div className="ra-action-row">
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={busy || !ac || dataLoading}
-                aria-busy={dataLoading}
-                onClick={() => reload()}
-              >
-                {dataLoading ? "Refreshing…" : "Refresh"}
-              </button>
-              <button type="button" className="ra-btn" onClick={() => goToStep(3)} disabled={!ac}>
-                Review proposals →
-              </button>
-            </div>
+      {ac && activeTab === "overview" ? (
+        <section className="pi-panel">
+          <h2 style={{ marginTop: 0 }}>Scan constituency</h2>
+          <p className="ra-muted">Detect identity, encoding, and village association issues for {acLabel}.</p>
+          <CardScanModes aiMode={aiMode} setAiMode={setAiMode} />
+          <div className="ra-action-row" style={{ marginTop: 16 }}>
+            <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={submitJob}>
+              {busyAction === "submit" ? "Starting…" : `Start ${aiMode === "deterministic" ? "deterministic" : aiMode === "full_ai" ? "full AI" : "hybrid"} scan`}
+            </button>
+            <button
+              type="button"
+              className="ra-btn"
+              disabled={!acMetrics?.pending}
+              onClick={() => {
+                setActiveTab("review");
+                setStatusFilter("draft");
+              }}
+            >
+              Review corrections
+            </button>
           </div>
-          {!ac ? (
-            <p className="ra-muted">Complete Step 1 and select an assembly constituency.</p>
-          ) : loadingJobs && jobs.length === 0 ? (
-            <div style={{ display: "grid", gap: "10px" }} role="status" aria-live="polite">
-              <span className="ra-muted">Loading identity jobs…</span>
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="ra-skeleton-row" style={{ width: `${72 - i * 6}%` }} />
-              ))}
+          {latestCompletedJob ? (
+            <div className="ra-alert ra-alert-info" style={{ marginTop: 16 }}>
+              <strong>Last scan completed</strong>
+              <p className="ra-form-hint" style={{ margin: "4px 0 0" }}>
+                {acMetrics?.pending ?? "—"} corrections pending review.{" "}
+                <button type="button" className="ra-btn ra-btn-sm" onClick={() => goReviewForJob(latestCompletedJob.job_id)}>
+                  Open in Review
+                </button>
+              </p>
             </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {ac && activeTab === "jobs" ? (
+        <section className="pi-panel" aria-busy={loadingJobs}>
+          <h2 style={{ marginTop: 0 }}>Job activity</h2>
+          {applyJobTrack ? (
+            <div className="ra-alert ra-alert-info" role="status">
+              Apply job in progress ({shortJobId(applyJobTrack.jobId)})…
+            </div>
+          ) : null}
+          {loadingJobs && jobs.length === 0 ? (
+            <p className="ra-muted">Loading jobs…</p>
           ) : jobs.length === 0 ? (
-            <p className="ra-muted">No identity jobs for this AC yet. Submit a job from Step 1.</p>
+            <p className="ra-muted">No jobs yet. Start a scan from Overview.</p>
           ) : (
-            <ul className="ra-list" style={{ listStyle: "none", padding: 0, margin: 0 }}>
-              {jobs.map((j) => {
-                const cancellable =
-                  (j.status === "queued" || j.status === "running") && !j.cancel_requested;
-                const progress = Math.min(100, Math.max(0, Number(j.progress) || 0));
-                const statusLabel = j.cancel_requested ? `${j.status} · cancel requested` : j.status;
-                return (
-                  <li key={j.job_id}>
-                    <article className="ra-job-card">
-                      <div className="ra-job-card-meta">
-                        <span className="ra-code" title={j.job_id}>
-                          Job {shortJobId(j.job_id)}
-                        </span>
-                        <StatusBadge tone={jobStatusTone(j.status, j.cancel_requested)}>
-                          {statusLabel}
-                        </StatusBadge>
-                        <span className="ra-muted" style={{ fontSize: "12px" }}>
-                          {j.phase || "—"}
-                        </span>
-                      </div>
-                      <div
-                        className="ra-progress-track"
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={progress}
-                        aria-label={`Job ${shortJobId(j.job_id)} progress`}
-                      >
-                        <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
-                      </div>
-                      <span className="ra-muted" style={{ fontSize: "12px", minWidth: "2.5rem" }}>
-                        {progress}%
-                      </span>
-                      {cancellable ? (
-                        <button
-                          type="button"
-                          className="ra-btn ra-btn-sm"
-                          disabled={busy}
-                          aria-busy={busyAction === "cancel"}
-                          onClick={() => cancelJob(j.job_id)}
-                        >
-                          Cancel
-                        </button>
-                      ) : null}
-                    </article>
-                  </li>
-                );
-              })}
+            <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 12 }}>
+              {jobs.map((j) => (
+                <li key={j.job_id}>
+                  <JobCard
+                    job={j}
+                    busy={busy}
+                    onCancel={() => cancelJob(j.job_id)}
+                    onReview={() => goReviewForJob(j.job_id)}
+                    onViewJobs={() => setActiveTab("jobs")}
+                  />
+                </li>
+              ))}
             </ul>
           )}
         </section>
       ) : null}
 
-      {activeStep === 3 ? (
-        <section
-          className="ra-panel"
-          style={{ marginBottom: "1rem" }}
-          aria-busy={loadingProposals || loadingScope || undefined}
-        >
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              marginBottom: "0.75rem",
-            }}
-          >
-            <h2 style={{ margin: 0 }}>Review proposals</h2>
-            <button
-              type="button"
-              className="ra-btn ra-btn-primary"
-              disabled={!ac}
-              onClick={() => goToStep(4)}
-            >
-              Continue to apply →
-            </button>
-          </div>
-          {scopeCallout}
-          <div
-            className="ra-filter-bar"
-            style={{ marginBottom: "0.75rem", alignItems: "flex-end" }}
-          >
-            <div className="ra-filter-controls">
-              <label className="ra-form-field" style={{ minWidth: "12rem" }}>
-                <span className="ra-form-label">Proposal status</span>
-                <select
-                  className="ra-input"
-                  value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(1);
-                    setSelected(new Set());
-                  }}
-                >
-                  <option value="ALL">All</option>
-                  <option value="draft">draft</option>
-                  <option value="approved">approved</option>
-                  <option value="applied">applied</option>
-                  <option value="rejected">rejected</option>
-                  <option value="rolled_back">rolled_back</option>
-                </select>
-              </label>
-              <label className="ra-form-field" style={{ minWidth: "14rem" }}>
-                <span className="ra-form-label">Scan job</span>
-                <select
-                  className="ra-input"
-                  value={jobFilter}
-                  onChange={(e) => {
-                    setJobFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All jobs</option>
-                  {jobs.map((j) => (
-                    <option key={j.job_id} value={j.job_id}>
-                      {shortJobId(j.job_id)} ({j.status})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="ra-collapse-trigger"
-                aria-expanded={showMoreFilters}
-                onClick={() => setShowMoreFilters((open) => !open)}
-              >
-                {showMoreFilters ? "Hide" : "More"} filters
-              </button>
-            </div>
-            <span className="ra-muted" style={{ fontSize: "12px" }}>
-              {selected.size > 0 ? `${selected.size} selected` : "Select rows to apply individually"}
+      {ac && activeTab === "review" ? (
+        <ReviewWorkspace
+          proposals={visibleProposals}
+          total={proposalsTotal}
+          loading={loadingProposals}
+          focused={focusedProposal}
+          focusedId={focusedProposalId}
+          onFocus={setFocusedProposalId}
+          selected={selected}
+          onToggle={(id) =>
+            setSelected((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          statusFilter={statusFilter}
+          setStatusFilter={(v) => {
+            setStatusFilter(v);
+            setPage(1);
+          }}
+          jobFilter={jobFilter}
+          setJobFilter={setJobFilter}
+          kindFilter={kindFilter}
+          setKindFilter={setKindFilter}
+          encodingFilter={encodingFilter}
+          setEncodingFilter={setEncodingFilter}
+          jobs={jobs}
+          scopeSummary={scopeSummary}
+          loadingScope={loadingScope}
+          eligibleBulkCount={eligibleBulkCount}
+          expectedApply={expectedApply}
+          expectedRollback={expectedRollback}
+          confirmation={confirmation}
+          setConfirmation={setConfirmation}
+          reason={reason}
+          setReason={setReason}
+          busy={busy}
+          busyAction={busyAction}
+          step4ApplyGuard={step4ApplyGuard}
+          onApproveScoped={approveScopedBulk}
+          onApplyScoped={triggerAcApplyJob}
+          onBatch={runBatch}
+          selectedCount={selected.size}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+          mode="review"
+        />
+      ) : null}
+
+      {ac && activeTab === "history" ? (
+        <ReviewWorkspace
+          proposals={visibleProposals}
+          total={proposalsTotal}
+          loading={loadingProposals}
+          focused={focusedProposal}
+          focusedId={focusedProposalId}
+          onFocus={setFocusedProposalId}
+          selected={selected}
+          onToggle={(id) =>
+            setSelected((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          statusFilter={statusFilter}
+          setStatusFilter={(v) => {
+            setStatusFilter(v);
+            setPage(1);
+          }}
+          jobFilter={jobFilter}
+          setJobFilter={setJobFilter}
+          kindFilter={kindFilter}
+          setKindFilter={setKindFilter}
+          encodingFilter={encodingFilter}
+          setEncodingFilter={setEncodingFilter}
+          jobs={jobs}
+          expectedApply={expectedApply}
+          expectedRollback={expectedRollback}
+          confirmation={confirmation}
+          setConfirmation={setConfirmation}
+          reason={reason}
+          setReason={setReason}
+          busy={busy}
+          busyAction={busyAction}
+          step4ApplyGuard={step4ApplyGuard}
+          onBatch={runBatch}
+          selectedCount={selected.size}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+          mode="history"
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function CardScanModes({ aiMode, setAiMode }) {
+  const modes = [
+    { id: "deterministic", title: "Deterministic scan", hint: "Fast, rule-based" },
+    { id: "hybrid", title: "Hybrid scan", hint: "AI for ambiguous cases" },
+    { id: "full_ai", title: "Full AI investigation", hint: "Comprehensive (slower)" },
+  ];
+  return (
+    <div className="pi-scan-modes">
+      {modes.map((m) => (
+        <label key={m.id} className="pi-scan-mode">
+          <input type="radio" name="pi-ai-mode" checked={aiMode === m.id} onChange={() => setAiMode(m.id)} />
+          <span>
+            <strong>{m.title}</strong>
+            <span className="ra-muted" style={{ display: "block", fontSize: 12 }}>
+              {m.hint}
             </span>
-          </div>
-          {showMoreFilters ? (
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: "0.75rem",
-                alignItems: "end",
-                marginBottom: "0.75rem",
-              }}
-            >
-              <label className="ra-form-field">
-                <span className="ra-form-label">Proposal kind</span>
-                <select
-                  className="ra-input"
-                  value={kindFilter}
-                  onChange={(e) => {
-                    setKindFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All kinds</option>
-                  <option value="normalize_station_name">normalize_station_name</option>
-                  <option value="set_booth_name">set_booth_name</option>
-                  <option value="set_locality_type">set_locality_type</option>
-                  <option value="link_station_locality">link_station_locality</option>
-                  <option value="link_booth_locality">link_booth_locality</option>
-                  <option value="unresolved_encoding">unresolved_encoding</option>
-                </select>
-              </label>
-              <label className="ra-form-field" style={{ minWidth: "14rem" }}>
-                <span className="ra-form-label">Encoding filter</span>
-                <select
-                  className="ra-input"
-                  value={encodingFilter}
-                  onChange={(e) => setEncodingFilter(e.target.value)}
-                >
-                  <option value="all">All findings</option>
-                  <option value="encoded">Any suspected encoding</option>
-                  <option value="krutidev_010_case_corrupted">Kruti + case corruption</option>
-                  <option value="krutidev_010">Kruti Dev 010</option>
-                  <option value="unicode_devanagari">Unicode Hindi (Devanagari)</option>
-                  <option value="mixed_devanagari_latin">Mixed Hindi + English</option>
-                  <option value="unresolved_legacy_latin">Unresolved legacy Latin</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={!ac || busy || loadingBreakdown}
-                aria-busy={loadingBreakdown}
-                onClick={loadBreakdown}
-              >
-                {loadingBreakdown ? "Loading…" : "Breakdown"}
-              </button>
-            </div>
-          ) : null}
-          <DataTable
-            columns={columns}
-            rows={visibleProposals}
-            getRowId={(row) => row.proposal_id}
-            loading={loadingProposals}
-            selectable
-            selectedIds={selected}
-            onToggleRow={toggleRow}
-            onToggleAll={toggleAllVisible}
-            onClearSelection={() => setSelected(new Set())}
-            emptyTitle="No proposals for this filter."
-          />
-          {showBreakdown && breakdown ? (
-            <pre className="ra-muted" style={{ fontSize: "11px", maxHeight: "200px", overflow: "auto" }}>
-              {JSON.stringify(
-                {
-                  total_rows: breakdown.total_rows,
-                  distinct_canonical_draft: breakdown.distinct_canonical_draft_corrections,
-                  duplicate_excess: breakdown.interpretation?.duplicate_excess,
-                  by_status: breakdown.by_status,
-                  by_kind: breakdown.by_kind,
-                  conflicts: breakdown.field_conflicts_among_active?.length,
-                },
-                null,
-                2
-              )}
-            </pre>
-          ) : null}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function JobCard({ job, busy, onCancel, onReview }) {
+  const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
+  const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
+  const isApply = job.payload?.op === "apply_ac";
+  const retriesExhausted =
+    job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
+
+  return (
+    <article className="pi-job-card">
+      <div className="pi-job-card-header">
+        <div>
+          <h3 className="pi-job-card-title">{jobDisplayTitle(job)}</h3>
+          <p className="ra-muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+            AC {job.ac_no} · Job {shortJobId(job.job_id)}
+          </p>
+        </div>
+        <StatusBadge tone={jobStatusTone(job.status, job.cancel_requested)}>
+          {job.cancel_requested ? `${job.status} · cancelling` : job.status}
+        </StatusBadge>
+      </div>
+      <dl className="pi-job-meta-grid">
+        <div>
+          <dt>Progress</dt>
+          <dd>{progress}%</dd>
+        </div>
+        <div>
+          <dt>Stage</dt>
+          <dd>{job.phase || "—"}</dd>
+        </div>
+        <div>
+          <dt>Retries</dt>
+          <dd>
+            {job.attempt != null ? `${job.attempt}/${job.max_attempts ?? "?"}` : "—"}
+            {retriesExhausted ? " · exhausted" : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Finished</dt>
+          <dd>{formatWhen(job.finished_at || job.created_at)}</dd>
+        </div>
+      </dl>
+      <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+        <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
+      </div>
+      {job.status === "failed" && job.error ? <p className="pi-job-error">{job.error}</p> : null}
+      <div className="ra-action-row">
+        {job.status === "completed" && !isApply ? (
+          <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onReview}>
+            Review results
+          </button>
+        ) : null}
+        {job.status === "failed" && isApply ? (
+          <button type="button" className="ra-btn ra-btn-sm" onClick={() => onReview()}>
+            Open Review (re-queue apply)
+          </button>
+        ) : null}
+        {cancellable ? (
+          <button type="button" className="ra-btn ra-btn-sm" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
+        <details className="pi-tech-details">
+          <summary>Technical details</summary>
+          <pre>{JSON.stringify({ job_id: job.job_id, payload: job.payload, error: job.error }, null, 2)}</pre>
+        </details>
+      </div>
+    </article>
+  );
+}
+
+function ReviewWorkspace({
+  proposals,
+  total,
+  loading,
+  focused,
+  focusedId,
+  onFocus,
+  selected,
+  onToggle,
+  statusFilter,
+  setStatusFilter,
+  jobFilter,
+  setJobFilter,
+  kindFilter,
+  setKindFilter,
+  encodingFilter,
+  setEncodingFilter,
+  jobs,
+  scopeSummary,
+  loadingScope,
+  eligibleBulkCount,
+  expectedApply,
+  expectedRollback,
+  confirmation,
+  setConfirmation,
+  reason,
+  setReason,
+  busy,
+  busyAction,
+  step4ApplyGuard,
+  onApproveScoped,
+  onApplyScoped,
+  onBatch,
+  selectedCount,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  mode,
+}) {
+  const isHistory = mode === "history";
+  return (
+    <section className="pi-panel">
+      <h2 style={{ marginTop: 0 }}>{isHistory ? "Correction history" : "Review and apply"}</h2>
+      {!isHistory && scopeSummary ? (
+        <p className="ra-scope-callout" role="status">
+          <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
+          {scopeSummary.unique_polling_stations ?? "—"} stations · {scopeSummary.unique_booths ?? "—"} booths
+        </p>
+      ) : null}
+
+      <div className="ra-filter-bar" style={{ marginBottom: 12 }}>
+        <label className="ra-form-field">
+          <span className="ra-form-label">Status</span>
+          <select className="ra-input" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            {isHistory ? (
+              <>
+                <option value="applied">applied</option>
+                <option value="rejected">rejected</option>
+                <option value="rolled_back">rolled_back</option>
+              </>
+            ) : (
+              <>
+                <option value="draft">draft</option>
+                <option value="approved">approved</option>
+                <option value="ALL">all active</option>
+              </>
+            )}
+          </select>
+        </label>
+        <label className="ra-form-field">
+          <span className="ra-form-label">Scan job</span>
+          <select className="ra-input" value={jobFilter} onChange={(e) => setJobFilter(e.target.value)}>
+            <option value="">All jobs</option>
+            {jobs.map((j) => (
+              <option key={j.job_id} value={j.job_id}>
+                {shortJobId(j.job_id)} ({j.status})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="ra-form-field">
+          <span className="ra-form-label">Kind</span>
+          <select className="ra-input" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+            <option value="">All kinds</option>
+            <option value="normalize_station_name">Rename station</option>
+            <option value="link_booth_locality">Link booth</option>
+            <option value="unresolved_encoding">Unresolved encoding</option>
+          </select>
+        </label>
+        <label className="ra-form-field">
+          <span className="ra-form-label">Encoding</span>
+          <select className="ra-input" value={encodingFilter} onChange={(e) => setEncodingFilter(e.target.value)}>
+            <option value="all">All</option>
+            <option value="encoded">Any suspected encoding</option>
+            <option value="krutidev_010">Kruti Dev</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="pi-review-split">
+        <div>
+          {loading && proposals.length === 0 ? (
+            <p className="ra-muted">Loading corrections…</p>
+          ) : proposals.length === 0 ? (
+            <p className="ra-muted">No corrections for this filter.</p>
+          ) : (
+            <ul className="pi-correction-list">
+              {proposals.map((row) => (
+                <li key={row.proposal_id}>
+                  <button
+                    type="button"
+                    className={`pi-correction-row ${focusedId === row.proposal_id ? "is-selected" : ""}`}
+                    onClick={() => onFocus(row.proposal_id)}
+                  >
+                    <span style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <strong style={{ fontSize: 13 }}>{kindLabel(row.kind)}</strong>
+                      <StatusBadge tone={row.has_conflict ? "warning" : "neutral"}>{row.status}</StatusBadge>
+                    </span>
+                    <span className="ra-muted" style={{ fontSize: 12 }}>
+                      {previewCell(row)}
+                    </span>
+                    <span className="ra-muted" style={{ fontSize: 11 }}>
+                      {encodingLabel(row)} · conf {row.confidence != null ? Number(row.confidence).toFixed(2) : "—"}
+                    </span>
+                  </button>
+                  {!isHistory ? (
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "4px 12px 8px",
+                        fontSize: 12,
+                        borderBottom: "1px solid var(--ra-border)",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.has(row.proposal_id)}
+                        onChange={() => onToggle(row.proposal_id)}
+                      />
+                      Select for bulk action
+                    </label>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
           <Pagination
             page={page}
             pageSize={pageSize}
-            totalItems={proposalsTotal}
-            disabled={busy || !ac || loadingProposals}
-            onPageChange={setPage}
-            onPageSizeChange={(size) => {
-              setPageSize(size);
-              setPage(1);
-            }}
+            totalItems={total}
+            disabled={busy || loading}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
           />
-        </section>
-      ) : null}
+        </div>
 
-      {activeStep === 4 ? (
-        <section
-          className="ra-panel"
-          style={{ marginBottom: "1rem" }}
-          aria-busy={step4BulkInFlight || applyJobTrack ? true : undefined}
-        >
-          <h2>Approve & apply</h2>
-          {step4BulkInFlight ? (
-            <div className="ra-alert ra-alert-info pi-step4-busy-banner" role="status" aria-live="polite">
-              <span>
-                {busyAction === "apply_scoped"
-                  ? "Queuing scoped apply…"
-                  : busyAction === "approve_scoped"
-                    ? "Approving scoped proposals…"
-                    : busyAction === "batch_apply"
-                      ? "Applying selected proposals…"
-                      : busyAction === "batch_approve"
-                        ? "Approving selected proposals…"
-                        : "Working on bulk action…"}
-              </span>
-            </div>
-          ) : null}
-          {!step4BulkInFlight && applyJobTrack ? (
-            <div className="ra-alert ra-alert-info pi-step4-busy-banner" role="status" aria-live="polite">
-              <div>
-                <strong>Applying proposals…</strong>
-                <p className="ra-form-hint" style={{ margin: "4px 0 0" }}>
-                  {applyJobTrack.deduplicated ? "Bulk apply already queued — " : "Bulk apply queued — "}
-                  tracking job{" "}
-                  <span className="ra-code" title={applyJobTrack.jobId}>
-                    {applyJobTrack.jobId}
-                  </span>
-                  {applyJobTrack.count != null ? ` (${applyJobTrack.count} proposal(s))` : null}.
-                </p>
+        <aside className="pi-detail-panel">
+          {!focused ? (
+            <p className="ra-muted">Select a correction to see evidence and actions.</p>
+          ) : (
+            <>
+              <h3>{kindLabel(focused.kind)}</h3>
+              <StatusBadge tone={focused.has_conflict ? "warning" : "info"}>{focused.status}</StatusBadge>
+              <p style={{ fontSize: 13, margin: "12px 0" }}>{previewCell(focused)}</p>
+              <dl className="pi-job-meta-grid">
+                <div>
+                  <dt>Confidence</dt>
+                  <dd>{focused.confidence != null ? Number(focused.confidence).toFixed(2) : "—"}</dd>
+                </div>
+                <div>
+                  <dt>Encoding</dt>
+                  <dd>{encodingLabel(focused)}</dd>
+                </div>
+                <div>
+                  <dt>Targets</dt>
+                  <dd>
+                    ps {focused.ps_id ?? "—"} · booth {focused.booth_id ?? "—"}
+                  </dd>
+                </div>
+              </dl>
+              {focused.has_conflict || focused.evidence?.needs_review ? (
+                <div className="ra-alert ra-alert-warning">Needs investigation before apply.</div>
+              ) : null}
+              <details className="pi-tech-details">
+                <summary>Evidence and preview (JSON)</summary>
+                <pre>{JSON.stringify({ preview: focused.preview, evidence: focused.evidence }, null, 2)}</pre>
+              </details>
+              {!isHistory ? (
+                <div className="pi-actions-sticky">
+                  <label className="ra-form-field" style={{ width: "100%" }}>
+                    <span className="ra-form-label">Confirmation ({expectedApply})</span>
+                    <input className="ra-input" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />
+                  </label>
+                  <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
+                    {batchBusyLabel("approve", busyAction)}
+                  </button>
+                  <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
+                    {batchBusyLabel("apply", busyAction)}
+                  </button>
+                  <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
+                    Reject selected
+                  </button>
+                </div>
+              ) : (
+                <div className="pi-actions-sticky">
+                  <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("rollback")}>
+                    Rollback selected ({expectedRollback})
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {!isHistory ? (
+            <div style={{ marginTop: 16 }}>
+              <p className="ra-form-hint">Bulk scoped actions (current filters, no row selection):</p>
+              <div className="ra-action-row">
+                <button type="button" className="ra-btn" disabled={step4ApplyGuard || statusFilter !== "draft"} onClick={onApproveScoped}>
+                  Approve scoped ({eligibleBulkCount ?? "…"})
+                </button>
+                <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || statusFilter !== "approved"} onClick={onApplyScoped}>
+                  Queue apply job ({eligibleBulkCount ?? "…"})
+                </button>
               </div>
-              <button type="button" className="ra-btn ra-btn-sm" onClick={() => goToStep(2)}>
-                View jobs
-              </button>
             </div>
           ) : null}
-          {scopeCallout}
-          <div className="ra-alert ra-alert-warning" style={{ marginBottom: "12px" }}>
-            Type <span className="ra-code">{expectedApply}</span> to approve or apply. Use{" "}
-            <span className="ra-code">{expectedRollback}</span> for rollback. Scoped actions use current
-            filters from Review (status, job, kind, encoding).
-          </div>
-          <div style={{ display: "grid", gap: "12px", marginBottom: "12px" }}>
-            <label className="ra-form-field">
-              <span className="ra-form-label">Reason</span>
-              <input className="ra-input" value={reason} onChange={(e) => setReason(e.target.value)} />
-            </label>
-            <label className="ra-form-field">
-              <span className="ra-form-label">Confirmation</span>
-              <input
-                className="ra-input"
-                placeholder={expectedApply}
-                value={confirmation}
-                onChange={(e) => setConfirmation(e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="ra-action-group" style={{ marginBottom: "12px" }}>
-            <h3>
-              Selected proposals{" "}
-              <span className="ra-muted" style={{ fontWeight: 500 }}>
-                ({selected.size} row{selected.size === 1 ? "" : "s"})
-              </span>
-            </h3>
-            <p className="ra-form-hint" style={{ margin: 0 }}>
-              Requires rows checked on Review. Reject does not need confirmation text.
-            </p>
-            <div className="ra-action-row">
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={step4ApplyGuard || selected.size === 0}
-                aria-busy={busyAction === "batch_approve" || undefined}
-                onClick={() => runBatch("approve")}
-              >
-                {batchBusyLabel("approve", busyAction)}
-              </button>
-              <button
-                type="button"
-                className="ra-btn ra-btn-primary"
-                disabled={step4ApplyGuard || selected.size === 0}
-                aria-busy={busyAction === "batch_apply" || undefined}
-                onClick={() => runBatch("apply")}
-              >
-                {batchBusyLabel("apply", busyAction)}
-              </button>
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={step4BulkInFlight || busy || selected.size === 0}
-                aria-busy={busyAction === "batch_reject" || undefined}
-                onClick={() => runBatch("reject")}
-              >
-                {batchBusyLabel("reject", busyAction)}
-              </button>
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={step4BulkInFlight || busy || selected.size === 0}
-                aria-busy={busyAction === "batch_rollback" || undefined}
-                onClick={() => runBatch("rollback")}
-              >
-                {batchBusyLabel("rollback", busyAction)}
-              </button>
-            </div>
-          </div>
-          <div className="ra-action-group">
-            <h3>
-              Scoped bulk{" "}
-              <span className="ra-muted" style={{ fontWeight: 500 }}>
-                ({loadingScope ? "…" : eligibleBulkCount} eligible with filters)
-              </span>
-            </h3>
-            <p className="ra-form-hint" style={{ margin: 0 }}>
-              Clear row selection first. Approve scoped works on <strong>draft</strong>; apply scoped
-              queues a worker for <strong>approved</strong> proposals.
-            </p>
-            <div className="ra-action-row">
-              <button
-                type="button"
-                className="ra-btn"
-                disabled={step4ApplyGuard || !ac || statusFilter !== "draft" || selected.size > 0}
-                aria-busy={busyAction === "approve_scoped" || undefined}
-                onClick={approveScopedBulk}
-              >
-                {busyAction === "approve_scoped"
-                  ? "Approving scoped…"
-                  : `Approve scoped (${loadingScope ? "…" : eligibleBulkCount})`}
-              </button>
-              <button
-                type="button"
-                className="ra-btn ra-btn-primary"
-                disabled={step4ApplyGuard || !ac || statusFilter !== "approved" || selected.size > 0}
-                aria-busy={busyAction === "apply_scoped" || undefined}
-                onClick={triggerAcApplyJob}
-              >
-                {busyAction === "apply_scoped"
-                  ? "Applying scoped…"
-                  : `Apply scoped (${loadingScope ? "…" : eligibleBulkCount})`}
-              </button>
-            </div>
-          </div>
-          <div className="ra-action-row" style={{ marginTop: "12px" }}>
-            <button type="button" className="ra-btn" onClick={() => goToStep(3)}>
-              ← Back to review
-            </button>
-            <button
-              type="button"
-              className="ra-btn"
-              disabled={busy || !ac || dataLoading}
-              aria-busy={dataLoading}
-              onClick={() => reload()}
-            >
-              {dataLoading ? "Refreshing…" : "Refresh"}
-            </button>
-          </div>
-        </section>
-      ) : null}
-    </div>
+        </aside>
+      </div>
+    </section>
   );
 }
