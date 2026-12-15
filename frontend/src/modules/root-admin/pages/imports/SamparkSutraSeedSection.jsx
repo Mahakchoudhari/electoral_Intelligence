@@ -79,7 +79,15 @@ export default function SamparkSutraSeedSection() {
   function handleDownloadDropped() {
     const rows = validationResult?.dropped_rows || [];
     if (!rows.length) return;
-    exportRowsAsCsv("sampark_sutra_dropped_records.csv", rows);
+    const columns = [
+      { key: "row", label: "Row" },
+      { key: "name", label: "Name" },
+      { key: "phone", label: "Phone" },
+      { key: "village", label: "Village" },
+      { key: "ac", label: "AC" },
+      { key: "drop_reason", label: "Drop Reason" },
+    ];
+    exportRowsAsCsv(rows, columns, "sampark_sutra_dropped_records.csv");
   }
 
   function handleReset() {
