@@ -40,6 +40,9 @@ export function jobDisplayTitle(job) {
     const mode = job.payload?.mode === "apply_approved" ? "Apply approved" : "Approve and apply";
     return `Polling Identity — ${mode}`;
   }
+  if (op === "retry_ai") {
+    return "Polling Identity — AI retry (1 correction)";
+  }
   const mode = job.ai_mode || "hybrid";
   const labels = {
     deterministic: "Deterministic scan",
@@ -185,8 +188,10 @@ export function summarizeApplyJobResult(result) {
 }
 
 /** Scan jobs: stations flagged vs draft correction rows (several per station is normal). */
+const POLLING_IDENTITY_SCAN_OPS = new Set(["apply_ac", "retry_ai"]);
+
 export function summarizeScanJobResult(job) {
-  if (!job || job.payload?.op === "apply_ac") return null;
+  if (!job || POLLING_IDENTITY_SCAN_OPS.has(job.payload?.op)) return null;
   const r = job.result;
   if (!r || typeof r !== "object") return null;
   const stations = Number(r.stations_with_issues ?? r.findings ?? 0);
@@ -264,7 +269,7 @@ export function formatStationsCorrectionsLine({
 
 /** Human stage line for scan jobs (not raw worker phase). */
 export function formatScanJobStage(job) {
-  if (!job || job.payload?.op === "apply_ac") return job?.phase || "—";
+  if (!job || POLLING_IDENTITY_SCAN_OPS.has(job.payload?.op)) return job?.phase || "—";
   const fromResult = summarizeScanJobResult(job);
   if (fromResult && (job.status === "completed" || job.status === "failed" || job.status === "cancelled")) {
     return formatStationsCorrectionsLine({ ...fromResult, inProgress: false });

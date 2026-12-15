@@ -14,11 +14,7 @@ from ..services.polling_identity import corrections
 from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity.audit import scan_ac
-from ..services.polling_identity.ai_retry import (
-    invoke_retry_ai,
-    load_retry_context,
-    persist_retry_ai,
-)
+from ..services.polling_identity.ai_retry import assert_retryable_proposal
 
 from ..services.polling_identity.scan_summary import summarize_findings
 from ..services.polling_identity.common import (
@@ -103,6 +99,7 @@ async def get_config(actor=Depends(require_root_admin)) -> dict[str, Any]:
             "refreshes_approval_on_enqueue": True,
             "per_proposal_transactions": True,
         },
+        "retry_ai_runs_on": "dedicated_worker",
         "proposal_kinds": sorted(corrections.PROPOSAL_KINDS),
     }
 
@@ -308,45 +305,43 @@ async def get_proposal(
     return await corrections.get_proposal(session, proposal_id)
 
 
-@router.post("/proposals/{proposal_id}/retry-ai")
+@router.post("/proposals/{proposal_id}/retry-ai", status_code=202)
 async def retry_proposal_ai(
     proposal_id: UUID,
     body: ProposalAiRetryRequest,
     actor=Depends(require_root_admin),
     session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
-    """Re-run structured AI parse for one draft correction (updates preview in place)."""
+    """Queue GIS worker job to re-run AI on one draft correction."""
     await ensure_schema(session)
     cfg = ai_public_config()
     if not cfg.get("enabled"):
         raise HTTPException(503, "AI is not enabled for this environment")
-    try:
-        ctx = await load_retry_context(session, proposal_id=proposal_id)
-        await session.commit()
-        ai_out = await invoke_retry_ai(
-            ctx, ai_provider=body.ai_provider, ai_model=body.ai_model
-        )
-        if ai_out is None:
-            raise HTTPException(
-                503,
-                "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
-            )
-        updated = await persist_retry_ai(
-            session,
-            proposal_id=proposal_id,
-            ctx=ctx,
-            ai_out=ai_out,
-            actor=actor,
-        )
-        await session.commit()
-        return updated
-    except HTTPException:
-        await session.rollback()
-        raise
-    except Exception as exc:
-        await session.rollback()
-        logger.exception("retry-ai failed for proposal_id=%s", proposal_id)
-        raise HTTPException(503, f"AI retry failed: {type(exc).__name__}") from exc
+    prop = await assert_retryable_proposal(session, proposal_id=proposal_id)
+    job = await _queue.enqueue(
+        session,
+        requested_by=actor_id(actor),
+        scope_type="ac",
+        ac_no=int(prop["ac_no"]),
+        idempotency_key=f"retry-ai-{proposal_id}",
+        priority=25,
+        ai_mode="full_ai",
+        ai_provider=body.ai_provider,
+        ai_model=body.ai_model,
+        payload={
+            "op": "retry_ai",
+            "proposal_id": str(proposal_id),
+            "requested_by_username": str(actor.get("username") or ""),
+            "source": "root_admin_ui",
+        },
+    )
+    await session.commit()
+    notify_outbox_relay()
+    return {
+        **job,
+        "routing": "dedicated_worker",
+        "proposal_id": str(proposal_id),
+    }
 
 
 @router.post("/proposals/approve-scoped")

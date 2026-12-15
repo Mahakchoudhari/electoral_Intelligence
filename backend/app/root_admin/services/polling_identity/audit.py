@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .common import rows
+from .common import one, rows
 from .parser import locality_tail_hint, parse_compound_name
 from .script_repair import repair_as_dict
 from .text_keys import has_devanagari, keys_align, tail_token

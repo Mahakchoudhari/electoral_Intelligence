@@ -24,7 +24,30 @@ from .text_keys import match_key
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_ai_retry")
 
-_AI_RETRY_KINDS = frozenset({"normalize_station_name", "set_booth_name", "set_locality_type"})
+AI_RETRY_KINDS = frozenset({"normalize_station_name", "set_booth_name", "set_locality_type"})
+_AI_RETRY_KINDS = AI_RETRY_KINDS
+
+
+async def assert_retryable_proposal(session: AsyncSession, *, proposal_id: UUID) -> dict[str, Any]:
+    """Validate proposal before enqueueing worker AI retry."""
+    row = await one(
+        session,
+        """
+        SELECT proposal_id, ac_no, status, kind
+        FROM public.polling_identity_proposals
+        WHERE proposal_id = :pid
+        """,
+        pid=proposal_id,
+    )
+    if not row:
+        raise HTTPException(404, "Proposal not found")
+    prop = dict(row)
+    if prop.get("status") != "draft":
+        raise HTTPException(409, f"Only draft corrections can be AI-retried (got {prop.get('status')})")
+    kind = str(prop.get("kind") or "")
+    if kind not in AI_RETRY_KINDS:
+        raise HTTPException(400, f"AI retry is not supported for kind {kind!r}")
+    return prop
 
 
 @dataclass
@@ -395,6 +418,8 @@ async def retry_proposal_with_ai(
 
 
 __all__ = [
+    "AI_RETRY_KINDS",
+    "assert_retryable_proposal",
     "load_retry_context",
     "invoke_retry_ai",
     "persist_retry_ai",

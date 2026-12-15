@@ -450,7 +450,13 @@ export default function PollingIdentityPage() {
   }, [applyJobTrack, loadAcMetrics, loadJobs, loadProposals, pushToast]);
 
   const latestCompletedJob = useMemo(
-    () => jobs.find((j) => j.status === "completed" && j.payload?.op !== "apply_ac"),
+    () =>
+      jobs.find(
+        (j) =>
+          j.status === "completed" &&
+          j.payload?.op !== "apply_ac" &&
+          j.payload?.op !== "retry_ai"
+      ),
     [jobs]
   );
 
@@ -523,13 +529,14 @@ export default function PollingIdentityPage() {
     setBusyAction("retry_ai");
     setError("");
     try {
-      const updated = await api.retryIdentityProposalAi(proposalId, {});
-      setProposals((prev) =>
-        prev.map((p) => (p.proposal_id === updated.proposal_id ? { ...p, ...updated } : p))
+      const res = await api.retryIdentityProposalAi(proposalId, {});
+      pushToast(
+        res.deduplicated
+          ? `AI retry already queued (${shortJobId(res.job_id)})`
+          : `AI retry queued on worker (${shortJobId(res.job_id)})`
       );
-      pushToast("AI updated this correction — review the new preview");
-      await loadProposals({ silent: true });
-      await loadAcMetrics();
+      setActiveTab("jobs");
+      await loadJobs({ fullDetail: true });
     } catch (err) {
       const msg = err?.message || "AI retry failed";
       setError(msg);
@@ -1001,6 +1008,7 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
   const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
+  const isRetryAi = job.payload?.op === "retry_ai";
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
   const applySummary = summarizeApplyJobResult(job.result);
@@ -1025,8 +1033,8 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
           <dd>{progress}%</dd>
         </div>
         <div>
-          <dt>{isApply ? "Stage" : "Stations → corrections"}</dt>
-          <dd>{isApply ? job.phase || "—" : formatScanJobStage(job)}</dd>
+          <dt>{isApply || isRetryAi ? "Stage" : "Stations → corrections"}</dt>
+          <dd>{isApply || isRetryAi ? job.phase || "—" : formatScanJobStage(job)}</dd>
         </div>
         <div>
           <dt>Retries</dt>
@@ -1043,7 +1051,12 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
-      {job.status === "completed" && !isApply && summarizeScanJobResult(job) ? (
+      {job.status === "completed" && isRetryAi ? (
+        <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
+          AI updated the draft correction. Open Review to see the new preview.
+        </p>
+      ) : null}
+      {job.status === "completed" && !isApply && !isRetryAi && summarizeScanJobResult(job) ? (
         <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
           {formatScanJobStage(job)}. {SCAN_STATIONS_CORRECTIONS_HINT}
         </p>
@@ -1348,7 +1361,7 @@ function ReviewWorkspace({
                   disabled={busy}
                   onClick={() => onRetryAi(focused.proposal_id)}
                 >
-                  {busyAction === "retry_ai" ? "Running AI…" : "Retry with AI"}
+                  {busyAction === "retry_ai" ? "Queueing…" : "Retry with AI (worker)"}
                 </button>
               ) : null}
               {!isHistory ? (

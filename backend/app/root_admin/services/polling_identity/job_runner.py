@@ -756,6 +756,16 @@ async def execute_claimed_job(
             db_sem=db_sem,
         )
         return
+    if payload.get("op") == "retry_ai":
+        await _execute_retry_ai_job(
+            runtime,
+            job,
+            queue=queue,
+            lease_seconds=lease_seconds,
+            heartbeat_seconds=heartbeat_seconds,
+            db_sem=db_sem,
+        )
+        return
 
     queue = queue or get_identity_queue()
     job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
@@ -974,6 +984,139 @@ async def execute_claimed_job(
         logger.warning("Lost lease on polling_identity_job %s", job_id)
     except Exception as exc:
         logger.exception("polling_identity_job %s failed", job_id)
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+    finally:
+        beat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beat
+
+
+async def _execute_retry_ai_job(
+    runtime,
+    job: dict[str, Any],
+    *,
+    queue: PostgresIdentityQueue | None = None,
+    lease_seconds: int = 90,
+    heartbeat_seconds: float = 15.0,
+    db_sem: asyncio.Semaphore | None = None,
+) -> None:
+    """Run provider AI for one draft correction (same worker as scan/apply)."""
+    from ..gis_integrity.queue import JobCancelledError, LeaseLostError
+    from .ai_retry import invoke_retry_ai, load_retry_context, persist_retry_ai
+
+    queue = queue or get_identity_queue()
+    job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
+    lease_id = job["lease_id"] if isinstance(job["lease_id"], UUID) else UUID(str(job["lease_id"]))
+    fencing = int(job["fencing_token"])
+    created_by = int(job["requested_by"])
+    payload = job.get("payload") or {}
+    proposal_id = UUID(str(payload.get("proposal_id")))
+    actor = actor_from_identity_job(job)
+    if str(actor.get("username", "")).startswith("root_admin:"):
+        async with _identity_db_session(runtime, db_sem) as session:
+            row = await one(
+                session,
+                "SELECT username FROM public.root_admins WHERE root_admin_id = :id",
+                id=created_by,
+            )
+            if row and row.get("username"):
+                actor = {**actor, "username": str(row["username"])}
+    cancel_ev = asyncio.Event()
+
+    def _check_cancel() -> None:
+        if cancel_ev.is_set():
+            raise JobCancelledError(f"Cancellation requested on polling_identity_job {job_id}")
+
+    async def _beat_loop() -> None:
+        interval = max(5.0, min(float(heartbeat_seconds), float(lease_seconds) / 3.0))
+        while True:
+            try:
+                async with _identity_db_session(runtime, db_sem) as session:
+                    await queue.heartbeat(
+                        session,
+                        job_id=job_id,
+                        lease_id=lease_id,
+                        fencing_token=fencing,
+                        lease_seconds=lease_seconds,
+                    )
+            except JobCancelledError:
+                cancel_ev.set()
+                return
+            except LeaseLostError:
+                return
+            except Exception:
+                logger.warning("Identity AI-retry heartbeat failed for %s", job_id, exc_info=True)
+                return
+            await asyncio.sleep(interval)
+
+    async def progress_cb(pct: int, phase: str) -> None:
+        _check_cancel()
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.report_progress(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                progress=pct,
+                phase=phase,
+                lease_seconds=lease_seconds,
+            )
+
+    beat = asyncio.create_task(_beat_loop(), name=f"identity-ai-retry-lease-{job_id}")
+    try:
+        await progress_cb(5, "Loading correction context")
+        async with _identity_db_session(runtime, db_sem) as session:
+            ctx = await load_retry_context(session, proposal_id=proposal_id)
+        await progress_cb(20, "Calling AI provider")
+        ai_out = await invoke_retry_ai(
+            ctx,
+            ai_provider=job.get("ai_provider"),
+            ai_model=job.get("ai_model"),
+        )
+        if ai_out is None:
+            raise ValueError("AI parse failed or is disabled on the worker")
+        await progress_cb(75, "Saving AI result on proposal")
+        async with _identity_db_session(runtime, db_sem) as session:
+            updated = await persist_retry_ai(
+                session,
+                proposal_id=proposal_id,
+                ctx=ctx,
+                ai_out=ai_out,
+                actor=actor,
+            )
+        result = {
+            "op": "retry_ai",
+            "proposal_id": str(proposal_id),
+            "ac_no": ctx.ac_no,
+            "proposal": updated,
+        }
+        async with _identity_db_session(runtime, db_sem) as session:
+            ok = await queue.complete(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                result=result,
+            )
+            if not ok:
+                raise LeaseLostError(f"Could not complete identity AI-retry job {job_id}")
+        await progress_cb(100, "AI retry complete")
+    except JobCancelledError as exc:
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.mark_cancelled(
+                session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, reason=str(exc)
+            )
+    except LeaseLostError:
+        logger.warning("Lost lease on polling_identity AI-retry job %s", job_id)
+    except Exception as exc:
+        logger.exception("polling_identity AI-retry job %s failed", job_id)
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.fail_or_retry(
                 session,

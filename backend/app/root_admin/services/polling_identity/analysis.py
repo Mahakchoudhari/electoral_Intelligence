@@ -101,7 +101,7 @@ async def latest_completed_job_id(session, ac_no: int) -> str | None:
         SELECT job_id::text
         FROM public.polling_identity_jobs
         WHERE ac_no = :ac AND scope_type = 'ac' AND status = 'completed'
-          AND COALESCE(payload->>'op', '') <> 'apply_ac'
+          AND COALESCE(payload->>'op', '') NOT IN ('apply_ac', 'retry_ai')
         ORDER BY finished_at DESC NULLS LAST, created_at DESC
         LIMIT 1
         """,
