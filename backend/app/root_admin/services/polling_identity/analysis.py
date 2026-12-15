@@ -1,6 +1,7 @@
 """Read-only proposal analytics for an AC (Root Admin investigations)."""
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
@@ -35,11 +36,14 @@ def append_proposal_job_scope(
     clauses.append(
         """(
             job_id = CAST(:jid AS uuid)
-            OR COALESCE(evidence->'seen_on_job_ids', '[]'::jsonb) @> jsonb_build_array(:jid_text)
+            OR (
+                jsonb_typeof(COALESCE(evidence->'seen_on_job_ids', 'null'::jsonb)) = 'array'
+                AND evidence->'seen_on_job_ids' @> CAST(:jid_json AS jsonb)
+            )
         )"""
     )
     params["jid"] = jid
-    params["jid_text"] = jid
+    params["jid_json"] = json.dumps([jid])
 
 _SCHEMA_HAS_CORRECTION_IDENTITY: bool | None = None
 
