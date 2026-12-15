@@ -866,10 +866,20 @@ function AssemblyDashboard({
                           <span>Polled</span>
                           <strong>{formatNumber(booth.votes_polled)}</strong>
                         </div>
-                        <div className="booth-summary-item">
+                        <div className="booth-summary-item booth-summary-leading">
                           <span>Leading</span>
-                          <strong title={leading ? `${leading.party}: ${formatNumber(leading.votes)} votes (${formatPercent(leading.share_percent)})` : "—"}>
-                            {leading ? `${leading.party} (${formatPercent(leading.share_percent)})` : "—"}
+                          <strong
+                            className="booth-summary-leading-value"
+                            title={leading ? `${leading.party}: ${formatNumber(leading.votes)} votes (${formatPercent(leading.share_percent)})` : "—"}
+                          >
+                            {leading ? (
+                              <>
+                                <span className="booth-leading-party">{leading.party}</span>
+                                <span className="booth-leading-share">{formatPercent(leading.share_percent)}</span>
+                              </>
+                            ) : (
+                              "—"
+                            )}
                           </strong>
                         </div>
                       </div>

@@ -1475,22 +1475,9 @@
 .app .sidebar .explorer-header h2 {color:#142d20!important;font-weight:850!important;line-height:1.18!important;text-shadow:none!important;}
 .app .sidebar .level-badge {flex:0 0 auto!important;max-width:95px!important;align-self:flex-start!important;margin-top:2px!important;padding:7px 10px!important;border-radius:9px!important;background:#d6e4cb!important;color:#17472e!important;border:1px solid #87a985!important;box-shadow:none!important;font-weight:800!important;text-shadow:none!important;}
 .app .sidebar .level-badge * {color:#17472e!important;}
-/* The right rail uses sage and ivory, while dark booth cards receive explicit light typography. */
+/* The right rail uses sage and ivory; booth cards styled in BOOTH CARD REFINEMENT below. */
 .app .assembly-dashboard .dashboard-scroll {background:#e2ebda!important;}
 .app .assembly-dashboard .dashboard-section-title {color:#174a32!important;font-weight:800!important;}
-.app .assembly-dashboard .booth-card {background:#1b4934!important;border:1px solid #759779!important;overflow:hidden!important;}
-.app .assembly-dashboard .booth-card .booth-card-header {background:#235c40!important;border-bottom:1px solid #688d70!important;}
-.app .assembly-dashboard .booth-card .booth-name {color:#fff9e9!important;font-weight:800!important;opacity:1!important;}
-.app .assembly-dashboard .booth-card .booth-summary-row {background:#e8f0e3!important;border-top:0!important;border-bottom:1px solid #bdd2b8!important;}
-.app .assembly-dashboard .booth-card .booth-summary-item {color:#173d2b!important;}
-.app .assembly-dashboard .booth-card .booth-summary-item span {color:#47634e!important;opacity:1!important;}
-.app .assembly-dashboard .booth-card .booth-summary-item strong {color:#173e2b!important;opacity:1!important;}
-.app .assembly-dashboard .booth-card .booth-no-badge {background:#e5efdc!important;color:#17452d!important;border:1px solid #a8c7a3!important;}
-.app .assembly-dashboard .booth-card .booth-turnout-badge {background:#d9e9cd!important;color:#174b30!important;border:1px solid #98bd94!important;}
-.app .assembly-dashboard .booth-card .booth-card-footer,.app .assembly-dashboard .booth-card .booth-expand-btn {background:#235c40!important;color:#fff9e9!important;}
-.app .assembly-dashboard .booth-card .booth-card-footer :is(span,strong,svg),.app .assembly-dashboard .booth-card .booth-expand-btn :is(span,svg) {color:#fff9e9!important;}
-.app .assembly-dashboard .booth-card .booth-party-votes,.app .assembly-dashboard .booth-card .booth-party-row {background:#f4f3e9!important;color:#183d2b!important;}
-.app .assembly-dashboard .booth-card .booth-party-votes :is(span,strong,b),.app .assembly-dashboard .booth-card .booth-party-row :is(span,strong,b) {color:#183d2b!important;}
 .app .assembly-dashboard input[type="search"],.app .assembly-dashboard .booth-search-input,.app .assembly-dashboard .booth-search {background:#f6f5ec!important;color:#183d2b!important;border:1px solid #a9c3a5!important;}
 .app .assembly-dashboard input[type="search"]::placeholder,.app .assembly-dashboard .booth-search-input::placeholder {color:#637968!important;opacity:1!important;}
 /* Preserve semantic party colours on map and winners; never apply text overrides to Leaflet markers. */
@@ -1537,6 +1524,16 @@
   color:#101f17!important;font-size:15px!important;font-weight:850!important;
   line-height:1.42!important;letter-spacing:.005em!important;
   text-transform:none!important;overflow-wrap:anywhere!important;
+  -webkit-text-fill-color:#101f17!important;
+}
+.app .assembly-dashboard .booth-card .booth-card-header .booth-station-name {
+  color:#415e49!important;font-size:13px!important;font-weight:700!important;
+  line-height:1.38!important;margin-top:4px!important;opacity:1!important;
+  overflow-wrap:anywhere!important;-webkit-text-fill-color:#415e49!important;
+}
+.app .assembly-dashboard .booth-card .booth-card-header:focus {outline:none!important;}
+.app .assembly-dashboard .booth-card .booth-card-header:focus-visible {
+  outline:2px solid #5c966d!important;outline-offset:-2px!important;
 }
 .app .assembly-dashboard .booth-card .booth-summary-row {
   display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;
@@ -1556,7 +1553,18 @@
 .app .assembly-dashboard .booth-card .booth-summary-item strong {
   display:block!important;color:#101f17!important;font-size:15px!important;
   font-weight:850!important;line-height:1.3!important;opacity:1!important;
-  overflow-wrap:anywhere!important;
+  overflow-wrap:anywhere!important;white-space:normal!important;
+  text-overflow:unset!important;overflow:visible!important;
+}
+.app .assembly-dashboard .booth-card .booth-summary-leading .booth-leading-party {
+  display:block!important;color:#101f17!important;font-size:14px!important;
+  font-weight:850!important;line-height:1.25!important;
+  -webkit-text-fill-color:#101f17!important;
+}
+.app .assembly-dashboard .booth-card .booth-summary-leading .booth-leading-share {
+  display:block!important;margin-top:3px!important;color:#3f5d48!important;
+  font-size:12px!important;font-weight:800!important;
+  -webkit-text-fill-color:#3f5d48!important;
 }
 .app .assembly-dashboard .booth-card .booth-breakdown-toggle,
 .app .assembly-dashboard .booth-card .booth-card-footer,
