@@ -336,7 +336,14 @@ class PostgresIdentityQueue:
         return res.rowcount == 1
 
     async def fail_or_retry(
-        self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, error: str
+        self,
+        session,
+        *,
+        job_id: UUID,
+        lease_id: UUID,
+        fencing_token: int,
+        error: str,
+        retryable: bool = True,
     ) -> str:
         cur = await one(
             session,
@@ -351,7 +358,7 @@ class PostgresIdentityQueue:
         if not cur:
             return "stale"
         err_short = str(error)[:2000]
-        if int(cur["attempt"]) < int(cur["max_attempts"]):
+        if retryable and int(cur["attempt"]) < int(cur["max_attempts"]):
             backoff_sec = min(300, 5 * (2 ** (int(cur["attempt"]) - 1)))
             updated = await one(
                 session,
@@ -383,6 +390,7 @@ class PostgresIdentityQueue:
                     ac_no=int(updated["ac_no"]) if updated.get("ac_no") is not None else None,
                 )
             return "requeued"
+        terminal_phase = "Failed (retries exhausted)" if retryable else "Failed (non-retryable)"
         await session.execute(
             update(J)
             .where(J.c.job_id == job_id, J.c.lease_id == lease_id, J.c.fencing_token == fencing_token)
@@ -390,7 +398,7 @@ class PostgresIdentityQueue:
                 status="failed",
                 lease_id=None,
                 lease_expires_at=None,
-                phase="Failed (retries exhausted)",
+                phase=terminal_phase,
                 error=err_short,
                 finished_at=text("now()"),
             )

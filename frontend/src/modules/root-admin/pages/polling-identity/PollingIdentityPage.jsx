@@ -1020,7 +1020,7 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
   const applySummary = summarizeApplyJobResult(job.result);
-  const friendlyError = job.status === "failed" && job.error ? humanizeJobError(job.error) : null;
+  const friendlyError = job.status === "failed" && job.error ? humanizeJobError(job.error, job) : null;
 
   return (
     <article className="pi-job-card">

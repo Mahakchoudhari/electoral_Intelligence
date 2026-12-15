@@ -1038,8 +1038,9 @@ async def _execute_retry_ai_job(
     db_sem: asyncio.Semaphore | None = None,
 ) -> None:
     """Run provider AI for one draft correction (same worker as scan/apply)."""
+    from fastapi import HTTPException
     from ..gis_integrity.queue import JobCancelledError, LeaseLostError
-    from .ai_retry import invoke_retry_ai, load_retry_context, persist_retry_ai
+    from .ai_retry import AiRetryProviderError, invoke_retry_ai_outcome, load_retry_context, persist_retry_ai
 
     queue = queue or get_identity_queue()
     job_id = job["job_id"] if isinstance(job["job_id"], UUID) else UUID(str(job["job_id"]))
@@ -1105,13 +1106,18 @@ async def _execute_retry_ai_job(
         async with _identity_db_session(runtime, db_sem) as session:
             ctx = await load_retry_context(session, proposal_id=proposal_id)
         await progress_cb(20, "Calling AI provider")
-        ai_out = await invoke_retry_ai(
+        outcome = await invoke_retry_ai_outcome(
             ctx,
             ai_provider=job.get("ai_provider"),
             ai_model=job.get("ai_model"),
         )
-        if ai_out is None:
-            raise ValueError("AI parse failed or is disabled on the worker")
+        if outcome.parsed is None:
+            raise AiRetryProviderError(
+                outcome.error or "AI parse failed or is disabled on the worker",
+                retryable=outcome.retryable,
+                status_code=outcome.status_code,
+            )
+        ai_out = outcome.parsed
         await progress_cb(75, "Saving AI result on proposal")
         async with _identity_db_session(runtime, db_sem) as session:
             updated = await persist_retry_ai(
@@ -1145,6 +1151,29 @@ async def _execute_retry_ai_job(
             )
     except LeaseLostError:
         logger.warning("Lost lease on polling_identity AI-retry job %s", job_id)
+    except AiRetryProviderError as exc:
+        logger.warning("polling_identity AI-retry job %s provider failure (retryable=%s): %s", job_id, exc.retryable, exc)
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                error=str(exc),
+                retryable=exc.retryable,
+            )
+    except HTTPException as exc:
+        retryable = exc.status_code >= 500
+        logger.warning("polling_identity AI-retry job %s HTTP %s: %s", job_id, exc.status_code, exc.detail)
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                error=f"HTTPException: {exc.status_code}: {exc.detail}",
+                retryable=retryable,
+            )
     except Exception as exc:
         logger.exception("polling_identity AI-retry job %s failed", job_id)
         async with _identity_db_session(runtime, db_sem) as session:

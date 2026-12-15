@@ -252,9 +252,29 @@ class BaseAiProvider(ABC):
         ...
 
 
+def _is_quota_exhausted_message(msg: str) -> bool:
+    """Return True when a 429/error reflects hard daily or billing quota exhaustion (not transient RPM)."""
+    low = (msg or "").lower()
+    if any(
+        tok in low
+        for tok in (
+            "exceeded your current quota",
+            "insufficient_quota",
+            "generaterequestsperday",
+            "free_tier_requests",
+            "quota exceeded",
+            "billing details",
+        )
+    ):
+        return True
+    return bool(re.search(r"retry in\s+\d+\s*(?:h|hr|hours?|d|days?)\b", low))
+
+
 def _is_retryable_exception(exc: Exception) -> bool:
     name = type(exc).__name__.lower()
     msg = str(exc).lower()
+    if _is_quota_exhausted_message(msg):
+        return False
     if any(k in name for k in ("ratelimit", "timeout", "apiconnection", "internalserver", "serviceunavailable")):
         return True
     return any(tok in msg for tok in ("429", "503", "502", "504", "rate limit", "timed out", "temporarily unavailable"))

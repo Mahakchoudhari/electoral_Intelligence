@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
-from .ai import IdentityParseOutput, parse_with_ai
+from .ai import AiParseOutcome, IdentityParseOutput, parse_with_ai_outcome
 from .audit import scan_station_finding
 from .common import actor_id, one, rows
 from .analysis import proposals_has_correction_identity
@@ -122,14 +122,23 @@ async def load_retry_context(session: AsyncSession, *, proposal_id: UUID) -> Ret
     )
 
 
-async def invoke_retry_ai(
+class AiRetryProviderError(RuntimeError):
+    """Raised when the AI provider call fails during a worker retry_ai job."""
+
+    def __init__(self, message: str, *, retryable: bool = False, status_code: int = 503):
+        super().__init__(message)
+        self.retryable = retryable
+        self.status_code = status_code
+
+
+async def invoke_retry_ai_outcome(
     ctx: RetryContext,
     *,
     ai_provider: str | None = None,
     ai_model: str | None = None,
-) -> IdentityParseOutput | None:
+) -> AiParseOutcome:
     f = ctx.finding
-    return await parse_with_ai(
+    return await parse_with_ai_outcome(
         station_name=ctx.parse_blob,
         booth_no=str(f["sample_booth_no"]) if f and f.get("sample_booth_no") is not None else None,
         village_name=f.get("village_name") if f else None,
@@ -138,6 +147,16 @@ async def invoke_retry_ai(
         provider=ai_provider,
         model=ai_model,
     )
+
+
+async def invoke_retry_ai(
+    ctx: RetryContext,
+    *,
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+) -> IdentityParseOutput | None:
+    outcome = await invoke_retry_ai_outcome(ctx, ai_provider=ai_provider, ai_model=ai_model)
+    return outcome.parsed
 
 
 async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int) -> dict[str, Any] | None:
@@ -408,20 +427,22 @@ async def retry_proposal_with_ai(
 ) -> dict[str, Any]:
     """Load context, call AI (caller should commit before invoke), persist."""
     ctx = await load_retry_context(session, proposal_id=proposal_id)
-    ai_out = await invoke_retry_ai(ctx, ai_provider=ai_provider, ai_model=ai_model)
-    if ai_out is None:
+    outcome = await invoke_retry_ai_outcome(ctx, ai_provider=ai_provider, ai_model=ai_model)
+    if outcome.parsed is None:
         raise HTTPException(
-            503,
-            "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
+            outcome.status_code,
+            outcome.error or "AI parse failed or is disabled. Check polling identity AI config and provider keys.",
         )
-    return await persist_retry_ai(session, proposal_id=proposal_id, ctx=ctx, ai_out=ai_out, actor=actor)
+    return await persist_retry_ai(session, proposal_id=proposal_id, ctx=ctx, ai_out=outcome.parsed, actor=actor)
 
 
 __all__ = [
     "AI_RETRY_KINDS",
+    "AiRetryProviderError",
     "assert_retryable_proposal",
     "load_retry_context",
     "invoke_retry_ai",
+    "invoke_retry_ai_outcome",
     "persist_retry_ai",
     "retry_proposal_with_ai",
 ]

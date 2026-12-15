@@ -130,9 +130,38 @@ export function isStep4BulkAction(action) {
 }
 
 /** Turn worker/API errors into operator-facing copy (keep raw string in technical details). */
-export function humanizeJobError(raw) {
+export function humanizeJobError(raw, job = null) {
   if (!raw || typeof raw !== "string") return { title: "Job failed", detail: "Unknown error.", action: null };
   const text = raw;
+  const low = text.toLowerCase();
+  const op = job?.payload?.op;
+  if (
+    low.includes("quota exhausted") ||
+    low.includes("resource_exhausted") ||
+    low.includes("exceeded your current quota") ||
+    low.includes("insufficient_quota") ||
+    low.includes("free_tier_requests")
+  ) {
+    return {
+      title: "AI provider quota exhausted",
+      detail: `${text} You can switch AI provider/model, wait for the quota window to reset, or edit/approve the correction manually.`,
+      action: null,
+    };
+  }
+  if (low.includes("rate-limited") || low.includes("rate limit") || /\b429\b/.test(low)) {
+    return {
+      title: "AI provider rate-limited",
+      detail: text,
+      action: null,
+    };
+  }
+  if (low.includes("disabled on the worker") || low.includes("not configured")) {
+    return {
+      title: "AI unavailable on worker",
+      detail: text,
+      action: null,
+    };
+  }
   if (text.includes("approval expired")) {
     return {
       title: "Approval window expired",
@@ -171,8 +200,10 @@ export function humanizeJobError(raw) {
       action: "review_reapply",
     };
   }
+  const fallbackTitle =
+    op === "retry_ai" ? "AI retry failed" : op === "apply_ac" ? "Apply job failed" : "Job failed";
   return {
-    title: "Apply job failed",
+    title: fallbackTitle,
     detail: text.replace(/^HTTPException:\s*409:\s*/, "").replace(/^HTTPException:\s*/, ""),
     action: null,
   };
