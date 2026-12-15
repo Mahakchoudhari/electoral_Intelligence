@@ -15,12 +15,14 @@ import {
   TERMINAL_JOB_STATUSES,
   encodingLabel,
   formatWhen,
+  humanizeJobError,
   isStep4BulkAction,
   jobDisplayTitle,
   jobStatusTone,
   kindLabel,
   previewCell,
   shortJobId,
+  summarizeApplyJobResult,
 } from "./pollingIdentityUtils.js";
 
 const EMPTY = [];
@@ -71,6 +73,7 @@ export default function PollingIdentityPage() {
   const [loadingMetrics, setLoadingMetrics] = useState(false);
 
   const [workerOnline, setWorkerOnline] = useState(false);
+  const [identityConfig, setIdentityConfig] = useState(null);
   const [applyJobTrack, setApplyJobTrack] = useState(null);
   const trackedApplyJobIdRef = useRef(null);
 
@@ -86,6 +89,16 @@ export default function PollingIdentityPage() {
     const row = districts.find((d) => String(d.district_code) === String(district));
     return row?.name || "";
   }, [districts, district]);
+
+  useEffect(() => {
+    let stopped = false;
+    api.getPollingIdentityConfig().then((cfg) => {
+      if (!stopped) setIdentityConfig(cfg);
+    }).catch(() => {});
+    return () => {
+      stopped = true;
+    };
+  }, []);
 
   useEffect(() => {
     let stopped = false;
@@ -284,7 +297,14 @@ export default function PollingIdentityPage() {
       ) {
         trackedApplyJobIdRef.current = null;
         setApplyJobTrack(null);
-        if (envelope.type === "job.completed") pushToast(`Apply job ${shortJobId(jobId)} completed`);
+        if (envelope.type === "job.completed") {
+          const summary = summarizeApplyJobResult(payload.result || payload);
+          pushToast(
+            summary
+              ? `Apply done: ${summary.applied} applied, ${summary.skipped} skipped (of ~${summary.targeted})`
+              : `Apply job ${shortJobId(jobId)} completed`
+          );
+        }
         else if (envelope.type === "job.failed") setError(payload.error || payload.message || "Apply job failed");
         loadAcMetrics();
         if (activeTab === "jobs") loadJobs({ fullDetail: true, silent: true });
@@ -558,7 +578,13 @@ export default function PollingIdentityPage() {
       });
       trackedApplyJobIdRef.current = res.job_id;
       setApplyJobTrack({ jobId: res.job_id, count: res.counts?.to_apply, queuedAt: Date.now() });
-      pushToast(`Apply job queued (${shortJobId(res.job_id)})`);
+      const refreshed = res.approval_window_refreshed;
+      pushToast(
+        res.deduplicated
+          ? `Apply already queued (${shortJobId(res.job_id)})`
+          : `Apply queued for ${res.counts?.to_apply ?? "?"} correction(s)` +
+              (refreshed ? ` · approval window refreshed (${refreshed})` : "")
+      );
       setActiveTab("jobs");
       await loadJobs({ fullDetail: true });
     } catch (err) {
@@ -735,7 +761,14 @@ export default function PollingIdentityPage() {
                     busy={busy}
                     onCancel={() => cancelJob(j.job_id)}
                     onReview={() => goReviewForJob(j.job_id)}
-                    onViewJobs={() => setActiveTab("jobs")}
+                    onRequeueApply={() => {
+                      setActiveTab("review");
+                      setStatusFilter("approved");
+                    }}
+                    onOpenHistory={() => {
+                      setActiveTab("history");
+                      setStatusFilter("applied");
+                    }}
                   />
                 </li>
               ))}
@@ -797,6 +830,7 @@ export default function PollingIdentityPage() {
             setPage(1);
           }}
           mode="review"
+          approvalTtlMinutes={identityConfig?.approval_ttl_minutes}
         />
       ) : null}
 
@@ -877,12 +911,14 @@ function CardScanModes({ aiMode, setAiMode }) {
   );
 }
 
-function JobCard({ job, busy, onCancel, onReview }) {
+function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory }) {
   const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
+  const applySummary = summarizeApplyJobResult(job.result);
+  const friendlyError = job.status === "failed" && job.error ? humanizeJobError(job.error) : null;
 
   return (
     <article className="pi-job-card">
@@ -921,16 +957,36 @@ function JobCard({ job, busy, onCancel, onReview }) {
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
-      {job.status === "failed" && job.error ? <p className="pi-job-error">{job.error}</p> : null}
+      {job.status === "completed" && isApply && applySummary ? (
+        <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
+          Applied <strong>{applySummary.applied}</strong>, skipped <strong>{applySummary.skipped}</strong>
+          {applySummary.targeted ? ` (targeted ~${applySummary.targeted})` : ""}. Already-applied corrections are
+          never run twice.
+        </p>
+      ) : null}
+      {friendlyError ? (
+        <div className="pi-job-error-block">
+          <strong>{friendlyError.title}</strong>
+          <p>{friendlyError.detail}</p>
+          <p className="ra-muted" style={{ fontSize: 11, margin: "8px 0 0" }}>
+            Technical: {job.error}
+          </p>
+        </div>
+      ) : null}
       <div className="ra-action-row">
         {job.status === "completed" && !isApply ? (
           <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onReview}>
             Review results
           </button>
         ) : null}
-        {job.status === "failed" && isApply ? (
-          <button type="button" className="ra-btn ra-btn-sm" onClick={() => onReview()}>
-            Open Review (re-queue apply)
+        {job.status === "failed" && isApply && friendlyError?.action === "history" ? (
+          <button type="button" className="ra-btn ra-btn-sm" onClick={onOpenHistory}>
+            Open History
+          </button>
+        ) : null}
+        {job.status === "failed" && isApply && friendlyError?.action !== "history" ? (
+          <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onRequeueApply}>
+            Review remaining &amp; queue new apply
           </button>
         ) : null}
         {cancellable ? (
@@ -986,8 +1042,10 @@ function ReviewWorkspace({
   onPageChange,
   onPageSizeChange,
   mode,
+  approvalTtlMinutes,
 }) {
   const isHistory = mode === "history";
+  const ttl = approvalTtlMinutes ?? 15;
   return (
     <section className="pi-panel">
       <h2 style={{ marginTop: 0 }}>{isHistory ? "Correction history" : "Review and apply"}</h2>
@@ -1050,8 +1108,11 @@ function ReviewWorkspace({
       {!isHistory ? (
         <div className="pi-bulk-safety">
           <p className="ra-form-hint" style={{ marginTop: 0 }}>
-            Bulk actions require confirmation. Type <span className="ra-code">{expectedApply}</span> below (even
-            for scoped apply with no rows selected).
+            Type <span className="ra-code">{expectedApply}</span> for approve / apply.{" "}
+            <strong>Queue apply job</strong> only processes rows still in <span className="ra-code">approved</span>
+            — already <span className="ra-code">applied</span> corrections are skipped automatically. On enqueue,
+            the API refreshes the approval window for the current filter. Manual single-row apply still respects a{" "}
+            {ttl}-minute approval TTL.
           </p>
           <div style={{ display: "grid", gap: 12, maxWidth: 480 }}>
             <label className="ra-form-field">

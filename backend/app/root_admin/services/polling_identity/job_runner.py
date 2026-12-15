@@ -14,6 +14,7 @@ from .ai import parse_with_ai
 from .audit import scan_ac
 from .common import one, rows
 from ..audit import record_admin_audit
+from . import corrections
 from .corrections import (
     apply_one_approved_proposal,
     approve_all_drafts_for_ac,
@@ -1031,6 +1032,21 @@ async def _execute_apply_ac_job(
         to_apply = int(counts.get("to_apply") or 0)
         await progress_cb(0, phase=f"AC {ac_no}: applying {to_apply} proposal(s)", pct=5)
 
+        async with _identity_db_session(runtime, db_sem) as session:
+            refreshed = await corrections.refresh_scope_approval_timestamps(
+                session,
+                ac_no=ac_no,
+                job_id=scoped_job_uuid,
+                kind=scope_kind,
+                encoding_filter=scope_encoding,
+            )
+        if refreshed:
+            await progress_cb(
+                0,
+                phase=f"AC {ac_no}: refreshed approval window for {refreshed} proposal(s)",
+                pct=6,
+            )
+
         if approve_drafts_first:
             _check_cancel()
             async with _identity_db_session(runtime, db_sem) as session:
@@ -1061,6 +1077,7 @@ async def _execute_apply_ac_job(
                     kind=scope_kind,
                     encoding_filter=scope_encoding,
                     conflict_policy="reject_and_continue",
+                    enforce_approval_ttl=False,
                 )
             if row is None:
                 break
@@ -1112,13 +1129,18 @@ async def _execute_apply_ac_job(
         logger.warning("Lost lease on polling_identity apply job %s", job_id)
     except Exception as exc:
         logger.exception("polling_identity apply job %s failed", job_id)
+        hint = (
+            f" (partial progress before failure: applied={applied}, skipped={skipped})"
+            if (applied or skipped)
+            else ""
+        )
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.fail_or_retry(
                 session,
                 job_id=job_id,
                 lease_id=lease_id,
                 fencing_token=fencing,
-                error=f"{type(exc).__name__}: {exc}",
+                error=f"{type(exc).__name__}: {exc}{hint}",
             )
     finally:
         beat.cancel()

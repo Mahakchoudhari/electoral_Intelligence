@@ -1083,6 +1083,41 @@ async def approve_all_drafts_for_ac(
     return approved_count
 
 
+async def refresh_scope_approval_timestamps(
+    session,
+    *,
+    ac_no: int,
+    job_id: UUID | None = None,
+    kind: str | None = None,
+    encoding_filter: str | None = None,
+) -> int:
+    """Refresh approved_at for in-scope approved rows so long worker apply runs do not hit APPROVAL_TTL."""
+    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
+
+    clauses = ["ac_no = :ac", "status = 'approved'", NEEDS_REVIEW_EXCLUSION]
+    params: dict[str, Any] = {"ac": ac_no}
+    if job_id:
+        clauses.append("job_id = :jid")
+        params["jid"] = str(job_id)
+    if kind:
+        clauses.append("kind = :kind")
+        params["kind"] = kind
+    enc_sql, enc_params = encoding_filter_clause(encoding_filter)
+    params.update(enc_params)
+    where = " AND ".join(clauses) + enc_sql
+    res = await session.execute(
+        text(
+            f"""
+            UPDATE public.polling_identity_proposals
+            SET approved_at = now()
+            WHERE {where}
+            """
+        ),
+        params,
+    )
+    return int(res.rowcount or 0)
+
+
 async def _reject_apply_conflict(
     session,
     *,
@@ -1112,6 +1147,7 @@ async def apply_one_approved_proposal(
     kind: str | None = None,
     encoding_filter: str | None = None,
     conflict_policy: str = "raise",
+    enforce_approval_ttl: bool = True,
 ) -> dict[str, Any] | None:
     """Lock and apply the oldest approved proposal for an AC. Returns None when done."""
     from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
@@ -1160,7 +1196,7 @@ async def apply_one_approved_proposal(
             preview=dict(prop.get("preview") or {}),
         ):
             raise HTTPException(409, f"Proposal {pid} source drift — skip apply")
-        if prop.get("approved_at"):
+        if enforce_approval_ttl and prop.get("approved_at"):
             approved_at = prop["approved_at"]
             if getattr(approved_at, "tzinfo", None) is None:
                 from datetime import timezone as _tz

@@ -105,3 +105,61 @@ export function isStep4BulkAction(action) {
     (typeof action === "string" && action.startsWith("batch_"))
   );
 }
+
+/** Turn worker/API errors into operator-facing copy (keep raw string in technical details). */
+export function humanizeJobError(raw) {
+  if (!raw || typeof raw !== "string") return { title: "Job failed", detail: "Unknown error.", action: null };
+  const text = raw;
+  if (text.includes("approval expired")) {
+    return {
+      title: "Approval window expired",
+      detail:
+        "Some corrections were approved too long ago before the worker ran. Re-approve remaining items or queue a new apply job (approval timestamps refresh on enqueue).",
+      action: "review_reapply",
+    };
+  }
+  if (text.includes("already exists on AC") || text.includes("Station name")) {
+    return {
+      title: "Duplicate station name",
+      detail:
+        "Another polling station already uses this name. The worker skips or rejects that correction and continues with the rest when the latest worker is deployed.",
+      action: "review_conflicts",
+    };
+  }
+  if (text.includes("No proposals to apply") || text.includes("No approved proposals")) {
+    return {
+      title: "Nothing left to apply",
+      detail: "All matching corrections are already applied or were skipped. Check History — you do not need to re-run for applied rows.",
+      action: "history",
+    };
+  }
+  if (text.includes("partial progress before failure")) {
+    return {
+      title: "Job stopped partway",
+      detail:
+        "Some corrections were applied before this error. Already-applied rows are not retried — queue a new apply job for the remaining approved count.",
+      action: "review_reapply",
+    };
+  }
+  if (text.includes("retries exhausted") || text.includes("Failed (retries exhausted)")) {
+    return {
+      title: "Retries exhausted",
+      detail: "The worker retried the job several times. Check the message below, fix the cause, then queue a new apply — not a retry of already-applied rows.",
+      action: "review_reapply",
+    };
+  }
+  return {
+    title: "Apply job failed",
+    detail: text.replace(/^HTTPException:\s*409:\s*/, "").replace(/^HTTPException:\s*/, ""),
+    action: null,
+  };
+}
+
+export function summarizeApplyJobResult(result) {
+  if (!result || typeof result !== "object") return null;
+  if (result.op !== "apply_ac") return null;
+  const applied = Number(result.applied) || 0;
+  const skipped = Number(result.skipped) || 0;
+  const targeted = Number(result.targeted) || 0;
+  return { applied, skipped, targeted };
+}

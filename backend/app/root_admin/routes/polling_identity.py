@@ -83,6 +83,12 @@ async def get_config(actor=Depends(require_root_admin)) -> dict[str, Any]:
             "apply": "APPLY AC {ac_no}",
             "rollback": "ROLLBACK AC {ac_no}",
         },
+        "approval_ttl_minutes": corrections.APPROVAL_TTL_MINUTES,
+        "apply_job_behavior": {
+            "skips_already_applied": True,
+            "refreshes_approval_on_enqueue": True,
+            "per_proposal_transactions": True,
+        },
         "proposal_kinds": sorted(corrections.PROPOSAL_KINDS),
     }
 
@@ -330,7 +336,21 @@ async def enqueue_apply_ac(
         encoding_filter=body.encoding_filter,
     )
     if int(counts.get("to_apply") or 0) == 0:
-        raise HTTPException(409, "No proposals to apply for this AC and mode")
+        raise HTTPException(
+            409,
+            "No approved proposals left to apply for this AC and filter. "
+            "Already-applied rows are skipped automatically — check History or widen the job filter.",
+        )
+
+    refreshed = 0
+    if not approve_drafts_first:
+        refreshed = await corrections.refresh_scope_approval_timestamps(
+            session,
+            ac_no=body.ac_no,
+            job_id=body.job_id,
+            kind=body.kind,
+            encoding_filter=body.encoding_filter,
+        )
 
     job = await _queue.enqueue(
         session,
@@ -357,6 +377,7 @@ async def enqueue_apply_ac(
         **job,
         "routing": "dedicated_worker",
         "counts": counts,
+        "approval_window_refreshed": refreshed,
     }
 
 

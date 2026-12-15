@@ -213,6 +213,27 @@
   word-break: break-word;
 }
 
+.pi-job-error-block {
+  margin: 0;
+  padding: var(--ra-space-200);
+  border-radius: var(--ra-radius-8);
+  background: var(--ra-danger-soft);
+  border: 1px solid rgba(185, 28, 28, 0.2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.pi-job-error-block strong {
+  display: block;
+  color: var(--ra-danger);
+  margin-bottom: 6px;
+}
+
+.pi-job-error-block p {
+  margin: 0;
+  color: var(--ra-text);
+}
+
 .pi-review-split {
   display: grid;
   grid-template-columns: 1fr;
