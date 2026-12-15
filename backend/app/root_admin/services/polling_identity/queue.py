@@ -355,28 +355,24 @@ class PostgresIdentityQueue:
             backoff_sec = min(300, 5 * (2 ** (int(cur["attempt"]) - 1)))
             updated = await one(
                 session,
-                text(
-                    """
-                    UPDATE public.polling_identity_jobs j
-                    SET status = 'queued',
-                        dispatch_generation = j.dispatch_generation + 1,
-                        next_run_at = now() + make_interval(secs => :backoff),
-                        lease_id = NULL,
-                        lease_expires_at = NULL,
-                        phase = :phase,
-                        error = :err
-                    WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft
-                    RETURNING j.dispatch_generation, j.ac_no
-                    """
-                ),
-                {
-                    "backoff": backoff_sec,
-                    "phase": f"Retry scheduled in {backoff_sec}s",
-                    "err": err_short,
-                    "jid": job_id,
-                    "lid": lease_id,
-                    "ft": fencing_token,
-                },
+                """
+                UPDATE public.polling_identity_jobs j
+                SET status = 'queued',
+                    dispatch_generation = j.dispatch_generation + 1,
+                    next_run_at = now() + make_interval(secs => :backoff),
+                    lease_id = NULL,
+                    lease_expires_at = NULL,
+                    phase = :phase,
+                    error = :err
+                WHERE job_id = :jid AND lease_id = :lid AND fencing_token = :ft
+                RETURNING j.dispatch_generation, j.ac_no
+                """,
+                backoff=backoff_sec,
+                phase=f"Retry scheduled in {backoff_sec}s",
+                err=err_short,
+                jid=job_id,
+                lid=lease_id,
+                ft=fencing_token,
             )
             if updated:
                 await on_job_enqueued(
