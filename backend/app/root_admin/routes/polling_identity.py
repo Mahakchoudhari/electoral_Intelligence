@@ -268,7 +268,14 @@ async def proposal_scope_summary(
         status=status,
         encoding_filter=encoding_filter,
     )
-    return {"latest_completed_scan_job_id": latest, **counts}
+    from ..services.polling_identity.analysis import proposals_has_correction_identity
+
+    dedup_ready = await proposals_has_correction_identity(session)
+    return {
+        "latest_completed_scan_job_id": latest,
+        "deduplication_schema_ready": dedup_ready,
+        **counts,
+    }
 
 
 @router.get("/proposals/{proposal_id}")

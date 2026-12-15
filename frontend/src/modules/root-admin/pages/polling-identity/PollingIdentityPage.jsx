@@ -63,6 +63,7 @@ export default function PollingIdentityPage() {
   const [reason, setReason] = useState("Identity repair after AC scan review");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
   const [aiMode, setAiMode] = useState("hybrid");
   const [encodingFilter, setEncodingFilter] = useState("all");
@@ -71,6 +72,12 @@ export default function PollingIdentityPage() {
   const [scopeSummary, setScopeSummary] = useState(null);
   const [breakdown, setBreakdown] = useState(null);
   const [showBreakdown, setShowBreakdown] = useState(false);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [loadingProposals, setLoadingProposals] = useState(false);
+  const [loadingScope, setLoadingScope] = useState(false);
+  const [loadingBreakdown, setLoadingBreakdown] = useState(false);
+
+  const dataLoading = loadingJobs || loadingProposals || loadingScope;
 
   useEffect(() => {
     let stopped = false;
@@ -104,13 +111,22 @@ export default function PollingIdentityPage() {
     };
   }, [district]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (options = {}) => {
+    const { silent = false } = options;
     if (!ac) {
       setJobs([]);
       setProposals([]);
       setProposalsTotal(0);
       setScopeSummary(null);
+      setLoadingJobs(false);
+      setLoadingProposals(false);
+      setLoadingScope(false);
       return;
+    }
+    if (!silent) {
+      setLoadingJobs(true);
+      setLoadingProposals(true);
+      setLoadingScope(true);
     }
     setError("");
     try {
@@ -139,6 +155,12 @@ export default function PollingIdentityPage() {
       setScopeSummary(scope);
     } catch (err) {
       setError(err?.message || "Failed to load polling identity data");
+    } finally {
+      if (!silent) {
+        setLoadingJobs(false);
+        setLoadingProposals(false);
+        setLoadingScope(false);
+      }
     }
   }, [ac, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]);
 
@@ -168,7 +190,7 @@ export default function PollingIdentityPage() {
       const jobId = envelope?.job_id;
       const payload = envelope?.payload || {};
       if (envelope?.type === "job.completed" || envelope?.type === "proposals.batch") {
-        reload();
+        reload({ silent: true });
         return;
       }
       if (!jobId) return;
@@ -187,7 +209,7 @@ export default function PollingIdentityPage() {
         );
       }
       if (envelope.type === "job.failed" || envelope.type === "job.cancelled") {
-        reload();
+        reload({ silent: true });
       }
     },
     [reload]
@@ -222,7 +244,7 @@ export default function PollingIdentityPage() {
         if (stopped) return;
         const active = j.items || [];
         if (active.length === 0) {
-          await reload();
+          await reload({ silent: true });
           return;
         }
         setJobs((prev) => {
@@ -257,12 +279,16 @@ export default function PollingIdentityPage() {
 
   const loadBreakdown = async () => {
     if (!ac) return;
+    setLoadingBreakdown(true);
+    setError("");
     try {
       const data = await api.getProposalBreakdown(Number(ac));
       setBreakdown(data);
       setShowBreakdown(true);
     } catch (err) {
       setError(err?.message || "Breakdown failed");
+    } finally {
+      setLoadingBreakdown(false);
     }
   };
 
@@ -275,6 +301,7 @@ export default function PollingIdentityPage() {
   const previewScan = async () => {
     if (!ac) return;
     setBusy(true);
+    setBusyAction("preview");
     setError("");
     try {
       const res = await api.scanPollingIdentityAc(Number(ac));
@@ -285,6 +312,7 @@ export default function PollingIdentityPage() {
       setError(err?.message || "Scan failed");
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
@@ -294,6 +322,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
+    setBusyAction("submit");
     setError("");
     try {
       const job = await api.submitIdentityJob({
@@ -307,17 +336,19 @@ export default function PollingIdentityPage() {
           ? `Reused queued identity job ${job.job_id}`
           : `Submitted identity job ${job.job_id}`
       );
-      await reload();
+      await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Failed to submit identity job");
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
   const cancelJob = async (jobId) => {
     if (!jobId) return;
     setBusy(true);
+    setBusyAction("cancel");
     setError("");
     try {
       const job = await api.cancelIdentityJob(jobId);
@@ -326,11 +357,12 @@ export default function PollingIdentityPage() {
           ? `Cancelled job ${job.job_id}`
           : `Cancel requested for job ${job.job_id} (stops on next heartbeat)`
       );
-      await reload();
+      await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Failed to cancel identity job");
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
@@ -351,6 +383,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
+    setBusyAction(`batch-${action}`);
     setError("");
     try {
       let processed = 0;
@@ -375,11 +408,12 @@ export default function PollingIdentityPage() {
       }
       pushToast(`${action} completed for ${processed} proposal(s)`);
       setSelected(new Set());
-      await reload();
+      await reload({ silent: true });
     } catch (err) {
       setError(err?.message || `Failed to ${action}`);
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
@@ -390,11 +424,12 @@ export default function PollingIdentityPage() {
       setError(`Confirmation must be exactly "${expectedApply}"`);
       return;
     }
-  if (statusFilter !== "draft") {
+    if (statusFilter !== "draft") {
       setError('Scoped bulk approve requires proposal status "draft".');
       return;
     }
     setBusy(true);
+    setBusyAction("approve-scoped");
     setError("");
     try {
       const res = await api.approveScopedAc({
@@ -406,11 +441,12 @@ export default function PollingIdentityPage() {
         encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
       });
       pushToast(`Approved ${res.approved_count} proposal(s) in scope`);
-      await reload();
+      await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Scoped approve failed");
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
@@ -441,6 +477,7 @@ export default function PollingIdentityPage() {
       return;
     }
     setBusy(true);
+    setBusyAction("apply-scoped");
     setError("");
     try {
       const res = await api.triggerApplyAc({
@@ -459,11 +496,12 @@ export default function PollingIdentityPage() {
           : `Queued apply job ${res.job_id} for ${count} proposal(s). Watch Recent jobs.`
       );
       setSelected(new Set());
-      await reload();
+      await reload({ silent: true });
     } catch (err) {
       setError(err?.message || "Failed to queue AC apply job");
     } finally {
       setBusy(false);
+      setBusyAction("");
     }
   };
 
@@ -595,21 +633,52 @@ export default function PollingIdentityPage() {
               <option value="full_ai">Full AI</option>
             </select>
           </label>
-          <button type="button" className="ra-btn" disabled={busy || !ac} onClick={previewScan}>
-            Preview AC scan
+          <button
+            type="button"
+            className="ra-btn"
+            disabled={busy || !ac}
+            aria-busy={busyAction === "preview"}
+            onClick={previewScan}
+          >
+            {busyAction === "preview" ? "Running scan…" : "Preview AC scan"}
           </button>
-          <button type="button" className="ra-btn ra-btn-primary" disabled={busy || !ac} onClick={submitJob}>
-            Submit AC Identity Job
+          <button
+            type="button"
+            className="ra-btn ra-btn-primary"
+            disabled={busy || !ac}
+            aria-busy={busyAction === "submit"}
+            onClick={submitJob}
+          >
+            {busyAction === "submit" ? "Submitting…" : "Submit AC Identity Job"}
           </button>
-          <button type="button" className="ra-btn" disabled={busy || !ac} onClick={reload}>
-            Refresh
+          <button
+            type="button"
+            className="ra-btn"
+            disabled={busy || !ac || dataLoading}
+            aria-busy={dataLoading}
+            onClick={() => reload()}
+          >
+            {dataLoading ? "Refreshing…" : "Refresh"}
           </button>
         </div>
       </section>
 
-      <section className="ra-panel" style={{ marginBottom: "1rem" }}>
+      <section
+        className="ra-panel"
+        style={{ marginBottom: "1rem" }}
+        aria-busy={loadingJobs || undefined}
+      >
         <h2>Recent jobs</h2>
-        {jobs.length === 0 ? (
+        {!ac ? (
+          <p className="ra-muted">Select an assembly constituency to view identity jobs.</p>
+        ) : loadingJobs && jobs.length === 0 ? (
+          <div style={{ display: "grid", gap: "10px" }} role="status" aria-live="polite">
+            <span className="ra-muted">Loading identity jobs…</span>
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="ra-skeleton-row" style={{ width: `${72 - i * 6}%` }} />
+            ))}
+          </div>
+        ) : jobs.length === 0 ? (
           <p className="ra-muted">No identity jobs for this AC yet.</p>
         ) : (
           <ul className="ra-list">
@@ -649,11 +718,21 @@ export default function PollingIdentityPage() {
         )}
       </section>
 
-      <section className="ra-panel" style={{ marginBottom: "1rem" }}>
-        {scopeSummary ? (
+      <section
+        className="ra-panel"
+        style={{ marginBottom: "1rem" }}
+        aria-busy={loadingProposals || loadingScope || undefined}
+      >
+        {ac && loadingScope && !scopeSummary ? (
+          <p className="ra-muted" style={{ marginBottom: "0.75rem" }} role="status" aria-live="polite">
+            Loading scope summary…
+          </p>
+        ) : scopeSummary ? (
           <p className="ra-muted" style={{ marginBottom: "0.75rem" }}>
-            Scope: {eligibleBulkCount} eligible proposal(s) — {scopeSummary.unique_polling_stations} stations,{" "}
-            {scopeSummary.unique_booths} booths, {scopeSummary.unique_villages} villages (filters applied).
+            Scope: {loadingScope ? "…" : eligibleBulkCount} eligible proposal(s) —{" "}
+            {loadingScope ? "…" : scopeSummary.unique_polling_stations} stations,{" "}
+            {loadingScope ? "…" : scopeSummary.unique_booths} booths,{" "}
+            {loadingScope ? "…" : scopeSummary.unique_villages} villages (filters applied).
           </p>
         ) : null}
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end", marginBottom: "0.75rem" }}>
@@ -694,8 +773,14 @@ export default function PollingIdentityPage() {
               <option value="unresolved_encoding">unresolved_encoding</option>
             </select>
           </label>
-          <button type="button" className="ra-btn" disabled={!ac || busy} onClick={loadBreakdown}>
-            Breakdown
+          <button
+            type="button"
+            className="ra-btn"
+            disabled={!ac || busy || loadingBreakdown}
+            aria-busy={loadingBreakdown}
+            onClick={loadBreakdown}
+          >
+            {loadingBreakdown ? "Loading…" : "Breakdown"}
           </button>
           <label className="ra-form-field">
             <span className="ra-form-label">Encoding filter</span>
@@ -755,7 +840,7 @@ export default function PollingIdentityPage() {
             onClick={approveScopedBulk}
             title="Approve every draft in the current job/kind scope (no apply)."
           >
-            Approve scoped ({eligibleBulkCount})
+            Approve scoped ({loadingScope ? "…" : eligibleBulkCount})
           </button>
           <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={() => runBatch("apply")}>
             Apply selected
@@ -767,7 +852,7 @@ export default function PollingIdentityPage() {
             onClick={triggerAcApplyJob}
             title="Worker job: apply approved proposals in current job/kind scope."
           >
-            Apply scoped ({eligibleBulkCount})
+            Apply scoped ({loadingScope ? "…" : eligibleBulkCount})
           </button>
           <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("reject")}>
             Reject
@@ -780,6 +865,7 @@ export default function PollingIdentityPage() {
           columns={columns}
           rows={visibleProposals}
           getRowId={(row) => row.proposal_id}
+          loading={loadingProposals}
           selectable
           selectedIds={selected}
           onToggleRow={toggleRow}
@@ -807,7 +893,7 @@ export default function PollingIdentityPage() {
           page={page}
           pageSize={pageSize}
           totalItems={proposalsTotal}
-          disabled={busy || !ac}
+          disabled={busy || !ac || loadingProposals}
           onPageChange={setPage}
           onPageSizeChange={(size) => {
             setPageSize(size);

@@ -19,6 +19,32 @@ _READABLE_ENCODING = frozenset(
     {"readable_english", "unicode_devanagari", "readable_latin", "readable", "unknown"}
 )
 
+# JSONB-safe; avoids ::boolean cast failures on malformed evidence.
+NEEDS_REVIEW_EXCLUSION = "(evidence->'needs_review' IS DISTINCT FROM 'true'::jsonb)"
+
+_SCHEMA_HAS_CORRECTION_IDENTITY: bool | None = None
+
+
+async def proposals_has_correction_identity(session) -> bool:
+    """True when legacy_20261215_06 is applied (cached per process)."""
+    global _SCHEMA_HAS_CORRECTION_IDENTITY
+    if _SCHEMA_HAS_CORRECTION_IDENTITY is not None:
+        return _SCHEMA_HAS_CORRECTION_IDENTITY
+    ok = await session.scalar(
+        text(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'polling_identity_proposals'
+                AND column_name = 'correction_identity'
+            )
+            """
+        )
+    )
+    _SCHEMA_HAS_CORRECTION_IDENTITY = bool(ok)
+    return _SCHEMA_HAS_CORRECTION_IDENTITY
+
 
 def encoding_filter_clause(encoding_filter: str | None) -> tuple[str, dict[str, Any]]:
     """Optional UI encoding scope (matches PollingIdentityPage filters)."""
@@ -261,7 +287,7 @@ async def count_scope_eligible(
     clauses = [
         "ac_no = :ac",
         "status = :st",
-        "NOT COALESCE((evidence->>'needs_review')::boolean, false)",
+        NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no, "st": status}
     if job_id:
@@ -273,10 +299,16 @@ async def count_scope_eligible(
     enc_sql, enc_params = encoding_filter_clause(encoding_filter)
     params.update(enc_params)
     where = " AND ".join(clauses) + enc_sql
+    has_identity = await proposals_has_correction_identity(session)
+    distinct_key = (
+        "COALESCE(correction_identity, proposal_id::text)"
+        if has_identity
+        else "proposal_id::text"
+    )
     eligible = int(
         await session.scalar(
             text(
-                f"SELECT count(DISTINCT COALESCE(correction_identity, proposal_id::text)) "
+                f"SELECT count(DISTINCT {distinct_key}) "
                 f"FROM public.polling_identity_proposals WHERE {where}"
             ),
             params,

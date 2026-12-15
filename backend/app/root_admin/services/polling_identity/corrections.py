@@ -958,7 +958,9 @@ async def count_proposals_for_apply(
     """Count proposals that an AC-wide apply job would touch."""
     from .analysis import encoding_filter_clause
 
-    review_guard = "NOT COALESCE((evidence->>'needs_review')::boolean, false)"
+    from .analysis import NEEDS_REVIEW_EXCLUSION
+
+    review_guard = NEEDS_REVIEW_EXCLUSION
     clauses_d = ["ac_no = :ac", "status = 'draft'", review_guard]
     clauses_a = ["ac_no = :ac", "status = 'approved'", review_guard]
     params: dict[str, Any] = {"ac": ac_no}
@@ -1004,13 +1006,13 @@ async def approve_all_drafts_for_ac(
     kind: str | None = None,
     encoding_filter: str | None = None,
 ) -> int:
-    from .analysis import encoding_filter_clause
+    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
 
     check_apply_confirmation(confirmation, ac_no)
     clauses = [
         "ac_no = :ac",
         "status = 'draft'",
-        "NOT COALESCE((evidence->>'needs_review')::boolean, false)",
+        NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no}
     if job_id:
@@ -1081,12 +1083,12 @@ async def apply_one_approved_proposal(
     encoding_filter: str | None = None,
 ) -> dict[str, Any] | None:
     """Lock and apply the oldest approved proposal for an AC. Returns None when done."""
-    from .analysis import encoding_filter_clause
+    from .analysis import NEEDS_REVIEW_EXCLUSION, encoding_filter_clause
 
     clauses = [
         "ac_no = :ac",
         "status = 'approved'",
-        "NOT COALESCE((evidence->>'needs_review')::boolean, false)",
+        NEEDS_REVIEW_EXCLUSION,
     ]
     params: dict[str, Any] = {"ac": ac_no}
     if job_id:

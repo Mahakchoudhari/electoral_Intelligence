@@ -9,7 +9,8 @@ depends_on = None
 
 def upgrade():
     op.execute("SET LOCAL search_path=public,pg_catalog")
-    op.execute("SET LOCAL lock_timeout = '15s'")
+    # Wait for app traffic to release row locks (Neon + active Railway replicas).
+    op.execute("SET LOCAL lock_timeout = '0'")
     op.execute(
         "ALTER TABLE public.polling_identity_proposals "
         "ADD COLUMN IF NOT EXISTS correction_identity TEXT"
