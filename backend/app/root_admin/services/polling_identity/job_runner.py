@@ -1127,6 +1127,7 @@ async def _execute_retry_ai_job(
             "ac_no": ctx.ac_no,
             "proposal": updated,
         }
+        await progress_cb(100, "AI retry complete")
         async with _identity_db_session(runtime, db_sem) as session:
             ok = await queue.complete(
                 session,
@@ -1137,7 +1138,6 @@ async def _execute_retry_ai_job(
             )
             if not ok:
                 raise LeaseLostError(f"Could not complete identity AI-retry job {job_id}")
-        await progress_cb(100, "AI retry complete")
     except JobCancelledError as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.mark_cancelled(
@@ -1330,6 +1330,7 @@ async def _execute_apply_ac_job(
             "skipped": skipped,
             "targeted": to_apply,
         }
+        await progress_cb(applied, phase=f"AC {ac_no}: apply complete ({applied} applied)", pct=100)
         async with _identity_db_session(runtime, db_sem) as session:
             await record_admin_audit(
                 session,
@@ -1346,7 +1347,6 @@ async def _execute_apply_ac_job(
             )
             if not ok:
                 raise LeaseLostError(f"Could not complete identity apply job {job_id}")
-        await progress_cb(applied, phase=f"AC {ac_no}: apply complete ({applied} applied)", pct=100)
     except JobCancelledError as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.mark_cancelled(

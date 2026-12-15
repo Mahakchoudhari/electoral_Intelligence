@@ -5,6 +5,9 @@ watchPatterns = [
   "workers/gis_worker/**",
   "packages/electoral_db/**",
   "backend/app/root_admin/services/gis_integrity/**",
+  "backend/app/root_admin/services/polling_identity/**",
+  "backend/app/root_admin/services/audit.py",
+  "backend/app/job_infra/**",
 ]
 
 [deploy]
