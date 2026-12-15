@@ -183,3 +183,105 @@ export function summarizeApplyJobResult(result) {
   const targeted = Number(result.targeted) || 0;
   return { applied, skipped, targeted };
 }
+
+/** Scan jobs: stations flagged vs draft correction rows (several per station is normal). */
+export function summarizeScanJobResult(job) {
+  if (!job || job.payload?.op === "apply_ac") return null;
+  const r = job.result;
+  if (!r || typeof r !== "object") return null;
+  const stations = Number(r.stations_with_issues ?? r.findings ?? 0);
+  const corrections = Number(r.corrections_drafted ?? r.proposals_drafted ?? 0);
+  if (!stations && !corrections) return null;
+  const perStation =
+    r.corrections_per_station != null
+      ? Number(r.corrections_per_station)
+      : stations > 0
+        ? corrections / stations
+        : 0;
+  return { stations, corrections, perStation };
+}
+
+export function parseScanJobPhase(phase) {
+  if (!phase || typeof phase !== "string") return null;
+  let m = phase.match(/(\d+)\/(\d+) stations processed · (\d+) draft correction/);
+  if (m) {
+    return {
+      stationsDone: Number(m[1]),
+      stationsTotal: Number(m[2]),
+      corrections: Number(m[3]),
+    };
+  }
+  m = phase.match(/drafted (\d+)\/(\d+) findings/);
+  if (m) {
+    return {
+      corrections: Number(m[1]),
+      stationsTotal: Number(m[2]),
+      stationsDone: null,
+      legacyMislabeled: true,
+    };
+  }
+  m = phase.match(/Scan complete: (\d+) stations with issues · (\d+) corrections drafted/);
+  if (m) {
+    return {
+      stationsTotal: Number(m[1]),
+      stationsDone: Number(m[1]),
+      corrections: Number(m[2]),
+    };
+  }
+  return null;
+}
+
+export function formatStationsCorrectionsLine({
+  stations,
+  corrections,
+  perStation,
+  inProgress,
+  stationsDone,
+  stationsTotal,
+}) {
+  const fmt = (n) => (Number.isFinite(n) ? Number(n).toLocaleString() : "—");
+  const corr = corrections ?? 0;
+  const total = stationsTotal ?? stations ?? 0;
+  const done = stationsDone ?? stations ?? 0;
+  const per =
+    perStation != null && Number.isFinite(perStation)
+      ? perStation
+      : done > 0
+        ? corr / done
+        : total > 0
+          ? corr / total
+          : 0;
+  const perRounded = Math.round(per * 10) / 10;
+  if (inProgress && total > 0) {
+    if (stationsDone == null || stationsDone === undefined) {
+      return `${fmt(corr)} corrections drafted while scanning ${fmt(total)} stations with issues`;
+    }
+    const runAvg = done > 0 ? Math.round((corr / done) * 10) / 10 : perRounded;
+    return `${fmt(corr)} corrections from ${fmt(done)} of ${fmt(total)} stations (so far ~${runAvg} per station)`;
+  }
+  return `${fmt(corr)} corrections from ${fmt(total)} stations (~${perRounded} per station on average)`;
+}
+
+/** Human stage line for scan jobs (not raw worker phase). */
+export function formatScanJobStage(job) {
+  if (!job || job.payload?.op === "apply_ac") return job?.phase || "—";
+  const fromResult = summarizeScanJobResult(job);
+  if (fromResult && (job.status === "completed" || job.status === "failed" || job.status === "cancelled")) {
+    return formatStationsCorrectionsLine({ ...fromResult, inProgress: false });
+  }
+  const parsed = parseScanJobPhase(job.phase);
+  if (parsed) {
+    const inProgress = job.status === "running" || job.status === "queued";
+    return formatStationsCorrectionsLine({
+      stations: parsed.stationsTotal,
+      corrections: parsed.corrections,
+      stationsDone: parsed.stationsDone ?? parsed.stationsTotal,
+      stationsTotal: parsed.stationsTotal,
+      inProgress,
+    });
+  }
+  return job.phase || "—";
+}
+
+export const SCAN_STATIONS_CORRECTIONS_HINT =
+  "One station can produce several corrections (e.g. rename + encoding + booth label) — that is expected, not a bug.";

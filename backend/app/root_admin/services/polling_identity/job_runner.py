@@ -687,15 +687,35 @@ async def run_identity_job(
             all_proposals.extend(str(p["proposal_id"]) for p in props if p)
             if progress_cb or lease_id:
                 pct = 5 + int(90 * ((idx + (f_idx + 1) / max(1, len(findings))) / max(1, len(ac_targets))))
-                await _progress(min(95, pct), f"AC {ac_no}: drafted {len(all_proposals)} proposals")
+                props_n = len(all_proposals)
+                st_done = f_idx + 1
+                st_total = len(findings)
+                await _progress(
+                    min(95, pct),
+                    (
+                        f"AC {ac_no}: {st_done}/{st_total} stations processed"
+                        f" · {props_n} draft correction(s)"
+                    ),
+                )
 
+    proposals_n = len(all_proposals)
+    per_station = round(proposals_n / max(1, findings_total), 2)
     result = {
         "ac_nos": ac_targets,
         "findings": findings_total,
-        "proposals_drafted": len(all_proposals),
+        "proposals_drafted": proposals_n,
+        "stations_with_issues": findings_total,
+        "corrections_drafted": proposals_n,
+        "corrections_per_station": per_station,
         "proposal_ids": all_proposals[:500],
     }
-    await _progress(100, "Identity scan complete")
+    await _progress(
+        100,
+        (
+            f"Scan complete: {findings_total} stations with issues"
+            f" · {proposals_n} corrections drafted (~{per_station} per station)"
+        ),
+    )
     return result
 
 
@@ -902,18 +922,33 @@ async def execute_claimed_job(
                         ac_no=ac_no,
                     )
                 pct = 5 + int(90 * (processed / max(1, findings_total)))
+                proposals_n = len(all_proposals)
                 await progress_cb(
                     min(95, pct),
-                    f"AC {ac_no}: drafted {len(all_proposals)}/{findings_total} findings",
+                    (
+                        f"AC {ac_no}: {processed}/{findings_total} stations processed"
+                        f" · {proposals_n} draft correction(s)"
+                    ),
                 )
 
+        proposals_n = len(all_proposals)
+        per_station = round(proposals_n / max(1, findings_total), 2)
         result = {
             "ac_nos": ac_targets,
             "findings": findings_total,
-            "proposals_drafted": len(all_proposals),
+            "proposals_drafted": proposals_n,
+            "stations_with_issues": findings_total,
+            "corrections_drafted": proposals_n,
+            "corrections_per_station": per_station,
             "proposal_ids": all_proposals[:500],
         }
-        await progress_cb(100, "Identity scan complete")
+        await progress_cb(
+            100,
+            (
+                f"Scan complete: {findings_total} stations with issues"
+                f" · {proposals_n} corrections drafted (~{per_station} per station)"
+            ),
+        )
         async with _identity_db_session(runtime, db_sem) as session:
             ok = await queue.complete(
                 session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, result=result

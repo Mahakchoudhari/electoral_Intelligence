@@ -313,15 +313,19 @@ async def retry_proposal_ai(
     cfg = ai_public_config()
     if not cfg.get("enabled"):
         raise HTTPException(503, "AI is not enabled for this environment")
-    updated = await retry_proposal_with_ai(
-        session,
-        proposal_id=proposal_id,
-        actor=actor,
-        ai_provider=body.ai_provider,
-        ai_model=body.ai_model,
-    )
-    await session.commit()
-    return updated
+    try:
+        updated = await retry_proposal_with_ai(
+            session,
+            proposal_id=proposal_id,
+            actor=actor,
+            ai_provider=body.ai_provider,
+            ai_model=body.ai_model,
+        )
+        await session.commit()
+        return updated
+    except HTTPException:
+        await session.rollback()
+        raise
 
 
 @router.post("/proposals/approve-scoped")

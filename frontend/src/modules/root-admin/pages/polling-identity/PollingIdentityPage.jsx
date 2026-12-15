@@ -23,6 +23,9 @@ import {
   previewCell,
   shortJobId,
   summarizeApplyJobResult,
+  summarizeScanJobResult,
+  formatScanJobStage,
+  SCAN_STATIONS_CORRECTIONS_HINT,
   isWorkerHealthy,
   mergeJobLists,
 } from "./pollingIdentityUtils.js";
@@ -802,8 +805,11 @@ export default function PollingIdentityPage() {
           {latestCompletedJob ? (
             <div className="ra-alert ra-alert-info" style={{ marginTop: 16 }}>
               <strong>Last scan completed</strong>
+              <p style={{ margin: "6px 0 4px", fontSize: 13 }}>
+                {formatScanJobStage(latestCompletedJob)}
+              </p>
               <p className="ra-form-hint" style={{ margin: "4px 0 0" }}>
-                {acMetrics?.pending ?? "—"} corrections pending review.{" "}
+                {acMetrics?.pending ?? "—"} pending in Review now. {SCAN_STATIONS_CORRECTIONS_HINT}{" "}
                 <button type="button" className="ra-btn ra-btn-sm" onClick={() => goReviewForJob(latestCompletedJob.job_id)}>
                   Open in Review
                 </button>
@@ -816,6 +822,9 @@ export default function PollingIdentityPage() {
       {ac && activeTab === "jobs" ? (
         <section className="pi-panel" aria-busy={loadingJobs}>
           <h2 style={{ marginTop: 0 }}>Job activity</h2>
+          <p className="ra-form-hint" style={{ marginTop: 0, marginBottom: 12 }}>
+            {SCAN_STATIONS_CORRECTIONS_HINT}
+          </p>
           {applyJobTrack ? (
             <div className="ra-alert ra-alert-info" role="status">
               Apply job in progress ({shortJobId(applyJobTrack.jobId)})…
@@ -1016,8 +1025,8 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
           <dd>{progress}%</dd>
         </div>
         <div>
-          <dt>Stage</dt>
-          <dd>{job.phase || "—"}</dd>
+          <dt>{isApply ? "Stage" : "Stations → corrections"}</dt>
+          <dd>{isApply ? job.phase || "—" : formatScanJobStage(job)}</dd>
         </div>
         <div>
           <dt>Retries</dt>
@@ -1034,6 +1043,11 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
+      {job.status === "completed" && !isApply && summarizeScanJobResult(job) ? (
+        <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
+          {formatScanJobStage(job)}. {SCAN_STATIONS_CORRECTIONS_HINT}
+        </p>
+      ) : null}
       {job.status === "completed" && isApply && applySummary ? (
         <p className="ra-alert ra-alert-info" style={{ margin: 0, fontSize: 13 }}>
           Applied <strong>{applySummary.applied}</strong>, skipped <strong>{applySummary.skipped}</strong>
