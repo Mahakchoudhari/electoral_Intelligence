@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..dependencies import get_database_session, require_root_admin
 from ..services.polling_identity import corrections
+from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity.audit import scan_ac
 from ..services.polling_identity.scan_summary import summarize_findings
@@ -69,6 +70,9 @@ class ApplyAcRequest(BaseModel):
     mode: Literal["approve_and_apply", "apply_approved"] = "approve_and_apply"
     reason: str = Field(min_length=10, max_length=4000)
     confirmation: str = Field(min_length=1, max_length=80)
+    job_id: UUID | None = None
+    kind: str | None = Field(default=None, max_length=64)
+    encoding_filter: str | None = Field(default=None, max_length=64)
 
 
 @router.get("/config")
@@ -215,6 +219,7 @@ async def cancel_job(
 async def list_proposals(
     ac_no: int | None = Query(default=None, gt=0),
     job_id: UUID | None = None,
+    kind: str | None = None,
     status_filter: str | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
@@ -226,10 +231,44 @@ async def list_proposals(
         session,
         ac_no=ac_no,
         job_id=job_id,
+        kind=kind,
         status=status_filter,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/ac/{ac_no}/proposal-breakdown")
+async def proposal_breakdown(
+    ac_no: int,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    return await analyze_ac_proposals(session, ac_no=ac_no)
+
+
+@router.get("/proposals/scope-summary")
+async def proposal_scope_summary(
+    ac_no: int = Query(gt=0),
+    job_id: UUID | None = None,
+    kind: str | None = None,
+    status: str = Query(default="draft"),
+    encoding_filter: str | None = Query(default=None, max_length=64),
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    latest = await latest_completed_job_id(session, ac_no)
+    counts = await count_scope_eligible(
+        session,
+        ac_no=ac_no,
+        job_id=job_id,
+        kind=kind,
+        status=status,
+        encoding_filter=encoding_filter,
+    )
+    return {"latest_completed_scan_job_id": latest, **counts}
 
 
 @router.get("/proposals/{proposal_id}")
@@ -240,6 +279,29 @@ async def get_proposal(
 ) -> dict[str, Any]:
     await ensure_schema(session)
     return await corrections.get_proposal(session, proposal_id)
+
+
+@router.post("/proposals/approve-scoped")
+async def approve_scoped(
+    body: ApplyAcRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Approve drafts in optional job/kind scope without applying."""
+    await ensure_schema(session)
+    corrections.check_apply_confirmation(body.confirmation, body.ac_no)
+    count = await corrections.approve_all_drafts_for_ac(
+        session,
+        actor=actor,
+        ac_no=body.ac_no,
+        confirmation=body.confirmation.strip(),
+        reason=body.reason,
+        job_id=body.job_id,
+        kind=body.kind,
+        encoding_filter=body.encoding_filter,
+    )
+    await session.commit()
+    return {"ac_no": body.ac_no, "approved_count": count}
 
 
 @router.post("/proposals/apply-ac", status_code=202)
@@ -256,6 +318,9 @@ async def enqueue_apply_ac(
         session,
         ac_no=body.ac_no,
         approve_drafts_first=approve_drafts_first,
+        job_id=body.job_id,
+        kind=body.kind,
+        encoding_filter=body.encoding_filter,
     )
     if int(counts.get("to_apply") or 0) == 0:
         raise HTTPException(409, "No proposals to apply for this AC and mode")
@@ -274,6 +339,9 @@ async def enqueue_apply_ac(
             "reason": body.reason,
             "confirmation": body.confirmation.strip(),
             "source": "root_admin_ui",
+            "job_id": str(body.job_id) if body.job_id else None,
+            "kind": body.kind,
+            "encoding_filter": body.encoding_filter,
         },
     )
     await session.commit()

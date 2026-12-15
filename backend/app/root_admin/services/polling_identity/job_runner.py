@@ -187,7 +187,8 @@ async def draft_proposals_for_finding(
             ps_id=ps_id,
             village_id=finding.get("village_id"),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     decoded_name = (repair.get("decoded_unicode") or "").strip() if repair.get("verified_decode") else ""
     if decoded_name and match_key(decoded_name) != match_key(original):
@@ -217,7 +218,8 @@ async def draft_proposals_for_finding(
             ps_id=ps_id,
             village_id=finding.get("village_id"),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     enc = repair.get("encoding_type") or ""
     parsed_building = (parse.get("station_name") or "").strip()
@@ -250,7 +252,8 @@ async def draft_proposals_for_finding(
             ps_id=ps_id,
             village_id=finding.get("village_id"),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     if station_name and match_key(station_name) != match_key(original) and (
         not decoded_name or match_key(station_name) != match_key(decoded_name)
@@ -292,7 +295,8 @@ async def draft_proposals_for_finding(
                 ps_id=ps_id,
                 village_id=finding.get("village_id"),
             )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     booths = await _booths_for_station(session, ps_id)
     if booth_name and booths:
@@ -318,7 +322,8 @@ async def draft_proposals_for_finding(
                 booth_id=int(booth["booth_id"]),
                 village_id=finding.get("village_id"),
             )
-            created.append(prop)
+            if prop:
+                created.append(prop)
     elif booth_name and finding.get("sample_booth_id"):
         prop = await insert_draft_proposal(
             session,
@@ -339,7 +344,8 @@ async def draft_proposals_for_finding(
             booth_id=int(finding["sample_booth_id"]),
             village_id=finding.get("village_id"),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     # Locality type: unknown → village when evidence clear
     if (
@@ -366,7 +372,8 @@ async def draft_proposals_for_finding(
             ps_id=ps_id,
             village_id=int(finding["village_id"]),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     for br in finding.get("booth_repairs") or []:
         booth_id = int(br["booth_id"])
@@ -411,7 +418,8 @@ async def draft_proposals_for_finding(
                     booth_id=booth_id,
                     village_id=finding.get("village_id"),
                 )
-                created.append(prop)
+                if prop:
+                    created.append(prop)
             continue
         prop = await insert_draft_proposal(
             session,
@@ -435,7 +443,8 @@ async def draft_proposals_for_finding(
             booth_id=booth_id,
             village_id=finding.get("village_id"),
         )
-        created.append(prop)
+        if prop:
+            created.append(prop)
 
     created.extend(
         await _draft_village_proposals(
@@ -959,6 +968,10 @@ async def _execute_apply_ac_job(
     approve_drafts_first = mode == "approve_and_apply"
     confirmation = str(payload.get("confirmation") or "")
     reason = str(payload.get("reason") or "AC-wide identity apply")
+    scope_job_id = payload.get("job_id")
+    scope_kind = payload.get("kind")
+    scope_encoding = payload.get("encoding_filter")
+    scoped_job_uuid = UUID(str(scope_job_id)) if scope_job_id else None
     cancel_ev = asyncio.Event()
 
     def _check_cancel() -> None:
@@ -1007,7 +1020,12 @@ async def _execute_apply_ac_job(
         await progress_cb(0, phase=f"AC {ac_no}: prepare apply", pct=3)
         async with _identity_db_session(runtime, db_sem) as session:
             counts = await count_proposals_for_apply(
-                session, ac_no=ac_no, approve_drafts_first=approve_drafts_first
+                session,
+                ac_no=ac_no,
+                approve_drafts_first=approve_drafts_first,
+                job_id=scoped_job_uuid,
+                kind=scope_kind,
+                encoding_filter=scope_encoding,
             )
         to_apply = int(counts.get("to_apply") or 0)
         await progress_cb(0, phase=f"AC {ac_no}: applying {to_apply} proposal(s)", pct=5)
@@ -1021,6 +1039,9 @@ async def _execute_apply_ac_job(
                     ac_no=ac_no,
                     confirmation=confirmation,
                     reason=reason,
+                    job_id=scoped_job_uuid,
+                    kind=scope_kind,
+                    encoding_filter=scope_encoding,
                 )
             await progress_cb(
                 applied,
@@ -1031,7 +1052,14 @@ async def _execute_apply_ac_job(
         while True:
             _check_cancel()
             async with _identity_db_session(runtime, db_sem) as session:
-                row = await apply_one_approved_proposal(session, actor=actor, ac_no=ac_no)
+                row = await apply_one_approved_proposal(
+                    session,
+                    actor=actor,
+                    ac_no=ac_no,
+                    job_id=scoped_job_uuid,
+                    kind=scope_kind,
+                    encoding_filter=scope_encoding,
+                )
             if row is None:
                 break
             applied += 1

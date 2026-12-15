@@ -21,6 +21,7 @@ _PROPOSAL_STATUSES = (
     "rejected",
     "applied",
     "rolled_back",
+    "superseded",
 )
 
 JOBS = sa.Table(
@@ -121,6 +122,8 @@ PROPOSALS = sa.Table(
     sa.Column("ps_id", sa.BigInteger(), nullable=True),
     sa.Column("booth_id", sa.BigInteger(), nullable=True),
     sa.Column("village_id", sa.BigInteger(), nullable=True),
+    sa.Column("correction_identity", sa.Text(), nullable=True),
+    sa.Column("superseded_by", UUID(as_uuid=True), nullable=True),
     sa.Column("confidence", sa.Numeric(5, 4), nullable=False, server_default="0"),
     sa.Column("source", sa.Text(), nullable=False, server_default="deterministic"),
     sa.Column("evidence", JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")),

@@ -66,6 +66,11 @@ export default function PollingIdentityPage() {
   const [error, setError] = useState("");
   const [aiMode, setAiMode] = useState("hybrid");
   const [encodingFilter, setEncodingFilter] = useState("all");
+  const [jobFilter, setJobFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState("");
+  const [scopeSummary, setScopeSummary] = useState(null);
+  const [breakdown, setBreakdown] = useState(null);
+  const [showBreakdown, setShowBreakdown] = useState(false);
 
   useEffect(() => {
     let stopped = false;
@@ -104,30 +109,58 @@ export default function PollingIdentityPage() {
       setJobs([]);
       setProposals([]);
       setProposalsTotal(0);
+      setScopeSummary(null);
       return;
     }
     setError("");
     try {
-      const [j, p] = await Promise.all([
+      const scopeParams = {
+        ac_no: Number(ac),
+        status: statusFilter !== "ALL" ? statusFilter : "draft",
+        job_id: jobFilter || undefined,
+        kind: kindFilter || undefined,
+        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
+      };
+      const [j, p, scope] = await Promise.all([
         api.listIdentityJobs({ ac_no: ac, limit: 20, summary: true }),
         api.listIdentityProposals({
           ac_no: ac,
           status: statusFilter !== "ALL" ? statusFilter : undefined,
+          job_id: jobFilter || undefined,
+          kind: kindFilter || undefined,
           page,
           page_size: pageSize,
         }),
+        api.getProposalScopeSummary(scopeParams),
       ]);
       setJobs(j.items || []);
       setProposals(p.items || []);
       setProposalsTotal(Number(p.total) || 0);
+      setScopeSummary(scope);
     } catch (err) {
       setError(err?.message || "Failed to load polling identity data");
     }
-  }, [ac, statusFilter, page, pageSize]);
+  }, [ac, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]);
 
   useEffect(() => {
     reload();
   }, [reload]);
+
+  useEffect(() => {
+    if (!ac) return undefined;
+    let stopped = false;
+    api
+      .getProposalScopeSummary({ ac_no: Number(ac), status: "draft" })
+      .then((scope) => {
+        if (!stopped && scope?.latest_completed_scan_job_id) {
+          setJobFilter(scope.latest_completed_scan_job_id);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      stopped = true;
+    };
+  }, [ac]);
 
   const onJobEvent = useCallback(
     (envelope) => {
@@ -217,7 +250,27 @@ export default function PollingIdentityPage() {
   useEffect(() => {
     setPage(1);
     setSelected(new Set());
+    setJobFilter("");
+    setKindFilter("");
+    setBreakdown(null);
   }, [ac, statusFilter]);
+
+  const loadBreakdown = async () => {
+    if (!ac) return;
+    try {
+      const data = await api.getProposalBreakdown(Number(ac));
+      setBreakdown(data);
+      setShowBreakdown(true);
+    } catch (err) {
+      setError(err?.message || "Breakdown failed");
+    }
+  };
+
+  const eligibleBulkCount = useMemo(() => {
+    if (selected.size > 0) return selected.size;
+    if (statusFilter !== "draft" && statusFilter !== "approved") return 0;
+    return Number(scopeSummary?.eligible_count) || 0;
+  }, [selected.size, scopeSummary, statusFilter]);
 
   const previewScan = async () => {
     if (!ac) return;
@@ -330,6 +383,37 @@ export default function PollingIdentityPage() {
     }
   };
 
+  const approveScopedBulk = async () => {
+    if (!ac) return;
+    const expectedApply = `APPLY AC ${ac}`;
+    if (confirmation.trim() !== expectedApply) {
+      setError(`Confirmation must be exactly "${expectedApply}"`);
+      return;
+    }
+  if (statusFilter !== "draft") {
+      setError('Scoped bulk approve requires proposal status "draft".');
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.approveScopedAc({
+        ac_no: Number(ac),
+        reason: reason.trim(),
+        confirmation: confirmation.trim(),
+        job_id: jobFilter || undefined,
+        kind: kindFilter || undefined,
+        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
+      });
+      pushToast(`Approved ${res.approved_count} proposal(s) in scope`);
+      await reload();
+    } catch (err) {
+      setError(err?.message || "Scoped approve failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const triggerAcApplyJob = async () => {
     if (!ac) return;
     const expectedApply = `APPLY AC ${ac}`;
@@ -352,21 +436,23 @@ export default function PollingIdentityPage() {
       }
       return;
     }
-    if (statusFilter !== "draft" && statusFilter !== "approved") {
-      setError('Use proposal status "draft" or "approved" for AC-wide apply');
+    if (statusFilter !== "approved") {
+      setError('Set proposal status to "approved" before scoped apply (approve scoped drafts first).');
       return;
     }
     setBusy(true);
     setError("");
     try {
-      const mode = statusFilter === "draft" ? "approve_and_apply" : "apply_approved";
       const res = await api.triggerApplyAc({
         ac_no: Number(ac),
-        mode,
+        mode: "apply_approved",
         reason: reason.trim(),
         confirmation: confirmation.trim(),
+        job_id: selected.size > 0 ? undefined : jobFilter || undefined,
+        kind: kindFilter || undefined,
+        encoding_filter: encodingFilter !== "all" ? encodingFilter : undefined,
       });
-      const count = res.counts?.to_apply ?? proposalsTotal;
+      const count = res.counts?.to_apply ?? eligibleBulkCount;
       pushToast(
         res.deduplicated
           ? `Apply job already running (${res.job_id})`
@@ -422,7 +508,7 @@ export default function PollingIdentityPage() {
       label: "Encoding",
       render: (r) => <span className="ra-muted">{encodingLabel(r)}</span>,
     },
-    { key: "status", label: "Status", render: (r) => r.status },
+    { key: "status", label: "Status", render: (r) => (r.has_conflict ? `${r.status} ⚠` : r.status) },
     {
       key: "confidence",
       label: "Conf.",
@@ -564,7 +650,53 @@ export default function PollingIdentityPage() {
       </section>
 
       <section className="ra-panel" style={{ marginBottom: "1rem" }}>
+        {scopeSummary ? (
+          <p className="ra-muted" style={{ marginBottom: "0.75rem" }}>
+            Scope: {eligibleBulkCount} eligible proposal(s) — {scopeSummary.unique_polling_stations} stations,{" "}
+            {scopeSummary.unique_booths} booths, {scopeSummary.unique_villages} villages (filters applied).
+          </p>
+        ) : null}
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end", marginBottom: "0.75rem" }}>
+          <label className="ra-form-field" style={{ minWidth: "14rem" }}>
+            <span className="ra-form-label">Scan job</span>
+            <select
+              className="ra-input"
+              value={jobFilter}
+              onChange={(e) => {
+                setJobFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All jobs</option>
+              {jobs.map((j) => (
+                <option key={j.job_id} value={j.job_id}>
+                  {j.job_id.slice(0, 8)}… ({j.status})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ra-form-field">
+            <span className="ra-form-label">Proposal kind</span>
+            <select
+              className="ra-input"
+              value={kindFilter}
+              onChange={(e) => {
+                setKindFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All kinds</option>
+              <option value="normalize_station_name">normalize_station_name</option>
+              <option value="set_booth_name">set_booth_name</option>
+              <option value="set_locality_type">set_locality_type</option>
+              <option value="link_station_locality">link_station_locality</option>
+              <option value="link_booth_locality">link_booth_locality</option>
+              <option value="unresolved_encoding">unresolved_encoding</option>
+            </select>
+          </label>
+          <button type="button" className="ra-btn" disabled={!ac || busy} onClick={loadBreakdown}>
+            Breakdown
+          </button>
           <label className="ra-form-field">
             <span className="ra-form-label">Encoding filter</span>
             <select
@@ -616,27 +748,26 @@ export default function PollingIdentityPage() {
           <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("approve")}>
             Approve selected
           </button>
+          <button
+            type="button"
+            className="ra-btn"
+            disabled={busy || !ac || statusFilter !== "draft" || selected.size > 0}
+            onClick={approveScopedBulk}
+            title="Approve every draft in the current job/kind scope (no apply)."
+          >
+            Approve scoped ({eligibleBulkCount})
+          </button>
           <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={() => runBatch("apply")}>
             Apply selected
           </button>
           <button
             type="button"
             className="ra-btn ra-btn-primary"
-            disabled={busy || !ac || (statusFilter !== "draft" && statusFilter !== "approved")}
+            disabled={busy || !ac || statusFilter !== "approved" || selected.size > 0}
             onClick={triggerAcApplyJob}
-            title={
-              selected.size > 0
-                ? "Approve and apply only the checked rows (batches of 200)."
-                : "One worker job: approve (if draft) and apply every proposal for this AC — no browser pagination."
-            }
+            title="Worker job: apply approved proposals in current job/kind scope."
           >
-            {statusFilter === "approved"
-              ? selected.size > 0
-                ? `Apply selected (${selected.size})`
-                : `Apply all AC (${proposalsTotal})`
-              : selected.size > 0
-                ? `Approve & apply selected (${selected.size})`
-                : `Apply all AC (${proposalsTotal})`}
+            Apply scoped ({eligibleBulkCount})
           </button>
           <button type="button" className="ra-btn" disabled={busy} onClick={() => runBatch("reject")}>
             Reject
@@ -656,6 +787,22 @@ export default function PollingIdentityPage() {
           onClearSelection={() => setSelected(new Set())}
           emptyTitle="No proposals for this filter."
         />
+        {showBreakdown && breakdown ? (
+          <pre className="ra-muted" style={{ fontSize: "11px", maxHeight: "200px", overflow: "auto" }}>
+            {JSON.stringify(
+              {
+                total_rows: breakdown.total_rows,
+                distinct_canonical_draft: breakdown.distinct_canonical_draft_corrections,
+                duplicate_excess: breakdown.interpretation?.duplicate_excess,
+                by_status: breakdown.by_status,
+                by_kind: breakdown.by_kind,
+                conflicts: breakdown.field_conflicts_among_active?.length,
+              },
+              null,
+              2
+            )}
+          </pre>
+        ) : null}
         <Pagination
           page={page}
           pageSize={pageSize}

@@ -12,6 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
 from ..audit import record_admin_audit
+from .proposal_identity import (
+    ACTIVE_STATUSES,
+    correction_identity,
+    entity_tuple,
+    proposed_after_value,
+    proposed_before_value,
+)
 from .script_repair import proposal_blocks_bulk_apply
 from .common import (
     CONFIRM_APPLY,
@@ -54,6 +61,13 @@ def public_proposal(row: dict[str, Any] | None) -> dict[str, Any] | None:
             "preview": preview,
         }
     )
+    evidence = out.get("evidence") or {}
+    out["has_conflict"] = bool(
+        isinstance(evidence, dict) and evidence.get("conflicts_with")
+    )
+    out["needs_review"] = bool(
+        isinstance(evidence, dict) and evidence.get("needs_review")
+    )
     return out
 
 
@@ -62,6 +76,7 @@ async def list_proposals(
     *,
     ac_no: int | None = None,
     job_id: UUID | None = None,
+    kind: str | None = None,
     status: str | None = None,
     page: int = 1,
     page_size: int = 50,
@@ -80,6 +95,9 @@ async def list_proposals(
     if status:
         clauses.append("status = :st")
         filters["st"] = status
+    if kind:
+        clauses.append("kind = :kind")
+        filters["kind"] = kind
     where = " AND ".join(clauses)
     total = int(
         await session.scalar(
@@ -119,6 +137,143 @@ async def get_proposal(session, proposal_id: UUID) -> dict[str, Any]:
     return public_proposal(dict(row))
 
 
+async def _current_field_value(
+    session,
+    *,
+    kind: str,
+    ps_id: int | None,
+    booth_id: int | None,
+    village_id: int | None,
+) -> str | None:
+    if kind == "normalize_station_name" and ps_id:
+        row = await one(session, "SELECT name FROM public.polling_stations WHERE ps_id=:id", id=ps_id)
+        return row["name"] if row else None
+    if kind == "set_booth_name" and booth_id:
+        row = await one(session, "SELECT booth_name FROM public.election_booths WHERE booth_id=:id", id=booth_id)
+        return row["booth_name"] if row else None
+    if kind == "set_locality_type" and village_id:
+        row = await one(
+            session, "SELECT locality_type FROM public.villages WHERE village_id=:id", id=village_id
+        )
+        return row["locality_type"] if row else None
+    if kind == "link_station_locality" and ps_id:
+        row = await one(session, "SELECT village_id::text FROM public.polling_stations WHERE ps_id=:id", id=ps_id)
+        return row["village_id"] if row else None
+    if kind == "link_booth_locality" and booth_id:
+        row = await one(session, "SELECT village_id::text FROM public.election_booths WHERE booth_id=:id", id=booth_id)
+        return row["village_id"] if row else None
+    return None
+
+
+async def correction_already_satisfied(
+    session,
+    *,
+    kind: str,
+    ps_id: int | None,
+    booth_id: int | None,
+    village_id: int | None,
+    preview: dict[str, Any],
+) -> bool:
+    """True when live DB already matches the proposed end state."""
+    current = await _current_field_value(
+        session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id
+    )
+    if current is None and kind not in ("set_booth_name",):
+        return False
+    after = proposed_after_value(kind, preview)
+    if kind in ("link_station_locality", "link_booth_locality"):
+        return str(current or "") == after and bool(after)
+    from .proposal_identity import _norm
+
+    return _norm(current) == after and bool(after)
+
+
+async def _source_state_matches_preview(
+    session,
+    *,
+    kind: str,
+    ps_id: int | None,
+    booth_id: int | None,
+    village_id: int | None,
+    preview: dict[str, Any],
+) -> bool:
+    from .proposal_identity import _norm
+
+    before_expected = proposed_before_value(kind, preview)
+    if not before_expected:
+        return True
+    current = await _current_field_value(
+        session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id
+    )
+    if current is None and kind == "set_booth_name":
+        return before_expected == ""
+    if current is None:
+        return False
+    return _norm(current) == before_expected
+
+
+async def _append_conflict_evidence(session, proposal_id: UUID, other_id: str) -> None:
+    row = await one(
+        session,
+        "SELECT evidence FROM public.polling_identity_proposals WHERE proposal_id = :pid FOR UPDATE",
+        pid=proposal_id,
+    )
+    if not row:
+        return
+    ev = dict(row.get("evidence") or {})
+    conflicts = [str(x) for x in (ev.get("conflicts_with") or [])]
+    if other_id not in conflicts:
+        conflicts.append(other_id)
+    ev["conflicts_with"] = conflicts
+    ev["needs_review"] = True
+    await session.execute(
+        update(P).where(P.c.proposal_id == proposal_id).values(evidence=ev)
+    )
+
+
+async def _return_reused_proposal(
+    session,
+    row: dict[str, Any],
+    *,
+    scan_job_id: UUID,
+) -> dict[str, Any]:
+    """Reuse active proposal without mutating approval history or originating job_id."""
+    status = row.get("status")
+    if status == "approved":
+        return public_proposal(dict(row))
+    if status == "draft":
+        ev = dict(row.get("evidence") or {})
+        seen = [str(x) for x in (ev.get("seen_on_job_ids") or [])]
+        sj = str(scan_job_id)
+        if sj not in seen:
+            seen.append(sj)
+            ev["seen_on_job_ids"] = seen[-20:]
+            await session.execute(
+                update(P).where(P.c.proposal_id == row["proposal_id"]).values(evidence=ev)
+            )
+            row = {**row, "evidence": ev}
+    return public_proposal(dict(row))
+
+
+async def _supersede_draft(
+    session,
+    proposal_id: UUID,
+    *,
+    superseded_by: UUID | None,
+    reason: str,
+) -> None:
+    await session.execute(
+        text(
+            """
+            UPDATE public.polling_identity_proposals
+            SET status = 'superseded', superseded_by = :sb, reason = :reason
+            WHERE proposal_id = :pid
+            """
+        ),
+        {"pid": proposal_id, "sb": superseded_by, "reason": (reason or "")[:2000]},
+    )
+
+
 async def insert_draft_proposal(
     session,
     *,
@@ -134,10 +289,121 @@ async def insert_draft_proposal(
     ps_id: int | None = None,
     booth_id: int | None = None,
     village_id: int | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     if kind not in PROPOSAL_KINDS:
         raise ValueError(f"unsupported kind {kind}")
+    preview = preview or {}
+    evidence = dict(evidence or {})
+
+    if await correction_already_satisfied(
+        session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id, preview=preview
+    ):
+        return None
+
+    ident = correction_identity(
+        ac_no=ac_no,
+        kind=kind,
+        ps_id=ps_id,
+        booth_id=booth_id,
+        village_id=village_id,
+        preview=preview,
+    )
+
+    existing = await one(
+        session,
+        """
+        SELECT * FROM public.polling_identity_proposals
+        WHERE ac_no = :ac AND correction_identity = :ident
+          AND status IN ('draft', 'approved')
+        FOR UPDATE
+        """,
+        ac=ac_no,
+        ident=ident,
+    )
+    if existing:
+        prop = dict(existing)
+        if await _source_state_matches_preview(
+            session,
+            kind=kind,
+            ps_id=ps_id,
+            booth_id=booth_id,
+            village_id=village_id,
+            preview=dict(prop.get("preview") or {}),
+        ):
+            return await _return_reused_proposal(session, prop, scan_job_id=job_id)
+        await _supersede_draft(
+            session,
+            prop["proposal_id"],
+            superseded_by=None,
+            reason="Superseded: live source no longer matches proposal preview",
+        )
+
+    # Supersede stale active rows on same entity when source data drifted.
+    entity = entity_tuple(kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id)
+    _, e_ps, e_booth, e_vil = entity
+    stale_clauses = ["ac_no = :ac", "kind = :kind", "status IN ('draft', 'approved')"]
+    params: dict[str, Any] = {"ac": ac_no, "kind": kind}
+    if e_ps is not None:
+        stale_clauses.append("ps_id = :ps")
+        params["ps"] = e_ps
+    if e_booth is not None:
+        stale_clauses.append("booth_id = :booth")
+        params["booth"] = e_booth
+    if e_vil is not None:
+        stale_clauses.append("village_id = :vil")
+        params["vil"] = e_vil
+    peers = await rows(
+        session,
+        f"SELECT * FROM public.polling_identity_proposals WHERE {' AND '.join(stale_clauses)} FOR UPDATE",
+        **params,
+    )
+    current = await _current_field_value(
+        session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id
+    )
+    from .proposal_identity import _norm
+
+    before_expected = proposed_before_value(kind, preview)
+    if before_expected and current is not None and _norm(current) != before_expected:
+        evidence["source_drift"] = {"expected_before": before_expected, "current": current}
+
     proposal_id = uuid4()
+    reuse_peer: dict[str, Any] | None = None
+    for peer in peers:
+        peer_id = peer["proposal_id"]
+        if peer.get("correction_identity") == ident:
+            reuse_peer = peer
+            break
+        peer_after = proposed_after_value(kind, dict(peer.get("preview") or {}))
+        if peer_after == proposed_after_value(kind, preview):
+            await _supersede_draft(
+                session,
+                peer_id,
+                superseded_by=None,
+                reason="Superseded by equivalent correction on newer scan",
+            )
+            continue
+        peer_key = str(peer_id)
+        evidence.setdefault("conflicts_with", []).append(peer_key)
+        evidence["needs_review"] = True
+        await _append_conflict_evidence(session, peer_id, str(proposal_id))
+
+    if reuse_peer is not None:
+        if await _source_state_matches_preview(
+            session,
+            kind=kind,
+            ps_id=ps_id,
+            booth_id=booth_id,
+            village_id=village_id,
+            preview=dict(reuse_peer.get("preview") or {}),
+        ):
+            return await _return_reused_proposal(session, dict(reuse_peer), scan_job_id=job_id)
+        await _supersede_draft(
+            session,
+            reuse_peer["proposal_id"],
+            superseded_by=None,
+            reason="Superseded: live source no longer matches proposal preview",
+        )
+
     stmt = (
         insert(P)
         .values(
@@ -149,25 +415,45 @@ async def insert_draft_proposal(
             ps_id=ps_id,
             booth_id=booth_id,
             village_id=village_id,
+            correction_identity=ident,
             confidence=max(0.0, min(1.0, float(confidence))),
             source=source,
-            evidence=evidence or {},
-            preview=preview or {},
+            evidence=evidence,
+            preview=preview,
             snapshot={},
             reason=(reason or "")[:2000],
             created_by=created_by,
         )
         .returning(P)
     )
+    row = None
     try:
-        row = (await session.execute(stmt)).mappings().one()
+        async with session.begin_nested():
+            row = (await session.execute(stmt)).mappings().one()
     except IntegrityError as exc:
-        detail = str(getattr(exc, "orig", exc))
+        row = None
+        pgcode = getattr(getattr(exc, "orig", None), "sqlstate", None) or getattr(
+            getattr(exc, "orig", None), "pgcode", None
+        )
+        if pgcode and pgcode != "23505":
+            raise
+    if row is None:
+        raced = await one(
+            session,
+            """
+            SELECT * FROM public.polling_identity_proposals
+            WHERE ac_no = :ac AND correction_identity = :ident
+              AND status IN ('draft', 'approved')
+            """,
+            ac=ac_no,
+            ident=ident,
+        )
+        if raced:
+            return await _return_reused_proposal(session, dict(raced), scan_job_id=job_id)
         raise ValueError(
-            f"polling_identity_proposals insert rejected "
-            f"(kind={kind!r}, source={source!r}): {detail}. "
-            "If this mentions a check constraint, apply Alembic legacy_20261215_02."
-        ) from exc
+            f"polling_identity_proposals insert rejected (kind={kind!r}, source={source!r}): "
+            "unique active correction_identity. Apply Alembic legacy_20261215_06."
+        )
     return public_proposal(dict(row))
 
 
@@ -210,6 +496,12 @@ async def approve(
             raise HTTPException(
                 409,
                 f"Proposal {pid} ({prop['kind']}) requires individual investigation before approval",
+            )
+        ev = prop.get("evidence") or {}
+        if isinstance(ev, dict) and ev.get("needs_review"):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} has conflicting values flagged for review",
             )
         await session.execute(
             update(P)
@@ -594,6 +886,24 @@ async def apply(
             continue
         if prop["status"] != "approved":
             raise HTTPException(409, f"Proposal {pid} must be approved before apply (got {prop['status']})")
+        ev = prop.get("evidence") or {}
+        if isinstance(ev, dict) and ev.get("needs_review"):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} is flagged for conflict review; resolve before apply",
+            )
+        if not await _source_state_matches_preview(
+            session,
+            kind=prop["kind"],
+            ps_id=prop.get("ps_id"),
+            booth_id=prop.get("booth_id"),
+            village_id=prop.get("village_id"),
+            preview=dict(prop.get("preview") or {}),
+        ):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} no longer matches live data (source drift); re-scan or reject",
+            )
         if prop.get("approved_at"):
             approved_at = prop["approved_at"]
             if getattr(approved_at, "tzinfo", None) is None:
@@ -641,29 +951,40 @@ async def count_proposals_for_apply(
     *,
     ac_no: int,
     approve_drafts_first: bool,
+    job_id: UUID | None = None,
+    kind: str | None = None,
+    encoding_filter: str | None = None,
 ) -> dict[str, int]:
     """Count proposals that an AC-wide apply job would touch."""
+    from .analysis import encoding_filter_clause
+
+    review_guard = "NOT COALESCE((evidence->>'needs_review')::boolean, false)"
+    clauses_d = ["ac_no = :ac", "status = 'draft'", review_guard]
+    clauses_a = ["ac_no = :ac", "status = 'approved'", review_guard]
+    params: dict[str, Any] = {"ac": ac_no}
+    if job_id:
+        clauses_d.append("job_id = :jid")
+        clauses_a.append("job_id = :jid")
+        params["jid"] = str(job_id)
+    if kind:
+        clauses_d.append("kind = :kind")
+        clauses_a.append("kind = :kind")
+        params["kind"] = kind
+    enc_sql, enc_params = encoding_filter_clause(encoding_filter)
+    params.update(enc_params)
+    where_d = " AND ".join(clauses_d) + enc_sql
+    where_a = " AND ".join(clauses_a) + enc_sql
     draft = int(
         await session.scalar(
-            text(
-                """
-                SELECT count(*) FROM public.polling_identity_proposals
-                WHERE ac_no = :ac AND status = 'draft'
-                """
-            ),
-            {"ac": ac_no},
+            text(f"SELECT count(*) FROM public.polling_identity_proposals WHERE {where_d}"),
+            params,
         )
         or 0
     )
     approved = int(
         await session.scalar(
-            text(
-                """
-                SELECT count(*) FROM public.polling_identity_proposals
-                WHERE ac_no = :ac AND status = 'approved'
-                """
-            ),
-            {"ac": ac_no},
+            text(f"SELECT count(*) FROM public.polling_identity_proposals WHERE {where_a}"),
+            params,
         )
         or 0
     )
@@ -679,17 +1000,37 @@ async def approve_all_drafts_for_ac(
     ac_no: int,
     confirmation: str,
     reason: str,
+    job_id: UUID | None = None,
+    kind: str | None = None,
+    encoding_filter: str | None = None,
 ) -> int:
+    from .analysis import encoding_filter_clause
+
     check_apply_confirmation(confirmation, ac_no)
+    clauses = [
+        "ac_no = :ac",
+        "status = 'draft'",
+        "NOT COALESCE((evidence->>'needs_review')::boolean, false)",
+    ]
+    params: dict[str, Any] = {"ac": ac_no}
+    if job_id:
+        clauses.append("job_id = :jid")
+        params["jid"] = str(job_id)
+    if kind:
+        clauses.append("kind = :kind")
+        params["kind"] = kind
+    enc_sql, enc_params = encoding_filter_clause(encoding_filter)
+    params.update(enc_params)
+    where = " AND ".join(clauses) + enc_sql
     drafts = await rows(
         session,
-        """
-        SELECT proposal_id, kind, confidence, preview
+        f"""
+        SELECT proposal_id, kind, confidence, preview, evidence
         FROM public.polling_identity_proposals
-        WHERE ac_no = :ac AND status = 'draft'
+        WHERE {where}
         FOR UPDATE
         """,
-        ac=ac_no,
+        **params,
     )
     approved_ids: list[str] = []
     for row in drafts:
@@ -699,6 +1040,9 @@ async def approve_all_drafts_for_ac(
             float(prop["confidence"]) if prop.get("confidence") is not None else None,
             prop.get("preview") or {},
         ):
+            continue
+        ev = prop.get("evidence") or {}
+        if isinstance(ev, dict) and ev.get("needs_review"):
             continue
         await session.execute(
             update(P)
@@ -732,23 +1076,55 @@ async def apply_one_approved_proposal(
     *,
     actor: dict[str, Any],
     ac_no: int,
+    job_id: UUID | None = None,
+    kind: str | None = None,
+    encoding_filter: str | None = None,
 ) -> dict[str, Any] | None:
     """Lock and apply the oldest approved proposal for an AC. Returns None when done."""
+    from .analysis import encoding_filter_clause
+
+    clauses = [
+        "ac_no = :ac",
+        "status = 'approved'",
+        "NOT COALESCE((evidence->>'needs_review')::boolean, false)",
+    ]
+    params: dict[str, Any] = {"ac": ac_no}
+    if job_id:
+        clauses.append("job_id = :jid")
+        params["jid"] = str(job_id)
+    if kind:
+        clauses.append("kind = :kind")
+        params["kind"] = kind
+    enc_sql, enc_params = encoding_filter_clause(encoding_filter)
+    params.update(enc_params)
+    where = " AND ".join(clauses) + enc_sql
     row = await one(
         session,
-        """
+        f"""
         SELECT * FROM public.polling_identity_proposals
-        WHERE ac_no = :ac AND status = 'approved'
+        WHERE {where}
         ORDER BY created_at ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
         """,
-        ac=ac_no,
+        **params,
     )
     if not row:
         return None
     prop = dict(row)
     pid = prop["proposal_id"]
+    ev = prop.get("evidence") or {}
+    if isinstance(ev, dict) and ev.get("needs_review"):
+        raise HTTPException(409, f"Proposal {pid} is flagged for conflict review")
+    if not await _source_state_matches_preview(
+        session,
+        kind=prop["kind"],
+        ps_id=prop.get("ps_id"),
+        booth_id=prop.get("booth_id"),
+        village_id=prop.get("village_id"),
+        preview=dict(prop.get("preview") or {}),
+    ):
+        raise HTTPException(409, f"Proposal {pid} source drift — skip apply")
     if prop.get("approved_at"):
         approved_at = prop["approved_at"]
         if getattr(approved_at, "tzinfo", None) is None:

@@ -142,7 +142,19 @@ curl -sS -o /dev/null -w "%{http_code}\n" -X POST "https://<analytics-backend>/g
   --data '{"query":"{ __typename }"}'   # expect 401 without Bearer token
 ```
 
-## 7. Explicit Non-Actions
+## 7. Polling Identity proposal deduplication (`legacy_20261215_06`)
+
+Run **before** deploying backend/frontend that include idempotent proposal generation (December 2026 dedup release).
+
+1. From a full repo checkout with `NEW_PRE_PROD` access, use the guarded baseline API (`packages/electoral_db/src/electoral_db/baseline.py`) to upgrade to head **`legacy_20261215_06`** on the target database only after explicit authorization (not from app containers).
+2. Migration adds `correction_identity`, `superseded_by`, status `superseded`, backfills legacy identities, supersede-verified duplicate active rows, then creates partial unique index on active proposals.
+3. Deploy **Analytics Backend**, **GIS Worker** (polling identity apply jobs), and **Frontend** from `development`.
+4. In Root Admin → Polling Identity: confirm **Job** filter defaults to latest scan, **eligible** counts match scoped drafts (not raw table total), **Approve scoped** vs **Apply scoped** stay separate, and encoding filter narrows scope summary when not `all`.
+5. Keep `GIS_CHANGE_AWARE_REUSE=0`. No Redis/BullMQ changes required for this release.
+
+Rollback: downgrade `legacy_20261215_06` only on authorized disposable clones; downgrade maps `superseded` rows to `rejected` and drops identity columns (production rollback needs an explicit ops window).
+
+## 8. Explicit Non-Actions
 
 - No automatic Alembic / schema DDL on container start.
 - No deploy to FINAL_PROD from this guide.

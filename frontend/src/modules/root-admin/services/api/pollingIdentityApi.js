@@ -29,4 +29,11 @@ export const rejectIdentityProposals = (body) => post("/proposals/reject", body)
 export const applyIdentityProposals = (body) => post("/proposals/apply", body);
 /** One worker job — approve (optional) + apply every matching proposal for an AC (no client pagination). */
 export const triggerApplyAc = (body) => post("/proposals/apply-ac", body);
+export const approveScopedAc = (body) => post("/proposals/approve-scoped", body);
 export const rollbackIdentityProposals = (body) => post("/proposals/rollback", body);
+
+export const getProposalBreakdown = (acNo) =>
+  rootAdminRequest(`${base}/ac/${encodeURIComponent(acNo)}/proposal-breakdown`);
+
+export const getProposalScopeSummary = (params) =>
+  rootAdminRequest(`${base}/proposals/scope-summary?${query(params)}`);
