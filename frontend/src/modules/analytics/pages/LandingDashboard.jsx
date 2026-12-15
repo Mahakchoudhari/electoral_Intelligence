@@ -178,6 +178,7 @@ export default function LandingDashboard({
   const [statePollData, setStatePollData] = useState(null);
   const [districtsList, setDistrictsList] = useState([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
+  const [loadingDetails, setLoadingDetails] = useState(true);
   const [initialError, setInitialError] = useState(false);
 
   // Hierarchical selections (districtCode is empty by default to show state overview)
@@ -231,7 +232,7 @@ export default function LandingDashboard({
   const [boothTierFilter, setBoothTierFilter] = useState("all");
   const [callFilterProblem, setCallFilterProblem] = useState("all");
 
-  // 1. Load constituencies, calling stats, state-level poll totals, and 16 districts breakdown
+  // 1a. Fast path: KPIs + constituency list (avoid heavy call feeds / district enrichment in one request).
   useEffect(() => {
     let cancelled = false;
     async function loadInitial() {
@@ -239,11 +240,15 @@ export default function LandingDashboard({
         setLoadingInitial(true);
         setInitialError(false);
         const data = await queryGraphQL(`
-          query InitialLandingData($electionYear: Int) {
+          query InitialLandingSummary($electionYear: Int) {
             constituencies
-            callingStats
-            pollResults(state: "UTTAR PRADESH", level: "state", electionYear: $electionYear)
-            districts(state: "UTTAR PRADESH", electionYear: $electionYear)
+            callingStats(includeFeeds: false)
+            pollResults(
+              state: "UTTAR PRADESH",
+              level: "state",
+              electionYear: $electionYear,
+              summaryOnly: true
+            )
           }
         `, {
           electionYear: electionYear ? Number(electionYear) : 2022,
@@ -253,20 +258,6 @@ export default function LandingDashboard({
           setConstituencies(constList);
           setCallingData(data.callingStats || null);
           setStatePollData(data.pollResults || null);
-
-          const dFeatures = data.districts?.features || [];
-          setDistrictsList(dFeatures.map((f) => ({
-            district_code: String(f.properties?.dtcode11 || f.properties?.Dist_LGD || ""),
-            name: f.properties?.dtname || "District",
-            winner: f.properties?.winner || "—",
-            electors: f.properties?.electors || 0,
-            votes_polled: f.properties?.votes_polled || 0,
-            party_shares: f.properties?.party_shares || {},
-            party_votes: f.properties?.party_votes || {},
-            party_data_available: f.properties?.party_data_available !== false &&
-              Boolean(f.properties?.party_shares &&
-                Object.values(f.properties.party_shares).some((v) => Number(v) > 0)),
-          })));
 
           // Only auto-select district/AC if the user explicitly provided an initial selection
           if (initialDistrictCode) {
@@ -295,6 +286,49 @@ export default function LandingDashboard({
       cancelled = true;
     };
   }, [electionYear, initialDistrictCode, initialAC]);
+
+  // 1b. Heavier dashboard sections (district cards, call feeds, state party breakdown).
+  useEffect(() => {
+    let cancelled = false;
+    async function loadDetails() {
+      try {
+        setLoadingDetails(true);
+        const data = await queryGraphQL(`
+          query InitialLandingDetails($electionYear: Int) {
+            callingStats
+            pollResults(state: "UTTAR PRADESH", level: "state", electionYear: $electionYear)
+            districts(state: "UTTAR PRADESH", electionYear: $electionYear)
+          }
+        `, {
+          electionYear: electionYear ? Number(electionYear) : 2022,
+        });
+        if (cancelled) return;
+        if (data.callingStats) setCallingData(data.callingStats);
+        if (data.pollResults) setStatePollData(data.pollResults);
+        const dFeatures = data.districts?.features || [];
+        setDistrictsList(dFeatures.map((f) => ({
+          district_code: String(f.properties?.dtcode11 || f.properties?.Dist_LGD || ""),
+          name: f.properties?.dtname || "District",
+          winner: f.properties?.winner || "—",
+          electors: f.properties?.electors || 0,
+          votes_polled: f.properties?.votes_polled || 0,
+          party_shares: f.properties?.party_shares || {},
+          party_votes: f.properties?.party_votes || {},
+          party_data_available: f.properties?.party_data_available !== false &&
+            Boolean(f.properties?.party_shares &&
+              Object.values(f.properties.party_shares).some((v) => Number(v) > 0)),
+        })));
+      } catch (err) {
+        console.warn("Dashboard detail load failed (summary KPIs may still be available):", err);
+      } finally {
+        if (!cancelled) setLoadingDetails(false);
+      }
+    }
+    loadDetails();
+    return () => {
+      cancelled = true;
+    };
+  }, [electionYear]);
 
   // Load available election years for current selected AC
   useEffect(() => {

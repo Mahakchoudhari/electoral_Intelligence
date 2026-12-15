@@ -934,6 +934,7 @@ async def poll_results(
     level: str = "state",
     election_year: int | None = None,
     village_ids: list[int] | None = None,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
     """Aggregate the latest available election results for a hierarchy scope."""
     if session is None:
@@ -980,51 +981,53 @@ async def poll_results(
     )
 
     effective_village_ids = village_ids or ([village_id] if village_id is not None else None)
-    scoped_issues_rows = await fetch_all(session,
-        """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback,
-                  COALESCE(c.ac_no, ss.ac_no) AS ac_no,
-                  COALESCE(c.village_id, ss.village_id) AS village_id,
-                  a.name AS ac_name,
-                  COALESCE(v.name, 'Village ' || COALESCE(c.village_id, ss.village_id)) AS village_name,
-                  ss.name AS contact_name,
-                  ss.phone AS contact_phone
-           FROM public."call" c
-           LEFT JOIN sampark_sutra ss ON ss.sid = c.sid
-           LEFT JOIN villages v ON v.village_id = COALESCE(c.village_id, ss.village_id)
-           LEFT JOIN ac a ON a.ac_no = COALESCE(c.ac_no, ss.ac_no)
-           LEFT JOIN districts d ON d.district_code = a.district_code
-           WHERE c.flag IN ('true', '1', 'yes', 'problem', 'substantive')
-             AND ($1::text IS NULL OR lower(d.state_name) = lower($1))
-             AND ($2::text IS NULL OR d.district_code::text = $2)
-             AND ($3::text IS NULL OR COALESCE(c.ac_no, ss.ac_no)::text = $3)
-             AND ($4::text <> 'village' OR (
-                 COALESCE(array_length($5::bigint[], 1), 0) > 0
-                 AND COALESCE(c.village_id, ss.village_id) = ANY($5::bigint[])
-             ))
-           ORDER BY c.created_at DESC, c.cid DESC
-           LIMIT 100""",
-        state_name,
-        district_code,
-        ac_no,
-        level,
-        effective_village_ids,
-    )
-    scoped_issues = [
-        {
-            "report_id": r["cid"],
-            "occurred_at": r["created_at"].isoformat() if r["created_at"] else None,
-            "summary": r["summary"],
-            "category": r["category"],
-            "feedback": r["feedback"],
-            "ac_no": str(r["ac_no"]) if r["ac_no"] is not None else None,
-            "ac_name": r["ac_name"],
-            "village_id": r["village_id"],
-            "village_name": r["village_name"],
-            "contact_name": r["contact_name"],
-            "contact_phone": r["contact_phone"],
-        }
-        for r in scoped_issues_rows
-    ]
+    scoped_issues: list[dict[str, Any]] = []
+    if not summary_only:
+        scoped_issues_rows = await fetch_all(session,
+            """SELECT c.cid, c.created_at, c.summary, c.category, c.feedback,
+                      COALESCE(c.ac_no, ss.ac_no) AS ac_no,
+                      COALESCE(c.village_id, ss.village_id) AS village_id,
+                      a.name AS ac_name,
+                      COALESCE(v.name, 'Village ' || COALESCE(c.village_id, ss.village_id)) AS village_name,
+                      ss.name AS contact_name,
+                      ss.phone AS contact_phone
+               FROM public."call" c
+               LEFT JOIN sampark_sutra ss ON ss.sid = c.sid
+               LEFT JOIN villages v ON v.village_id = COALESCE(c.village_id, ss.village_id)
+               LEFT JOIN ac a ON a.ac_no = COALESCE(c.ac_no, ss.ac_no)
+               LEFT JOIN districts d ON d.district_code = a.district_code
+               WHERE c.flag IN ('true', '1', 'yes', 'problem', 'substantive')
+                 AND ($1::text IS NULL OR lower(d.state_name) = lower($1))
+                 AND ($2::text IS NULL OR d.district_code::text = $2)
+                 AND ($3::text IS NULL OR COALESCE(c.ac_no, ss.ac_no)::text = $3)
+                 AND ($4::text <> 'village' OR (
+                     COALESCE(array_length($5::bigint[], 1), 0) > 0
+                     AND COALESCE(c.village_id, ss.village_id) = ANY($5::bigint[])
+                 ))
+               ORDER BY c.created_at DESC, c.cid DESC
+               LIMIT 100""",
+            state_name,
+            district_code,
+            ac_no,
+            level,
+            effective_village_ids,
+        )
+        scoped_issues = [
+            {
+                "report_id": r["cid"],
+                "occurred_at": r["created_at"].isoformat() if r["created_at"] else None,
+                "summary": r["summary"],
+                "category": r["category"],
+                "feedback": r["feedback"],
+                "ac_no": str(r["ac_no"]) if r["ac_no"] is not None else None,
+                "ac_name": r["ac_name"],
+                "village_id": r["village_id"],
+                "village_name": r["village_name"],
+                "contact_name": r["contact_name"],
+                "contact_phone": r["contact_phone"],
+            }
+            for r in scoped_issues_rows
+        ]
 
     if row is None:
         return {
@@ -1042,7 +1045,7 @@ async def poll_results(
         }
 
     total_votes = row["votes_polled"] or 0
-    party_available = await _party_votes_loaded(session)
+    party_available = False if summary_only else await _party_votes_loaded(session)
     party_totals = _empty_party_map()
     if party_available:
         # Scope party totals to the same geography used for turnout.
@@ -1386,6 +1389,7 @@ async def calling_stats(
     ac_no: str | None = None,
     village_id: int | None = None,
     district_code: str | None = None,
+    include_feeds: bool = True,
 ) -> dict[str, Any]:
     """Return comprehensive calling telephony metrics, category breakdown, daily trends, and recent calls."""
     if session is None:
@@ -1433,6 +1437,27 @@ async def calling_stats(
                 "villages_covered": filtered_row["villages_covered"],
                 "unique_contacts_called": filtered_row["unique_contacts_called"],
             }
+
+    if not include_feeds:
+        total_c = overall["total_calls"] if overall else 0
+        issues_c = overall["issues_reported"] if overall else 0
+        return {
+            "overall": {
+                "total_calls": total_c,
+                "issues_reported": issues_c,
+                "clear_calls": overall["clear_calls"] if overall else 0,
+                "issue_rate_percent": round(100.0 * issues_c / total_c, 1) if total_c > 0 else 0.0,
+                "acs_covered": overall["acs_covered"] if overall else 0,
+                "villages_covered": overall["villages_covered"] if overall else 0,
+                "unique_contacts_called": overall["unique_contacts_called"] if overall else 0,
+            },
+            "filtered": filtered,
+            "categories": [],
+            "daily_trends": [],
+            "ac_breakdown": [],
+            "recent_calls": [],
+            "issues": [],
+        }
 
     # Category distribution
     categories = await fetch_all(session,

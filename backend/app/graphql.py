@@ -106,10 +106,19 @@ class Query:
         level: str = "state",
         election_year: int | None = None,
         village_ids: list[int] | None = None,
+        summary_only: bool = False,
     ) -> JSON:
         return await _with_session(
-            info, data.poll_results, state, district_code, ac_no, village_id, level, election_year,
+            info,
+            data.poll_results,
+            state,
+            district_code,
+            ac_no,
+            village_id,
+            level,
+            election_year,
             village_ids,
+            summary_only,
         )
 
     @strawberry.field
@@ -143,8 +152,11 @@ class Query:
         ac_no: str | None = None,
         village_id: int | None = None,
         district_code: str | None = None,
+        include_feeds: bool = True,
     ) -> JSON:
-        return await _with_session(info, data.calling_stats, ac_no, village_id, district_code)
+        return await _with_session(
+            info, data.calling_stats, ac_no, village_id, district_code, include_feeds
+        )
 
 
 schema = strawberry.Schema(query=Query)

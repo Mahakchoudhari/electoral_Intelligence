@@ -122,7 +122,27 @@ Do **not** auto-deploy from this document. After a deliberate Railway deploy to 
 | Settings | Capabilities only; no secrets or demo latency prefs |
 | Audit log | Mutations that succeed write `root_admin_audit_logs` |
 
-## 6. Explicit Non-Actions
+## 6. Analytics Overview troubleshooting (development)
+
+| Symptom | Likely cause | Fix |
+|---------|----------------|-----|
+| KPI cards stuck on `…`, chip shows `0 Constituencies` | Combined GraphQL query waiting on slow resolvers (`callingStats` feeds, `districts` enrichment), not missing `VITE_*` | Redeploy **Analytics Backend** + **Frontend** from `development` after the landing-dashboard split; confirm browser Network shows `InitialLandingSummary` returning 200 |
+| Config error screen on load | `VITE_API_URL` / `VITE_CALLER_API_URL` absent at **Docker build** | Set Railway Frontend variables, then **rebuild** (not just restart) |
+| GraphQL `401` / redirect to login | Expired portal JWT | Sign in again at `/login` |
+| GraphQL `403` | User lacks `analytics` + `admin` portal role | Fix user portals in Root Admin |
+| CORS blocked in browser console | `FRONTEND_ORIGINS` missing deployed frontend origin | Set `FRONTEND_ORIGINS=https://<your-frontend>.up.railway.app` on Analytics Backend (no trailing slash), redeploy backend |
+
+Verified public endpoints (replace hostnames with your Railway URLs):
+
+```bash
+curl -fsS "https://<frontend>/health"
+curl -fsS "https://<analytics-backend>/health"
+curl -sS -o /dev/null -w "%{http_code}\n" -X POST "https://<analytics-backend>/graphql" \
+  -H "Origin: https://<frontend>" -H "Content-Type: application/json" \
+  --data '{"query":"{ __typename }"}'   # expect 401 without Bearer token
+```
+
+## 7. Explicit Non-Actions
 
 - No automatic Alembic / schema DDL on container start.
 - No deploy to FINAL_PROD from this guide.
