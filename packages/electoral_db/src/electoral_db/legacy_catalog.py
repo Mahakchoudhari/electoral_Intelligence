@@ -118,10 +118,16 @@ POLLING_STATIONS_TABLE = sa.Table('polling_stations', metadata,
     sa.PrimaryKeyConstraint('ps_id', name='polling_stations_pkey'),
     sa.ForeignKeyConstraint(['ac_no'], ['ac.ac_no'], name='polling_stations_ac_no_fkey', ),
     sa.ForeignKeyConstraint(['village_id'], ['villages.village_id'], name='polling_stations_village_id_fkey', ),
-    sa.UniqueConstraint('ac_no', 'name', name='uq_polling_station_ac_name'),
 )
 sa.Index('idx_stations_ac', POLLING_STATIONS_TABLE.c['ac_no'], unique=False)
 sa.Index('idx_stations_village', POLLING_STATIONS_TABLE.c['village_id'], unique=False)
+sa.Index(
+    'idx_polling_stations_ac_village_norm_name',
+    POLLING_STATIONS_TABLE.c['ac_no'],
+    POLLING_STATIONS_TABLE.c['village_id'],
+    sa.func.lower(sa.func.btrim(POLLING_STATIONS_TABLE.c['name'])),
+    unique=False,
+)
 
 STAGING_ELECTION_CSV_TABLE = sa.Table('staging_election_csv', metadata,
     sa.Column('staging_id', BIGINT(), sa.Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=9223372036854775807, cache=1, cycle=False), nullable=False),

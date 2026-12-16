@@ -126,7 +126,10 @@ async def scan_ac(session, *, ac_no: int, include_all: bool = False, after_ps_id
             continue
 
         parsed = parse_compound_name(station_name=parse_blob, village_name=village_name)
-        locality_token = locality_tail_hint(repair.get("decoded_unicode"), parsed.locality_name)
+        locality_token = locality_tail_hint(
+            repair.get("decoded_unicode") or parsed.station_name or parse_blob,
+            parsed.locality_name,
+        )
         village_resolution = None if include_all else await resolve_locality(
             session,
             ac_no=int(row["ac_no"]),
@@ -219,7 +222,10 @@ async def _finding_for_station_row(
     station_village_id = int(row["village_id"]) if row.get("village_id") is not None else None
 
     parsed = parse_compound_name(station_name=parse_blob, village_name=village_name)
-    locality_token = locality_tail_hint(repair.get("decoded_unicode"), parsed.locality_name)
+    locality_token = locality_tail_hint(
+        repair.get("decoded_unicode") or parsed.station_name or parse_blob,
+        parsed.locality_name,
+    )
     village_resolution = await resolve_locality(
         session,
         ac_no=int(row["ac_no"]),

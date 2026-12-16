@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..polling_identity import defaults as correction_defaults
 
 from .contracts import (
     AI_PROPOSED_ACTIONS,
@@ -180,9 +181,9 @@ class AiConfig:
         enabled = os.getenv("GIS_AI_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
         fallback = os.getenv("GIS_AI_FALLBACK_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
         timeout = max(3.0, min(120.0, float(os.getenv("GIS_AI_TIMEOUT_SECONDS", "25") or "25")))
-        concurrency = max(1, min(16, int(os.getenv("GIS_AI_MAX_CONCURRENCY", "3") or "3")))
+        concurrency = max(1, min(16, int(os.getenv("GIS_AI_MAX_CONCURRENCY", str(correction_defaults.MAX_CONCURRENCY)) or correction_defaults.MAX_CONCURRENCY)))
         max_out_tokens = max(256, min(8192, int(os.getenv("GIS_AI_MAX_OUTPUT_TOKENS", "1200") or "1200")))
-        max_prompt_chars = max(2000, min(60000, int(os.getenv("GIS_AI_MAX_PROMPT_CHARS", "18000") or "18000")))
+        max_prompt_chars = max(2000, min(60000, int(os.getenv("GIS_AI_MAX_PROMPT_CHARS", str(correction_defaults.MAX_PROMPT_CHARS)) or correction_defaults.MAX_PROMPT_CHARS)))
         return cls(
             enabled=enabled,
             mode=mode,
@@ -208,6 +209,7 @@ class AiConfig:
             "default_provider": self.default_provider,
             "timeout_seconds": self.timeout_seconds,
             "max_concurrency": self.max_concurrency,
+            "max_prompt_chars": self.max_prompt_chars,
             "fallback_enabled": self.fallback_enabled,
             "providers": {
                 "gemini": {

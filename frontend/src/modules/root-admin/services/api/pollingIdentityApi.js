@@ -14,11 +14,13 @@ const query = (params = {}) =>
 export const getPollingIdentityConfig = () => rootAdminRequest(`${base}/config`);
 export const scanPollingIdentityAc = (acNo) =>
   rootAdminRequest(`${base}/scan/${encodeURIComponent(acNo)}`);
+export const getIdentityStationCount = (acNo) =>
+  rootAdminRequest(`${base}/ac/${encodeURIComponent(acNo)}/station-count`);
 
 export const submitIdentityJob = (body) => post("/jobs", body);
 export const listIdentityJobs = (params) => rootAdminRequest(`${base}/jobs?${query(params)}`);
 export const getIdentityJob = (id) => rootAdminRequest(`${base}/jobs/${encodeURIComponent(id)}`);
-export const resumeIdentityJob = (id) => post(`/jobs/${encodeURIComponent(id)}/resume`, {});
+export const resumeIdentityJob = (id, body = {}) => post(`/jobs/${encodeURIComponent(id)}/resume`, body);
 export const editIdentityProposal = (id, body) => rootAdminRequest(`${base}/proposals/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
 export const cancelIdentityJob = (id) => post(`/jobs/${encodeURIComponent(id)}/cancel`, {});
 

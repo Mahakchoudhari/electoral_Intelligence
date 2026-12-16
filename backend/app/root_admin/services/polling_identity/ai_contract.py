@@ -12,8 +12,8 @@ Interpret English, Hindi, Romanised Hindi, mixed-language text, spelling mistake
 Preserve actual source identity. Correct spelling and formatting without inventing information.
 Use supplied decoded Unicode as evidence, verify it against the raw source and flag doubtful repairs. Do not guess an undecodable name.
 Provide corrected Hindi when supported and consistent Roman-script names. Translate generic building descriptions where appropriate; transliterate rather than blindly translate proper nouns, villages, schools and institutions.
-Expand abbreviations only when supported. Preserve meaningful geographical qualifiers needed to distinguish institutions.
-Separate building identity from room/subunit identity. Extract localities only from source evidence.
+Expand abbreviations only when supported. Preserve meaningful village and geographical qualifiers in station_name (for example, 'UCCHA PRATHMIK VIDHALAY TIDAULI KAMRA NO 2' -> station_name='UCCHA PRATHMIK VIDHALAY TIDAULI', booth_name='ROOM NO 2', locality_name='TIDAULI').
+Remove room/subunit tokens (such as ROOM NO, KAMRA, KAKSH, wing/part) from station_name into booth_name without unnecessarily removing geographical identity. Extract localities only from source evidence.
 The currently linked village is an unverified association, never authoritative evidence.
 Never copy official ECI booth numbers into booth_name. Never invent rooms, IDs, coordinates, geometry, SQL, villages or unsupported geographical associations.
 If uncertain return null with action=unknown and explain. Null does not mean removal.

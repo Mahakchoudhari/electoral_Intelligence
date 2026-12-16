@@ -42,6 +42,26 @@ class ContractTests(unittest.TestCase):
 
 
 class BatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_full_ai_reports_provider_usage(self):
+        from app.root_admin.services.polling_identity.job_runner import resolve_finding_with_ai
+        from app.root_admin.services.polling_identity.ai import IdentityParseOutput
+        provider_result = AiCallResult(provider="openai", model="gpt-6-luna", ok=True,
+            parsed=IdentityParseOutput(station_name="SCHOOL", booth_name=None, locality_name=None,
+                locality_type=None, confidence=.9, rationale="Source is readable."),
+            prompt_tokens=1000, completion_tokens=1000, total_tokens=2000,
+            estimated_cost_usd=.0006)
+        factory = AsyncMock()
+        factory.invoke_with_retry.return_value = provider_result
+        observed = []
+        with patch("app.root_admin.services.polling_identity.ai.AiConfig.from_env",
+                   return_value=replace(AiConfig.from_env(), enabled=True)):
+            parsed = await resolve_finding_with_ai(finding(1), ai_mode="full_ai",
+                ai_provider="openai", ai_model="gpt-6-luna", factory=factory,
+                on_result=observed.append)
+        self.assertEqual(parsed.station_name, "SCHOOL")
+        self.assertEqual(observed[0].estimated_cost_usd, .0006)
+        self.assertEqual(observed[0].total_tokens, 2000)
+
     async def test_gpt_6_luna_structured_request_and_spending_reservation(self):
         self.assertEqual(estimate_cost_usd("gpt-6-luna", 1000, 1000), 0.0006)
         output = {"results": [result("1:1")]}

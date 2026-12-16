@@ -16,6 +16,7 @@ from sqlalchemy import text as sa_text
 from .ai import parse_with_ai
 from ..gis_integrity.ai_providers import AiProviderFactory
 from .ai_batch import BatchInterpreter, ProviderPaused, BudgetExceeded
+from . import defaults as correction_defaults
 from .ai_contract import PROMPT_VERSION
 from .ai_proposals import draft_ai_proposals
 from .audit import scan_ac
@@ -35,6 +36,7 @@ from .corrections import (
     count_proposals_for_apply,
     insert_draft_proposal,
 )
+from .duplicate_validation import evaluate_station_name_duplicate
 from .parser import normalize_token, parse_compound_name
 from .text_keys import match_key
 from app.job_infra.live_events import publish_job_event
@@ -72,17 +74,68 @@ async def _booths_for_station(session, ps_id: int) -> list[dict[str, Any]]:
     return [dict(r) for r in found]
 
 
-async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int) -> dict[str, Any] | None:
-    return await one(
+async def _draft_station_name_proposal(
+    session,
+    *,
+    job_id: UUID,
+    ac_no: int,
+    ps_id: int,
+    village_id: int | None,
+    before_name: str,
+    after_name: str,
+    created_by: int,
+    confidence: float,
+    source: str,
+    evidence: dict[str, Any],
+    reason: str,
+    village_resolution: dict[str, Any] | None = None,
+    preview_extra: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Evaluate village-aware duplicates and insert a normalize_station_name draft."""
+    cleaned_after = after_name.strip()
+    dup = await evaluate_station_name_duplicate(
         session,
-        """
-        SELECT ps_id, name FROM public.polling_stations
-        WHERE ac_no = :ac AND name = :name AND ps_id <> :pid
-        LIMIT 1
-        """,
-        ac=ac_no,
-        name=name,
-        pid=exclude_ps_id,
+        ac_no=ac_no,
+        ps_id=ps_id,
+        proposed_name=cleaned_after,
+        village_resolution=village_resolution,
+    )
+    prop_evidence = {
+        **evidence,
+        "duplicate_evaluation": dup.as_evidence(),
+    }
+    if dup.needs_investigation:
+        prop_evidence["needs_review"] = True
+        if dup.blocking_matches:
+            prop_evidence["collision"] = serialize_safe(dup.blocking_matches[0])
+    preview = {
+        "before_station_name": before_name,
+        "after_station_name": cleaned_after,
+        **(preview_extra or {}),
+        "collision_ps_id": dup.primary_collision_ps_id,
+        "conflict": dup.has_blocking_conflict,
+        "requires_investigation": dup.needs_investigation,
+        "duplicate_status": dup.status,
+    }
+    prop_conf = min(float(confidence), 0.55) if dup.needs_investigation else float(confidence)
+    prop_reason = (
+        f"{dup.blocking_message} {reason}".strip()
+        if dup.needs_investigation and dup.blocking_message
+        else reason
+    )
+    return await insert_draft_proposal(
+        session,
+        job_id=job_id,
+        ac_no=ac_no,
+        kind="normalize_station_name",
+        created_by=created_by,
+        confidence=prop_conf,
+        source=source,
+        evidence=prop_evidence,
+        preview=preview,
+        reason=prop_reason[:2000],
+        ps_id=ps_id,
+        village_id=village_id,
     )
 
 
@@ -104,6 +157,7 @@ async def resolve_finding_with_ai(
     ai_provider: str | None,
     ai_model: str | None,
     factory=None,
+    on_result=None,
 ) -> Any | None:
     """Call Gemini/OpenAI outside any DB transaction (Neon idle-in-txn timeout is 5min)."""
     if not _finding_needs_ai(finding, ai_mode):
@@ -121,6 +175,7 @@ async def resolve_finding_with_ai(
         ac_no=finding.get("ac_no"),
         provider=ai_provider,
         model=ai_model,
+        on_result=on_result,
     )
 
 
@@ -215,31 +270,27 @@ async def draft_proposals_for_finding(
         else ((repair.get("decoded_unicode") or "").strip() if repair.get("verified_decode") else "")
     )
     if decoded_name and match_key(decoded_name) != match_key(original):
-        clash = await _name_collision(session, ac_no=ac_no, name=decoded_name, exclude_ps_id=ps_id)
-        preview = {
-            "before_station_name": original,
-            "after_station_name": decoded_name,
-            "encoding_type": repair.get("encoding_type"),
-            "decoded_unicode": decoded_name,
-            "roman": repair.get("roman"),
-            "match_method": repair.get("strategy"),
-            "collision_ps_id": int(clash["ps_id"]) if clash else None,
-            "conflict": bool(clash),
-        }
         decode_conf = float(repair.get("encoding_confidence") or 0.7)
-        prop = await insert_draft_proposal(
+        prop = await _draft_station_name_proposal(
             session,
             job_id=job_id,
             ac_no=ac_no,
-            kind="normalize_station_name",
-            created_by=created_by,
-            confidence=min(decode_conf, 0.55) if clash else decode_conf,
-            source="script_decode",
-            evidence=evidence,
-            preview=preview,
-            reason=f"Verified script decode ({repair.get('strategy')})."[:2000],
             ps_id=ps_id,
             village_id=finding.get("village_id"),
+            before_name=original,
+            after_name=decoded_name,
+            created_by=created_by,
+            confidence=decode_conf,
+            source="script_decode",
+            evidence=evidence,
+            reason=f"Verified script decode ({repair.get('strategy')}).",
+            village_resolution=finding.get("village_resolution"),
+            preview_extra={
+                "encoding_type": repair.get("encoding_type"),
+                "decoded_unicode": decoded_name,
+                "roman": repair.get("roman"),
+                "match_method": repair.get("strategy"),
+            },
         )
         if prop:
             created.append(prop)
@@ -251,29 +302,25 @@ async def draft_proposals_for_finding(
         and parsed_building
         and match_key(parsed_building) != match_key(original)
     ):
-        clash = await _name_collision(session, ac_no=ac_no, name=parsed_building, exclude_ps_id=ps_id)
-        preview = {
-            "before_station_name": original,
-            "after_station_name": parsed_building,
-            "encoding_type": enc,
-            "decoded_unicode": repair.get("decoded_unicode"),
-            "roman": repair.get("roman"),
-            "collision_ps_id": int(clash["ps_id"]) if clash else None,
-            "conflict": bool(clash),
-        }
-        prop = await insert_draft_proposal(
+        prop = await _draft_station_name_proposal(
             session,
             job_id=job_id,
             ac_no=ac_no,
-            kind="normalize_station_name",
+            ps_id=ps_id,
+            village_id=finding.get("village_id"),
+            before_name=original,
+            after_name=parsed_building,
             created_by=created_by,
             confidence=max(conf, 0.75),
             source="script_decode",
             evidence=evidence,
-            preview=preview,
-            reason="Hindi/Devanagari compound split — building name only."[:2000],
-            ps_id=ps_id,
-            village_id=finding.get("village_id"),
+            reason="Hindi/Devanagari compound split — building name only.",
+            village_resolution=finding.get("village_resolution"),
+            preview_extra={
+                "encoding_type": enc,
+                "decoded_unicode": repair.get("decoded_unicode"),
+                "roman": repair.get("roman"),
+            },
         )
         if prop:
             created.append(prop)
@@ -281,43 +328,21 @@ async def draft_proposals_for_finding(
     if station_name and match_key(station_name) != match_key(original) and (
         not decoded_name or match_key(station_name) != match_key(decoded_name)
     ):
-        clash = await _name_collision(session, ac_no=ac_no, name=station_name.strip(), exclude_ps_id=ps_id)
-        preview = {
-            "before_station_name": original,
-            "after_station_name": station_name.strip(),
-            "collision_ps_id": int(clash["ps_id"]) if clash else None,
-        }
-        if clash:
-            # Keep as draft with collision flag — human decides; do not invent merge apply in v1
-            prop = await insert_draft_proposal(
-                session,
-                job_id=job_id,
-                ac_no=ac_no,
-                kind="normalize_station_name",
-                created_by=created_by,
-                confidence=min(conf, 0.55),
-                source=source,
-                evidence={**evidence, "collision": serialize_safe(clash)},
-                preview=preview,
-                reason=f"Name collision with ps_id={clash['ps_id']}; human review required. {rationale}"[:2000],
-                ps_id=ps_id,
-                village_id=finding.get("village_id"),
-            )
-        else:
-            prop = await insert_draft_proposal(
-                session,
-                job_id=job_id,
-                ac_no=ac_no,
-                kind="normalize_station_name",
-                created_by=created_by,
-                confidence=conf,
-                source=source,
-                evidence=evidence,
-                preview=preview,
-                reason=rationale[:2000],
-                ps_id=ps_id,
-                village_id=finding.get("village_id"),
-            )
+        prop = await _draft_station_name_proposal(
+            session,
+            job_id=job_id,
+            ac_no=ac_no,
+            ps_id=ps_id,
+            village_id=finding.get("village_id"),
+            before_name=original,
+            after_name=station_name.strip(),
+            created_by=created_by,
+            confidence=conf,
+            source=source,
+            evidence=evidence,
+            reason=rationale,
+            village_resolution=finding.get("village_resolution"),
+        )
         if prop:
             created.append(prop)
 
@@ -883,12 +908,13 @@ async def _execute_claimed_job(
                 )
                 ac_targets = [int(r["ac_no"]) for r in ac_rows]
         # Retain drafts and durable per-record checkpoints after a lease recovery.
-        ai_first = payload.get("processing_mode") in ("ai_first", "deep_ai")
+        ai_first = payload.get("processing_mode") in ("ai_first", "deep_ai", "adaptive_ai")
         interpreter = BatchInterpreter(ai_factory, provider=ai_provider, model=ai_model, cache=ai_cache,
-            batch_size=int(payload.get("batch_size", 20)),
-            max_tokens=int(payload.get("max_tokens", 1000000)),
-            max_cost_usd=float(payload.get("max_cost_usd", 5)),
-            deadline_seconds=int(payload.get("deadline_seconds", 3600)))
+            job_id=job_id,
+            batch_size=min(int(payload.get("batch_size", correction_defaults.MAX_BATCH_SIZE)), correction_defaults.MAX_BATCH_SIZE) if payload.get("processing_mode") == "adaptive_ai" else int(payload.get("batch_size", correction_defaults.MAX_BATCH_SIZE)),
+            max_tokens=int(payload.get("max_tokens", correction_defaults.MAX_TOKENS)),
+            max_cost_usd=float(payload.get("max_cost_usd", correction_defaults.MAX_COST_USD)),
+            deadline_seconds=int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)))
         interpreter.metrics.update(payload.get("ai_metrics") or {})
         if job.get("started_at"):
             started = job["started_at"]
@@ -896,7 +922,7 @@ async def _execute_claimed_job(
                 started = datetime.fromisoformat(started)
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
-            remaining = int(payload.get("deadline_seconds", 3600)) - (datetime.now(timezone.utc)-started).total_seconds()
+            remaining = int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)) - (datetime.now(timezone.utc)-started).total_seconds()
             interpreter.deadline = time.monotonic() + max(0, remaining)
         async def persist_usage(metrics):
             async with _identity_db_session(runtime, db_sem) as session:
@@ -918,10 +944,14 @@ async def _execute_claimed_job(
         interpreter.persist_results = persist_results
         cursors = dict(payload.get("ai_cursor") or {})
         processed = int(payload.get("processed_records", 0))
+        drafted_total = int(payload.get("proposals_drafted", 0))
         if payload.get("prompt_version") not in (None, PROMPT_VERSION):
             checkpoints, cursors, processed = {}, {}, 0
         async with _identity_db_session(runtime, db_sem) as session:
             findings_total = int(await session.scalar(sa_text("SELECT count(*) FROM public.polling_stations WHERE ac_no=ANY(:acs)"), {"acs": ac_targets}) or 0)
+            if ai_first:
+                await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence"),
+                    {"jid": job_id, "lease": lease_id, "fence": fencing, "state": json.dumps({"total_records": findings_total})})
         async def finding_pages():
             for ac in ac_targets:
                 after = int(cursors.get(str(ac), 0)) if ai_first else 0
@@ -956,7 +986,7 @@ async def _execute_claimed_job(
                     if missing:
                         await progress_cb(5 + int(40 * processed/max(1, findings_total)), "Interpreting AI batch")
                         resolved.update(await interpreter.interpret(missing, cancel_check=_check_cancel))
-                    if payload.get("processing_mode") == "deep_ai":
+                    if payload.get("processing_mode") in ("deep_ai", "adaptive_ai"):
                         verify = [f for f in batch if (r := resolved.get(context_for(f)["record_id"])) and not (checkpoints.get(context_for(f)["record_id"]) or {}).get("verified") and (r.requires_review or r.overall_confidence < .85 or r.encoding_status in ("uncertain", "unresolved"))]
                         try:
                             for f in verify:
@@ -984,7 +1014,7 @@ async def _execute_claimed_job(
                         batch_results[rid] = value
                         prior = checkpoints.get(rid) or {}
                         checkpoints[rid] = {"key": interpreter.cache_key(context_for(f)), "result": value.model_dump() if value else None,
-                            "provenance": interpreter.provenance.get(rid) or prior.get("provenance", {}), "verified": payload.get("processing_mode") == "deep_ai"}
+                            "provenance": interpreter.provenance.get(rid) or prior.get("provenance", {}), "verified": payload.get("processing_mode") in ("deep_ai", "adaptive_ai")}
                     async with _identity_db_session(runtime, db_sem) as session:
                         changed = await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload = payload || CAST(:state AS jsonb) WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND cancel_requested=false"),
                             {"jid": job_id, "lease": lease_id, "fence": fencing, "state": json.dumps({"ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "prompt_version": PROMPT_VERSION})})
@@ -1002,13 +1032,25 @@ async def _execute_claimed_job(
                         props = await draft_ai_proposals(session, job_id=job_id, finding=finding,
                             output=value, created_by=created_by, village_catalog=village_catalog, provider=provenance.get("provider") or ai_provider or ai_factory.config.default_provider,
                             model=provenance.get("model") or ai_model or (ai_factory.config.gemini_model if (ai_provider or ai_factory.config.default_provider) == "gemini" else ai_factory.config.openai_model))
+                        drafted_total += len(props)
                         cursors[str(ac_no)] = finding["ps_id"]
                         checkpoints.pop(f"{ac_no}:{finding['ps_id']}", None)
                         await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) WHERE job_id=:jid"),
-                            {"jid": job_id, "state": json.dumps({"ai_cursor": cursors, "ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "processed_records": processed+1})})
+                            {"jid": job_id, "state": json.dumps({"ai_cursor": cursors, "ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "processed_records": processed+1, "proposals_drafted": drafted_total})})
                 else:
+                    used_ai = False
+                    def record_ai_usage(result):
+                        nonlocal used_ai
+                        used_ai = True
+                        interpreter.metrics["api_requests"] += 1
+                        interpreter.metrics["provider_requests"] += 1
+                        interpreter.metrics["tokens"] += result.total_tokens
+                        interpreter.metrics["estimated_cost_usd"] += result.estimated_cost_usd or 0
                     ai_out = await resolve_finding_with_ai(
-                        finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model, factory=ai_factory)
+                        finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model,
+                        factory=ai_factory, on_result=record_ai_usage)
+                    if used_ai:
+                        await persist_usage(interpreter.metrics)
                     async with _identity_db_session(runtime, db_sem) as session:
                         props = await draft_proposals_for_finding(session, job_id=job_id, finding=finding,
                             created_by=created_by, ai_mode=ai_mode, ai_provider=ai_provider,
@@ -1080,6 +1122,8 @@ async def _execute_claimed_job(
     except BudgetExceeded as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.fail_or_retry(session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, error=str(exc), retryable=False)
+            if "spending budget limit reached" in str(exc):
+                await session.execute(sa_text("UPDATE public.polling_identity_jobs SET phase='Paused — spending budget limit reached' WHERE job_id=:jid AND status='failed'"), {"jid": job_id})
     except JobCancelledError as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.mark_cancelled(

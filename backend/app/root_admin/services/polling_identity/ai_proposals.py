@@ -4,6 +4,7 @@ from __future__ import annotations
 from .ai_contract import PROMPT_VERSION
 from .common import rows
 from .corrections import insert_draft_proposal
+from .duplicate_validation import evaluate_station_name_duplicate
 from .text_keys import match_key
 
 
@@ -23,10 +24,11 @@ async def draft_ai_proposals(session, *, job_id, finding, output, created_by, pr
     }
     proposals = []
 
-    async def add(kind, preview, confidence=0.0, *, booth_id=None, village_id=None, review=False):
+    async def add(kind, preview, confidence=0.0, *, booth_id=None, village_id=None, review=False, extra_evidence=None):
+        prop_evidence = {**evidence, **(extra_evidence or {}), "needs_review": evidence["needs_review"] or review}
         prop = await insert_draft_proposal(session, job_id=job_id, ac_no=ac_no, kind=kind,
             created_by=created_by, confidence=confidence, source="ai",
-            evidence={**evidence, "needs_review": evidence["needs_review"] or review},
+            evidence=prop_evidence,
             preview=preview, reason=output.rationale if output else "AI interpretation failed; manual investigation required.",
             ps_id=ps_id, booth_id=booth_id, village_id=village_id)
         if prop:
@@ -38,12 +40,30 @@ async def draft_ai_proposals(session, *, job_id, finding, output, created_by, pr
 
     station = output.station_name
     if station.action == "set" and station.value.strip() != finding["station_name"]:
-        clash = await rows(session, "SELECT ps_id FROM public.polling_stations WHERE ac_no=:ac AND lower(trim(name))=lower(trim(:name)) AND ps_id<>:pid LIMIT 1",
-            ac=ac_no, name=station.value.strip(), pid=ps_id)
-        await add("normalize_station_name", {"before_station_name": finding["station_name"],
-            "after_station_name": station.value.strip(), "decoded_unicode": (finding.get("script_repair") or {}).get("decoded_unicode"),
-            "conflict": bool(clash), "collision_ps_id": clash[0]["ps_id"] if clash else None},
-            station.confidence, review=bool(clash) or station.confidence < .75)
+        proposed_station = station.value.strip()
+        dup = await evaluate_station_name_duplicate(
+            session,
+            ac_no=ac_no,
+            ps_id=ps_id,
+            proposed_name=proposed_station,
+            village_resolution=finding.get("village_resolution"),
+        )
+        station_conf = min(station.confidence, 0.55) if dup.needs_investigation else station.confidence
+        await add(
+            "normalize_station_name",
+            {
+                "before_station_name": finding["station_name"],
+                "after_station_name": proposed_station,
+                "decoded_unicode": (finding.get("script_repair") or {}).get("decoded_unicode"),
+                "conflict": dup.has_blocking_conflict,
+                "collision_ps_id": dup.primary_collision_ps_id,
+                "requires_investigation": dup.needs_investigation,
+                "duplicate_status": dup.status,
+            },
+            station_conf,
+            review=dup.needs_investigation or station.confidence < .75,
+            extra_evidence={"duplicate_evaluation": dup.as_evidence()},
+        )
 
     room = output.booth_name
     booths = finding.get("booths") or []

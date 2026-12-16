@@ -34,6 +34,33 @@ class ApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(enqueue.call_args.kwargs["ai_mode"], stored)
             self.assertEqual(enqueue.call_args.kwargs["payload"]["processing_mode"], mode)
 
+    async def test_default_job_is_budgeted_adaptive_openai(self):
+        enqueue = AsyncMock(return_value={"job_id": str(uuid4()), "status": "queued"})
+        with patch.object(routes, "ensure_schema", AsyncMock()), patch.object(routes._queue, "enqueue", enqueue), patch.object(routes, "notify_outbox_relay"):
+            response = await self.client.post("/polling-identity/jobs", json={"ac_no": 7})
+        self.assertEqual(response.status_code, 202, response.text)
+        submitted = enqueue.call_args.kwargs
+        self.assertEqual(submitted["ai_mode"], "full_ai")
+        self.assertEqual(submitted["ai_provider"], "openai")
+        self.assertEqual(submitted["ai_model"], "gpt-6-luna")
+        self.assertEqual(submitted["payload"]["processing_mode"], "adaptive_ai")
+        self.assertEqual(submitted["payload"]["batch_size"], 20)
+        self.assertEqual(submitted["payload"]["max_cost_usd"], 0.5)
+        config = await self.client.get("/polling-identity/config")
+        self.assertEqual(config.json()["correction_defaults"]["max_cost_usd"], 0.5)
+
+    async def test_budget_paused_job_requires_increased_limit_to_resume(self):
+        job_id = uuid4()
+        current = {"job_id": job_id, "status": "failed", "phase": "Paused — spending budget limit reached",
+                   "payload": {"processing_mode": "adaptive_ai", "max_cost_usd": 0.5}, "ac_no": 7}
+        updated = {**current, "status": "queued", "dispatch_generation": 2,
+                   "payload": {**current["payload"], "max_cost_usd": 1.0}}
+        with patch.object(routes, "ensure_schema", AsyncMock()), patch.object(routes, "one", AsyncMock(side_effect=[current, current, updated])), patch.object(routes, "notify_outbox_relay"), patch("app.job_infra.queue_hooks.on_job_enqueued", AsyncMock()), patch("app.root_admin.services.audit.record_admin_audit", AsyncMock()):
+            blocked = await self.client.post(f"/polling-identity/jobs/{job_id}/resume", json={})
+            allowed = await self.client.post(f"/polling-identity/jobs/{job_id}/resume", json={"max_cost_usd": 1.0})
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(allowed.status_code, 202, allowed.text)
+
     async def test_invalid_limits_and_unknown_fields_rejected(self):
         for extra in ({"batch_size": 51}, {"max_cost_usd": 0}, {"unexpected": 1}):
             response = await self.client.post("/polling-identity/jobs", json={"ac_no": 11, **extra})

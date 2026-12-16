@@ -12,6 +12,11 @@ from sqlalchemy.exc import IntegrityError
 from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 
 from ..audit import record_admin_audit
+from .duplicate_validation import (
+    evaluate_station_name_duplicate,
+    is_ac_name_unique_violation,
+    is_investigation_conflict_detail,
+)
 from .proposal_identity import (
     ACTIVE_STATUSES,
     correction_identity,
@@ -48,22 +53,37 @@ async def edit_draft(session, *, proposal_id, value, reason, actor):
     if not await _source_state_matches_preview(session, kind=row["kind"], ps_id=row.get("ps_id"),
         booth_id=row.get("booth_id"), village_id=row.get("village_id"), preview=preview):
         raise HTTPException(409, "Source changed; rescan before editing")
+    evidence = dict(row.get("evidence") or {})
     if row["kind"] == "normalize_station_name":
-        clash = await one(session, "SELECT ps_id FROM public.polling_stations WHERE ac_no=:ac AND lower(trim(name))=lower(trim(:value)) AND ps_id<>:ps LIMIT 1", ac=row["ac_no"], value=value, ps=row["ps_id"])
-        if clash:
-            raise HTTPException(409, "Another station already uses this name")
-        preview.update(after_station_name=value, conflict=False, collision_ps_id=None)
+        dup = await evaluate_station_name_duplicate(
+            session,
+            ac_no=int(row["ac_no"]),
+            ps_id=int(row["ps_id"]),
+            proposed_name=value,
+            village_resolution=evidence.get("village_resolution") if isinstance(evidence, dict) else None,
+        )
+        if dup.has_blocking_conflict:
+            raise HTTPException(409, dup.blocking_message or "Potential duplicate requires investigation")
+        preview.update(
+            after_station_name=value,
+            conflict=False,
+            collision_ps_id=None,
+            requires_investigation=dup.needs_investigation,
+            duplicate_status=dup.status,
+        )
+        evidence["duplicate_evaluation"] = dup.as_evidence()
+        edit_needs_review = dup.needs_investigation
     else:
         booth = await one(session, "SELECT booth_no FROM public.election_booths WHERE booth_id=:bid AND ac_no=:ac", bid=row["booth_id"], ac=row["ac_no"])
         if not booth or value == str(booth["booth_no"]):
             raise HTTPException(409, "Room label must differ from the official ECI booth number")
         preview["after_booth_name"] = value
+        edit_needs_review = False
     ident = correction_identity(ac_no=row["ac_no"], kind=row["kind"], ps_id=row.get("ps_id"), booth_id=row.get("booth_id"), village_id=row.get("village_id"), preview=preview)
     peer = await one(session, "SELECT proposal_id FROM public.polling_identity_proposals WHERE correction_identity=:ident AND status IN ('draft','approved') AND proposal_id<>:pid LIMIT 1", ident=ident, pid=proposal_id)
     if peer:
         raise HTTPException(409, "This correction already exists; review the existing proposal")
-    evidence = dict(row.get("evidence") or {})
-    evidence.update(needs_review=False, manually_reviewed=True)
+    evidence.update(needs_review=edit_needs_review, manually_reviewed=True)
     await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(preview=preview,
         evidence=evidence, correction_identity=ident, confidence=1.0, reason=reason))
     await record_admin_audit(session, acting_root_admin=actor, action="POLLING_IDENTITY_MANUAL_EDIT",
@@ -234,6 +254,7 @@ async def _source_state_matches_preview(
     booth_id: int | None,
     village_id: int | None,
     preview: dict[str, Any],
+    lock: bool = True,
 ) -> bool:
     from .proposal_identity import _norm
 
@@ -246,12 +267,13 @@ async def _source_state_matches_preview(
     if not before_expected and before_keys.get(kind) not in preview:
         return True
     # Serialize competing corrections before checking source state, including null room labels.
+    for_update = " FOR UPDATE" if lock else ""
     if kind in ("normalize_station_name", "link_station_locality"):
-        target = await one(session, "SELECT ps_id FROM public.polling_stations WHERE ps_id=:id FOR UPDATE", id=ps_id)
+        target = await one(session, f"SELECT ps_id FROM public.polling_stations WHERE ps_id=:id{for_update}", id=ps_id)
     elif kind in ("set_booth_name", "link_booth_locality"):
-        target = await one(session, "SELECT booth_id FROM public.election_booths WHERE booth_id=:id FOR UPDATE", id=booth_id)
+        target = await one(session, f"SELECT booth_id FROM public.election_booths WHERE booth_id=:id{for_update}", id=booth_id)
     elif kind == "set_locality_type":
-        target = await one(session, "SELECT village_id FROM public.villages WHERE village_id=:id FOR UPDATE", id=village_id)
+        target = await one(session, f"SELECT village_id FROM public.villages WHERE village_id=:id{for_update}", id=village_id)
     else:
         return True
     if not target:
@@ -714,26 +736,35 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(404, f"Station {ps_id} not found on AC {ac_no}")
         if (cur.get("name") or "").strip() == new_name:
             return {"renamed": False, "idempotent": True, "ps_id": ps_id, "name": new_name}
-        clash = await one(
+        ev = proposal.get("evidence") or {}
+        dup = await evaluate_station_name_duplicate(
             session,
-            """
-            SELECT ps_id, name FROM public.polling_stations
-            WHERE ac_no = :ac AND name = :name AND ps_id <> :pid
-            LIMIT 1
-            """,
-            ac=ac_no,
-            name=new_name,
-            pid=ps_id,
+            ac_no=ac_no,
+            ps_id=int(ps_id),
+            proposed_name=new_name,
+            village_resolution=ev.get("village_resolution") if isinstance(ev, dict) else None,
         )
-        if clash:
+        if dup.needs_investigation:
             raise HTTPException(
                 409,
-                f"Station name {new_name!r} already exists on AC {ac_no} as ps_id={clash['ps_id']}",
+                dup.blocking_message
+                or f"Station name {new_name!r} on AC {ac_no} requires manual investigation.",
             )
-        await session.execute(
-            text("UPDATE public.polling_stations SET name = :name WHERE ps_id = :pid AND ac_no = :ac"),
-            {"name": new_name, "pid": ps_id, "ac": ac_no},
-        )
+        try:
+            async with session.begin_nested():
+                await session.execute(
+                    text("UPDATE public.polling_stations SET name = :name WHERE ps_id = :pid AND ac_no = :ac"),
+                    {"name": new_name, "pid": ps_id, "ac": ac_no},
+                )
+        except IntegrityError as exc:
+            if is_ac_name_unique_violation(exc):
+                raise HTTPException(
+                    409,
+                    f"Database constraint uq_polling_station_ac_name (ac_no, name) blocks "
+                    f"cross-village duplicate name {new_name!r} on AC {ac_no}; "
+                    f"schema approval required before applying.",
+                ) from exc
+            raise
         return {"renamed": True, "ps_id": ps_id, "name": new_name}
 
     if kind == "set_booth_name":
@@ -1184,6 +1215,38 @@ async def _reject_apply_conflict(
     )
 
 
+async def _flag_apply_for_investigation(
+    session,
+    *,
+    proposal_id: UUID,
+    detail: str,
+    preview: dict[str, Any] | None,
+    evidence: dict[str, Any] | None,
+) -> None:
+    """Demote potential-duplicate/ambiguous-village proposals to draft review instead of rejecting."""
+    ev = dict(evidence or {})
+    ev["needs_review"] = True
+    prev = dict(preview or {})
+    prev["requires_investigation"] = True
+    if "uq_polling_station_ac_name" in detail.lower():
+        ev["schema_constraint_blocked"] = "uq_polling_station_ac_name"
+    else:
+        prev["conflict"] = True
+    note = f"Needs investigation: {detail}"[:2000]
+    await session.execute(
+        update(P)
+        .where(P.c.proposal_id == proposal_id)
+        .values(
+            status="draft",
+            approved_by=None,
+            approved_at=None,
+            evidence=ev,
+            preview=prev,
+            reason=note,
+        )
+    )
+
+
 async def apply_one_approved_proposal(
     session,
     *,
@@ -1268,6 +1331,21 @@ async def apply_one_approved_proposal(
         if conflict_policy != "reject_and_continue" or exc.status_code not in (400, 409):
             raise
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        if is_investigation_conflict_detail(detail):
+            await _flag_apply_for_investigation(
+                session,
+                proposal_id=pid,
+                detail=detail,
+                preview=prop.get("preview"),
+                evidence=prop.get("evidence"),
+            )
+            return {
+                "proposal_id": str(pid),
+                "status": "draft",
+                "needs_review": True,
+                "skipped": True,
+                "detail": detail,
+            }
         await _reject_apply_conflict(session, proposal_id=pid, actor=actor, detail=detail)
         return {"proposal_id": str(pid), "status": "rejected", "skipped": True, "detail": detail}
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import json
 from typing import Any, Literal
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from ..dependencies import get_database_session, require_root_admin
 from ..services.polling_identity import corrections
 from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
+from ..services.polling_identity import defaults as correction_defaults
 from ..services.polling_identity.audit import scan_ac
 from ..services.polling_identity.ai_retry import assert_retryable_proposal
 
@@ -47,11 +49,11 @@ class JobCreateRequest(BaseModel):
     scope_type: Literal["ac", "district"] = "ac"
     ac_no: int | None = Field(default=None, gt=0, le=2147483647)
     district_code: int | None = Field(default=None, gt=0, le=2147483647)
-    ai_mode: Literal["deterministic", "hybrid", "full_ai", "ai_first", "deep_ai"] = "hybrid"
-    batch_size: int = Field(default=20, ge=1, le=50)
-    max_tokens: int = Field(default=1000000, ge=1000, le=10000000)
-    max_cost_usd: float = Field(default=5.0, gt=0, le=100)
-    deadline_seconds: int = Field(default=3600, ge=30, le=86400)
+    ai_mode: Literal["deterministic", "hybrid", "full_ai", "ai_first", "deep_ai", "adaptive_ai"] = correction_defaults.STRATEGY
+    batch_size: int = Field(default=correction_defaults.MAX_BATCH_SIZE, ge=1, le=50)
+    max_tokens: int = Field(default=correction_defaults.MAX_TOKENS, ge=1000, le=10000000)
+    max_cost_usd: float = Field(default=correction_defaults.MAX_COST_USD, gt=0, le=100)
+    deadline_seconds: int = Field(default=correction_defaults.DEADLINE_SECONDS, ge=30, le=86400)
     ai_provider: Literal["gemini", "openai"] | None = None
     ai_model: str | None = Field(default=None, max_length=120)
     priority: int = Field(default=100, ge=1, le=1000)
@@ -102,6 +104,19 @@ class RejectRequest(BaseModel):
     reason: str = Field(min_length=10, max_length=4000)
 
 
+class RevalidateRejectedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ac_no: int | None = Field(default=None, gt=0, le=2147483647)
+    proposal_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=200)
+    dry_run: bool = True
+    include_conflicted_drafts: bool = False
+    reason: str = Field(
+        default="Revalidate proposals rejected by AC-wide duplicate validation",
+        min_length=10,
+        max_length=4000,
+    )
+
+
 class ApplyAcRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ac_no: int = Field(gt=0, le=2147483647)
@@ -117,9 +132,10 @@ class ApplyAcRequest(BaseModel):
 async def get_config(actor=Depends(require_root_admin)) -> dict[str, Any]:
     return {
         "ai": ai_public_config(),
-        "processing_modes": ["deterministic", "ai_first", "deep_ai", "hybrid", "full_ai"],
-        "recommended_mode": "ai_first",
-        "default_batch_size": 20,
+        "processing_modes": ["adaptive_ai", "deterministic", "ai_first", "deep_ai", "hybrid", "full_ai"],
+        "recommended_mode": correction_defaults.STRATEGY,
+        "default_batch_size": correction_defaults.MAX_BATCH_SIZE,
+        "correction_defaults": correction_defaults.public_defaults(),
         "confirmation": {
             "apply": "APPLY AC {ac_no}",
             "rollback": "ROLLBACK AC {ac_no}",
@@ -151,6 +167,12 @@ async def preview_scan(
     }
 
 
+@router.get("/ac/{ac_no}/station-count")
+async def station_count(ac_no: int, actor=Depends(require_root_admin), session: AsyncSession = Depends(get_database_session)):
+    count = await one(session, "SELECT count(*) AS total_records FROM public.polling_stations WHERE ac_no=:ac", ac=ac_no)
+    return {"ac_no": ac_no, "total_records": int(count["total_records"] or 0)}
+
+
 @router.post("/jobs", status_code=202)
 async def create_job(
     body: JobCreateRequest,
@@ -158,6 +180,8 @@ async def create_job(
     session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
     await ensure_schema(session)
+    selected_provider = body.ai_provider or (correction_defaults.PROVIDER if body.ai_mode == "adaptive_ai" else None)
+    selected_model = body.ai_model or (correction_defaults.MODEL if body.ai_mode == "adaptive_ai" and selected_provider == "openai" else None)
     job = await _queue.enqueue(
         session,
         requested_by=actor_id(actor),
@@ -166,10 +190,11 @@ async def create_job(
         district_code=body.district_code,
         idempotency_key=body.idempotency_key,
         priority=body.priority,
-        ai_mode="full_ai" if body.ai_mode in ("ai_first", "deep_ai") else body.ai_mode,
-        ai_provider=body.ai_provider,
-        ai_model=body.ai_model,
-        payload={"source": "root_admin_ui", "processing_mode": body.ai_mode, "batch_size": body.batch_size,
+        ai_mode="full_ai" if body.ai_mode in ("ai_first", "deep_ai", "adaptive_ai") else body.ai_mode,
+        ai_provider=selected_provider,
+        ai_model=selected_model,
+        payload={"source": "root_admin_ui", "processing_mode": body.ai_mode,
+                 "batch_size": min(body.batch_size, correction_defaults.MAX_BATCH_SIZE) if body.ai_mode == "adaptive_ai" else body.batch_size,
                  "max_tokens": body.max_tokens, "max_cost_usd": body.max_cost_usd, "deadline_seconds": body.deadline_seconds},
     )
     await session.commit()
@@ -238,8 +263,13 @@ async def get_job(
     return public_identity_job(dict(row))
 
 
+class ResumeJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_cost_usd: float | None = Field(default=None, gt=0, le=100)
+
+
 @router.post("/jobs/{job_id}/resume", status_code=202)
-async def resume_job(job_id: UUID, actor=Depends(require_root_admin), session: AsyncSession = Depends(get_database_session)):
+async def resume_job(job_id: UUID, body: ResumeJobRequest | None = None, actor=Depends(require_root_admin), session: AsyncSession = Depends(get_database_session)):
     await ensure_schema(session)
     current = await one(session, "SELECT * FROM public.polling_identity_jobs WHERE job_id=:jid FOR UPDATE", jid=job_id)
     if not current:
@@ -247,9 +277,17 @@ async def resume_job(job_id: UUID, actor=Depends(require_root_admin), session: A
     if current["status"] not in ("failed", "cancelled", "queued"):
         raise HTTPException(409, "Only stopped or waiting jobs can resume")
     payload = current.get("payload") or {}
-    if payload.get("processing_mode") not in ("ai_first", "deep_ai"):
+    if payload.get("processing_mode") not in ("ai_first", "deep_ai", "adaptive_ai"):
         raise HTTPException(409, "Resume is supported for checkpointed AI scans")
-    updated = await one(session, "UPDATE public.polling_identity_jobs SET status='queued', cancel_requested=false, attempt=0, next_run_at=now(), started_at=now(), finished_at=NULL, error=NULL, phase='Resume requested', dispatch_generation=dispatch_generation+1 WHERE job_id=:jid RETURNING *", jid=job_id)
+    if body and body.max_cost_usd is not None:
+        if current["status"] != "failed" or "budget limit reached" not in (current.get("phase") or "").lower():
+            raise HTTPException(409, "Budget can only be increased for a budget-paused job")
+        if body.max_cost_usd <= float(payload.get("max_cost_usd", correction_defaults.MAX_COST_USD)):
+            raise HTTPException(422, "New cost limit must exceed the current limit")
+        payload["max_cost_usd"] = body.max_cost_usd
+    elif "budget limit reached" in (current.get("phase") or "").lower():
+        raise HTTPException(409, "Increase the cost limit to resume this job")
+    updated = await one(session, "UPDATE public.polling_identity_jobs SET payload=CAST(:payload AS jsonb), status='queued', cancel_requested=false, attempt=0, next_run_at=now(), started_at=now(), finished_at=NULL, error=NULL, phase='Resume requested', dispatch_generation=dispatch_generation+1 WHERE job_id=:jid RETURNING *", jid=job_id, payload=json.dumps(payload))
     from ...job_infra.queue_hooks import on_job_enqueued
     await on_job_enqueued(session, domain="polling_identity", job_id=job_id,
         dispatch_generation=int(updated["dispatch_generation"]), ac_no=updated.get("ac_no"))
@@ -523,6 +561,30 @@ async def reject_proposals(
         reason=body.reason,
     )
     await session.commit()
+    return result
+
+
+@router.post("/proposals/revalidate-rejected")
+async def revalidate_rejected_proposals_endpoint(
+    body: RevalidateRejectedRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    """Re-evaluate rejected station-name proposals without rerunning paid AI scans."""
+    from ..services.polling_identity.revalidation import revalidate_rejected_proposals
+
+    await ensure_schema(session)
+    result = await revalidate_rejected_proposals(
+        session,
+        ac_no=body.ac_no,
+        proposal_ids=body.proposal_ids,
+        actor=actor,
+        dry_run=body.dry_run,
+        include_conflicted_drafts=body.include_conflicted_drafts,
+        reason=body.reason,
+    )
+    if not body.dry_run:
+        await session.commit()
     return result
 
 

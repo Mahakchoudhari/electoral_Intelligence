@@ -2878,15 +2878,6 @@
       true
     ],
     [
-      "polling_stations",
-      "uq_polling_station_ac_name",
-      "u",
-      "UNIQUE (ac_no, name)",
-      false,
-      false,
-      true
-    ],
-    [
       "sampark_sutra",
       "sampark_sutra_ac_no_fkey",
       "f",
@@ -3579,6 +3570,13 @@
     ],
     [
       "polling_stations",
+      "idx_polling_stations_ac_village_norm_name",
+      "CREATE INDEX idx_polling_stations_ac_village_norm_name ON public.polling_stations USING btree (ac_no, village_id, lower(btrim(name)))",
+      true,
+      true
+    ],
+    [
+      "polling_stations",
       "idx_stations_ac",
       "CREATE INDEX idx_stations_ac ON public.polling_stations USING btree (ac_no)",
       true,
@@ -3588,13 +3586,6 @@
       "polling_stations",
       "polling_stations_pkey",
       "CREATE UNIQUE INDEX polling_stations_pkey ON public.polling_stations USING btree (ps_id)",
-      true,
-      true
-    ],
-    [
-      "polling_stations",
-      "uq_polling_station_ac_name",
-      "CREATE UNIQUE INDEX uq_polling_station_ac_name ON public.polling_stations USING btree (ac_no, name)",
       true,
       true
     ],

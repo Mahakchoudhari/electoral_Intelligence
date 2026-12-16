@@ -45,8 +45,8 @@ class ParseResult:
     evidence: dict = field(default_factory=dict)
 
 
-def extract_room_label(blob: str) -> tuple[str | None, str]:
-    """Return (booth_name, blob_with_room_removed)."""
+def extract_room_label_with_parts(blob: str) -> tuple[str | None, str, str, str]:
+    """Return (booth_name, blob_with_room_removed, before_room, after_room)."""
     text = nfc(blob)
     for pattern in _ROOM_PATTERNS:
         match = pattern.search(text)
@@ -54,9 +54,10 @@ def extract_room_label(blob: str) -> tuple[str | None, str]:
             continue
         room_no = match.group(1).strip().upper()
         booth_name = f"ROOM NO {room_no}"
-        remainder = (text[: match.start()] + " " + text[match.end() :]).strip()
-        remainder = _WS.sub(" ", remainder)
-        return booth_name, remainder
+        before = _WS.sub(" ", text[: match.start()].strip())
+        after = _WS.sub(" ", text[match.end() :].strip())
+        remainder = _WS.sub(" ", (before + " " + after).strip())
+        return booth_name, remainder, before, after
     for pattern in _DEVA_ROOM_PATTERNS:
         match = pattern.search(text)
         if not match:
@@ -64,10 +65,18 @@ def extract_room_label(blob: str) -> tuple[str | None, str]:
         room_no = ascii_digits(match.group(2).strip())
         label = match.group(1)
         booth_name = f"{label} {room_no}"
-        remainder = (text[: match.start()] + " " + text[match.end() :]).strip()
-        remainder = _WS.sub(" ", remainder)
-        return booth_name, remainder
-    return None, text.strip()
+        before = _WS.sub(" ", text[: match.start()].strip())
+        after = _WS.sub(" ", text[match.end() :].strip())
+        remainder = _WS.sub(" ", (before + " " + after).strip())
+        return booth_name, remainder, before, after
+    stripped = text.strip()
+    return None, stripped, stripped, ""
+
+
+def extract_room_label(blob: str) -> tuple[str | None, str]:
+    """Return (booth_name, blob_with_room_removed)."""
+    booth_name, remainder, _, _ = extract_room_label_with_parts(blob)
+    return booth_name, remainder
 
 
 def strip_village_suffix(blob: str, village_name: str | None) -> tuple[str | None, str]:
@@ -139,32 +148,37 @@ def parse_compound_name(
         "staging_blob": staging_blob,
     }
 
-    booth_name, after_room = extract_room_label(raw)
+    booth_name, after_room, before_room_part, after_room_part = extract_room_label_with_parts(raw)
     evidence["booth_name"] = booth_name
     evidence["after_room"] = after_room
+    evidence["before_room_part"] = before_room_part
+    evidence["after_room_part"] = after_room_part
 
-    locality, after_locality = strip_village_suffix(after_room, village_name)
+    locality: str | None = None
+    after_locality = after_room
+    if booth_name and after_room_part and village_name:
+        loc_after, rem_after = strip_village_suffix(after_room_part, village_name)
+        if loc_after:
+            locality = loc_after
+            after_locality = _WS.sub(" ", f"{before_room_part} {rem_after}".strip())
+    if not locality and village_name:
+        # Preserve village qualifier when it precedes the room token or no room token exists.
+        probe = before_room_part if booth_name else raw
+        loc_preserved, _ = strip_village_suffix(probe, village_name)
+        if loc_preserved:
+            locality = loc_preserved
+            after_locality = after_room if booth_name else raw
+
     evidence["locality_from_suffix"] = locality
     evidence["after_locality"] = after_locality
 
-    building = _WS.sub(" ", (after_locality or "").strip())
-    # Also try stripping village from original when room was absent
-    if not locality and village_name:
-        loc2, rem2 = strip_village_suffix(raw if not booth_name else after_room, village_name)
-        if loc2:
-            locality = loc2
-            building = rem2
-            if booth_name:
-                # re-extract room from rem2 path already handled
-                pass
-
-    building = _WS.sub(" ", building).strip(" -,/")
+    building = _WS.sub(" ", (after_locality or "").strip()).strip(" -,/")
     evidence["building"] = building
 
     building_key = match_key(building)
     raw_key = match_key(raw)
 
-    # High confidence when we got room + village suffix + non-empty building
+    # High confidence when we got room + village match + non-empty building
     if booth_name and locality and building and building_key and building_key != raw_key:
         return ParseResult(
             station_name=building,
@@ -173,7 +187,7 @@ def parse_compound_name(
             locality_type="village",
             confidence=0.92,
             ambiguous=False,
-            rationale="deterministic room+village suffix split",
+            rationale="deterministic room+village split preserving geographical identity",
             evidence=evidence,
         )
 
@@ -193,16 +207,16 @@ def parse_compound_name(
             evidence=evidence,
         )
 
-    # Village suffix only (no room)
-    if locality and building and building_key and building_key != raw_key:
+    # Village qualifier present without room token: preserve geographical identity in station_name.
+    if locality and raw:
         return ParseResult(
-            station_name=building,
+            station_name=raw,
             booth_name=None,
             locality_name=locality,
             locality_type="village",
-            confidence=0.7,
+            confidence=0.75,
             ambiguous=True,
-            rationale="village suffix stripped; no room token — AI may refine",
+            rationale="geographical identity preserved; no room token",
             evidence=evidence,
         )
 

@@ -1,5 +1,5 @@
 {
   "migrations/baseline.sql": "4352d4011e60c58eda3dc4abf8db0f11d981631d7bbc29c47b260a8f0c691733",
   "migrations/versions/legacy_20261210_01.py": "5d16e9149498850abb254ae717a4e7ba5310c7a5655c242834b19b72f819dc3b",
-  "src/electoral_db/schema_signature.json": "bc535022f4e5524f4ad13b4fbd6acfda8cdc7644b1d4184328f406befb4b372b"
+  "src/electoral_db/schema_signature.json": "ced2e6f12447766946ba50f07de3e04b4fc8f664d8541091a3e05561c067e8aa"
 }

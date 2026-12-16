@@ -66,11 +66,12 @@ export default function PollingIdentityPage() {
   const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
 
-  const [aiMode, setAiMode] = useState("ai_first");
+  const [aiMode, setAiMode] = useState("adaptive_ai");
   const [batchSize, setBatchSize] = useState(20);
-  const [provider, setProvider] = useState("gemini");
+  const [provider, setProvider] = useState("openai");
   const [model, setModel] = useState("");
-  const [costLimit, setCostLimit] = useState(5);
+  const [costLimit, setCostLimit] = useState(0.5);
+  const [totalStations, setTotalStations] = useState(null);
   const [encodingFilter, setEncodingFilter] = useState("all");
   const [jobFilter, setJobFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -105,13 +106,25 @@ export default function PollingIdentityPage() {
     api.getPollingIdentityConfig().then((cfg) => {
       if (!stopped) {
         setIdentityConfig(cfg);
-        if (cfg?.ai?.default_provider) setProvider(cfg.ai.default_provider);
+        if (cfg?.correction_defaults?.provider) setProvider(cfg.correction_defaults.provider);
+        if (cfg?.recommended_mode) setAiMode(cfg.recommended_mode);
+        if (cfg?.correction_defaults?.max_batch_size) setBatchSize(cfg.correction_defaults.max_batch_size);
+        if (cfg?.correction_defaults?.max_cost_usd != null) setCostLimit(cfg.correction_defaults.max_cost_usd);
       }
     }).catch(() => {});
     return () => {
       stopped = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!ac) { setTotalStations(null); return undefined; }
+    let stopped = false;
+    api.getIdentityStationCount(ac).then((result) => {
+      if (!stopped) setTotalStations(result.total_records);
+    }).catch(() => { if (!stopped) setTotalStations(null); });
+    return () => { stopped = true; };
+  }, [ac]);
 
   useEffect(() => {
     let stopped = false;
@@ -534,9 +547,9 @@ export default function PollingIdentityPage() {
     }
   };
 
-  const resumeJob = async (jobId) => {
+  const resumeJob = async (jobId, maxCostUsd = null) => {
     setBusy(true);
-    try { await api.resumeIdentityJob(jobId); await loadJobs({ fullDetail: true }); }
+    try { await api.resumeIdentityJob(jobId, maxCostUsd == null ? {} : { max_cost_usd: Number(maxCostUsd) }); await loadJobs({ fullDetail: true }); }
     catch (err) { setError(err?.message || "Resume failed"); }
     finally { setBusy(false); }
   };
@@ -813,30 +826,26 @@ export default function PollingIdentityPage() {
 
       {ac && activeTab === "overview" ? (
         <section className="pi-panel">
-          <h2 style={{ marginTop: 0 }}>Scan constituency</h2>
-          <p className="ra-muted">Detect identity, encoding, and village association issues for {acLabel}.</p>
-          <CardScanModes aiMode={aiMode} setAiMode={setAiMode} />
-          {aiMode !== "deterministic" ? <div className="ra-action-row" style={{ marginTop: 12 }}>
-            <label>Provider <select value={provider} onChange={(e) => setProvider(e.target.value)}><option value="gemini">Gemini</option><option value="openai">OpenAI</option></select></label>
-            <label>Model <input value={model} list="polling-identity-models" maxLength={120} placeholder={identityConfig?.ai?.providers?.[provider]?.model || "Configured default"} onChange={(e) => setModel(e.target.value)} /></label>
-            <datalist id="polling-identity-models">{provider === "openai" ? <option value="gpt-6-luna" /> : null}</datalist>
-            <label>Batch size <input type="number" min={1} max={50} value={batchSize} onChange={(e) => setBatchSize(e.target.value)} /></label>
-            <label>Cost limit (USD) <input type="number" min={0.01} max={100} step={0.01} value={costLimit} onChange={(e) => setCostLimit(e.target.value)} /></label>
-          </div> : null}
+          <h2 style={{ marginTop: 0 }}>Polling station correction</h2>
+          <div className="ra-action-row">
+            <span>Total records: <strong>{totalStations ?? "…"}</strong></span>
+            <span>Processing strategy: <strong>{aiMode === "adaptive_ai" ? "Adaptive AI First" : aiMode.replaceAll("_", " ")}</strong></span>
+            <label>Maximum estimated spending limit (USD) <input type="number" min={0.01} max={100} step={0.01} value={costLimit} onChange={(e) => setCostLimit(e.target.value)} /></label>
+          </div>
+          <details style={{ marginTop: 12 }}>
+            <summary>Advanced Configuration</summary>
+            <CardScanModes aiMode={aiMode} setAiMode={setAiMode} />
+            {aiMode !== "deterministic" ? <div className="ra-action-row" style={{ marginTop: 12 }}>
+              <label>Provider <select value={provider} onChange={(e) => { setProvider(e.target.value); setModel(""); }}><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
+              <label>Model <input value={model} list="polling-identity-models" maxLength={120} placeholder={identityConfig?.ai?.providers?.[provider]?.model || "Configured default"} onChange={(e) => setModel(e.target.value)} /></label>
+              <datalist id="polling-identity-models">{provider === "openai" ? <option value="gpt-6-luna" /> : null}</datalist>
+              <label>Maximum batch size <input type="number" min={1} max={aiMode === "adaptive_ai" ? 20 : 50} value={batchSize} onChange={(e) => setBatchSize(e.target.value)} /></label>
+            </div> : null}
+            <p className="ra-form-hint">Concurrency: {identityConfig?.ai?.max_concurrency ?? 3} · Prompt limit: {identityConfig?.ai?.max_prompt_chars ?? 18000} characters · Transient retries: {identityConfig?.correction_defaults?.max_transient_retries ?? 2} · Deadline: {identityConfig?.correction_defaults?.deadline_seconds ?? 3600} seconds</p>
+          </details>
           <div className="ra-action-row" style={{ marginTop: 16 }}>
             <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={submitJob}>
-              {busyAction === "submit" ? "Starting…" : `Start ${aiMode === "deterministic" ? "deterministic" : aiMode === "ai_first" ? "AI-first" : aiMode === "deep_ai" ? "deep AI" : aiMode === "full_ai" ? "full AI" : "hybrid"} scan`}
-            </button>
-            <button
-              type="button"
-              className="ra-btn"
-              disabled={!acMetrics?.pending}
-              onClick={() => {
-                setActiveTab("review");
-                setStatusFilter("draft");
-              }}
-            >
-              Review corrections
+              {busyAction === "submit" ? "Starting…" : "Start Correction Job"}
             </button>
           </div>
           {latestCompletedJob ? (
@@ -879,7 +888,7 @@ export default function PollingIdentityPage() {
                     job={j}
                     busy={busy}
                     onCancel={() => cancelJob(j.job_id)}
-                    onResume={() => resumeJob(j.job_id)}
+                    onResume={(budget) => resumeJob(j.job_id, budget)}
                     onReview={() => goReviewForJob(j.job_id)}
                     onRequeueApply={() => {
                       setActiveTab("review");
@@ -1015,6 +1024,7 @@ export default function PollingIdentityPage() {
 
 function CardScanModes({ aiMode, setAiMode }) {
   const modes = [
+    { id: "adaptive_ai", title: "Adaptive AI First (default)", hint: "Batch interpretation with verification only for uncertain results" },
     { id: "deterministic", title: "Deterministic scan", hint: "Fast, rule-based" },
     { id: "ai_first", title: "AI first (recommended)", hint: "Interpret every selected station in batches" },
     { id: "deep_ai", title: "Deep AI", hint: "AI first with verification of uncertain results" },
@@ -1039,7 +1049,16 @@ function CardScanModes({ aiMode, setAiMode }) {
 }
 
 function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOpenHistory }) {
+  const [resumeBudget, setResumeBudget] = useState("");
   const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
+  const aiMetrics = job.result?.ai_metrics || job.payload?.ai_metrics;
+  const aiSpend = aiMetrics?.estimated_cost_usd;
+  const legacyUsageMissing = job.status === "completed" && job.ai_mode === "full_ai" &&
+    !job.payload?.processing_mode && Number(job.result?.processed_records || 0) > 0 &&
+    !Number(aiMetrics?.provider_requests || 0);
+  const budgetPaused = job.status === "failed" && /spending budget limit reached/i.test(job.phase || "");
+  const elapsedSeconds = Math.max(0, Math.floor((new Date(job.finished_at || Date.now()).getTime() - new Date(job.started_at || job.created_at).getTime()) / 1000));
+  const draftCount = job.result?.proposals_drafted ?? job.payload?.proposals_drafted ?? Number((job.phase || "").match(/(\d+) draft correction/)?.[1] || 0);
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
   const isRetryAi = job.payload?.op === "retry_ai";
@@ -1054,7 +1073,7 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
   const applySummary = summarizeApplyJobResult(job.result);
-  const friendlyError = job.status === "failed" && job.error ? humanizeJobError(job.error, job) : null;
+  const friendlyError = job.status === "failed" && job.error && !budgetPaused ? humanizeJobError(job.error, job) : null;
 
   return (
     <article className="pi-job-card">
@@ -1066,7 +1085,7 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
           </p>
         </div>
         <StatusBadge tone={jobStatusTone(job.status, job.cancel_requested)}>
-          {job.cancel_requested ? `${job.status} · cancelling` : job.status}
+          {budgetPaused ? "Paused · budget limit" : job.cancel_requested ? `${job.status} · cancelling` : job.status}
         </StatusBadge>
       </div>
       <dl className="pi-job-meta-grid">
@@ -1086,9 +1105,22 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
           </dd>
         </div>
         <div>
-          <dt>Finished</dt>
+          <dt>{job.finished_at ? "Finished" : "Started"}</dt>
           <dd>{formatWhen(job.finished_at || job.created_at)}</dd>
         </div>
+        {job.payload?.processing_mode ? <>
+          <div><dt>Processed stations</dt><dd>{job.result?.processed_records ?? job.payload?.processed_records ?? 0} / {job.result?.total_records ?? job.payload?.total_records ?? "—"}</dd></div>
+          <div><dt>Generated corrections</dt><dd>{draftCount}</dd></div>
+          <div><dt>Elapsed time</dt><dd>{Math.floor(elapsedSeconds / 60)}m {elapsedSeconds % 60}s</dd></div>
+          <div><dt>API requests</dt><dd>{aiMetrics?.provider_requests ?? 0}</dd></div>
+        </> : null}
+        {legacyUsageMissing ? <div>
+          <dt>AI spend (USD)</dt>
+          <dd>Usage not recorded for this job</dd>
+        </div> : aiSpend != null ? <div>
+          <dt>{job.status === "completed" ? "Estimated AI spend (USD)" : "Estimated AI spend so far (USD)"}</dt>
+          <dd>${Number(aiSpend).toFixed(6)}</dd>
+        </div> : null}
       </dl>
       {job.result?.ai_metrics || job.payload?.ai_metrics ? <dl className="pi-job-meta-grid">
         {Object.entries(job.result?.ai_metrics || job.payload?.ai_metrics || {}).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{typeof value === "number" ? Number(value.toFixed(6)) : String(value)}</dd></div>)}
@@ -1129,8 +1161,12 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
           </p>
         </div>
       ) : null}
+      {budgetPaused ? <p className="ra-form-hint">Progress is saved. Increase the maximum spending limit to resume this correction job.</p> : null}
       <div className="ra-action-row">
-        {["failed", "cancelled"].includes(job.status) && ["ai_first", "deep_ai"].includes(job.payload?.processing_mode) ? <button type="button" className="ra-btn ra-btn-sm" disabled={busy} onClick={onResume}>Resume saved scan</button> : null}
+        {["failed", "cancelled"].includes(job.status) && ["ai_first", "deep_ai", "adaptive_ai"].includes(job.payload?.processing_mode) ? <>
+          {budgetPaused ? <label>New maximum spending limit (USD) <input type="number" min={Number(job.payload?.max_cost_usd || 0) + 0.01} max={100} step={0.01} value={resumeBudget} onChange={(e) => setResumeBudget(e.target.value)} /></label> : null}
+          <button type="button" className="ra-btn ra-btn-sm" disabled={busy || (budgetPaused && !(Number(resumeBudget) > Number(job.payload?.max_cost_usd || 0)))} onClick={() => onResume(budgetPaused ? resumeBudget : null)}>Resume saved scan</button>
+        </> : null}
         {job.status === "completed" && !isApply ? (
           <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onReview}>
             Review results

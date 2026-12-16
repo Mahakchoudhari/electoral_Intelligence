@@ -210,17 +210,25 @@ class Phase1AnomalyDetectionTests(unittest.TestCase):
             """,
             (cls.fixture_ac, cls.fixture_ac),
         )
-        # Polling stations — ps_id is GENERATED ALWAYS; omit it and key by name
-        c.execute(
-            """
-            INSERT INTO public.polling_stations(name, ac_no, location)
-            VALUES
-            ('PS Outside AC', %s, ST_SetSRID(ST_MakePoint(78.0, 30.0), 4326)),
-            ('PS Missing Coords', %s, NULL)
-            ON CONFLICT (ac_no, name) DO UPDATE SET location=EXCLUDED.location
-            """,
-            (cls.fixture_ac, cls.fixture_ac),
-        )
+        # Polling stations — ps_id is GENERATED ALWAYS; look up by (ac_no, name) without assuming global AC uniqueness
+        for st_name, loc_sql in (
+            ("PS Outside AC", "ST_SetSRID(ST_MakePoint(78.0, 30.0), 4326)"),
+            ("PS Missing Coords", "NULL"),
+        ):
+            existing = c.execute(
+                "SELECT ps_id FROM public.polling_stations WHERE ac_no=%s AND name=%s LIMIT 1",
+                (cls.fixture_ac, st_name),
+            ).fetchone()
+            if existing:
+                c.execute(
+                    f"UPDATE public.polling_stations SET location={loc_sql} WHERE ps_id=%s",
+                    (existing[0],),
+                )
+            else:
+                c.execute(
+                    f"INSERT INTO public.polling_stations(name, ac_no, location) VALUES (%s, %s, {loc_sql})",
+                    (st_name, cls.fixture_ac),
+                )
 
     def test_01_stable_fingerprint_deterministic(self):
         from app.root_admin.services.gis_integrity.detection_checks import stable_fingerprint

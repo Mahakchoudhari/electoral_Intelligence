@@ -77,6 +77,27 @@ class PollingIdentityParserTests(unittest.TestCase):
         self.assertLess(result.confidence, 0.5)
         self.assertIsNone(result.booth_name)
 
+    def test_tidauli_preserves_geographical_qualifier_when_removing_kamra(self):
+        result = parse_compound_name(
+            station_name="UCCHA PRATHMIK VIDHALAY TIDAULI KAMRA NO 2",
+            village_name="TIDAULI",
+        )
+        self.assertFalse(result.ambiguous)
+        self.assertGreaterEqual(result.confidence, 0.9)
+        self.assertEqual(result.station_name, "UCCHA PRATHMIK VIDHALAY TIDAULI")
+        self.assertEqual(result.booth_name, "ROOM NO 2")
+        self.assertEqual(result.locality_name, "TIDAULI")
+        self.assertEqual(result.locality_type, "village")
+
+    def test_tidauli_without_room_preserves_station_name_identity(self):
+        result = parse_compound_name(
+            station_name="UCCHA PRATHMIK VIDHALAY TIDAULI",
+            village_name="TIDAULI",
+        )
+        self.assertEqual(result.station_name, "UCCHA PRATHMIK VIDHALAY TIDAULI")
+        self.assertIsNone(result.booth_name)
+        self.assertEqual(result.locality_name, "TIDAULI")
+
 
 if __name__ == "__main__":
     unittest.main()

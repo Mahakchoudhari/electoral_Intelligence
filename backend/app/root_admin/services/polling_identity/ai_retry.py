@@ -18,6 +18,7 @@ from .ai import AiParseOutcome, IdentityParseOutput, parse_with_ai_outcome
 from .audit import scan_station_finding
 from .common import actor_id, one, rows
 from .analysis import proposals_has_correction_identity
+from .duplicate_validation import evaluate_station_name_duplicate
 from .proposal_identity import correction_identity, proposed_after_value
 from .script_repair import _looks_readable_english
 from .text_keys import match_key
@@ -191,21 +192,6 @@ async def invoke_retry_ai(
     return outcome.parsed
 
 
-async def _name_collision(session, *, ac_no: int, name: str, exclude_ps_id: int) -> dict[str, Any] | None:
-    row = await one(
-        session,
-        """
-        SELECT ps_id, name FROM public.polling_stations
-        WHERE ac_no = :ac AND lower(trim(name)) = lower(trim(:name)) AND ps_id <> :pid
-        LIMIT 1
-        """,
-        ac=ac_no,
-        name=name,
-        pid=exclude_ps_id,
-    )
-    return dict(row) if row else None
-
-
 async def _append_conflict_evidence(session, proposal_id: UUID, other_id: str) -> None:
     row = await one(
         session,
@@ -309,6 +295,7 @@ async def persist_retry_ai(
     evidence = dict(prop.get("evidence") or {})
     original = ctx.original_station_name
 
+    dup_needs_review = False
     if kind == "normalize_station_name":
         if not ctx.ps_id:
             raise HTTPException(400, "normalize_station_name requires ps_id")
@@ -317,17 +304,32 @@ async def persist_retry_ai(
             raise HTTPException(422, "AI did not return a station_name")
         if match_key(station_name) == match_key(original):
             raise HTTPException(422, "AI proposed the same name as the current DB value")
-        clash = await _name_collision(session, ac_no=ctx.ac_no, name=station_name, exclude_ps_id=ctx.ps_id)
+        dup = await evaluate_station_name_duplicate(
+            session,
+            ac_no=ctx.ac_no,
+            ps_id=ctx.ps_id,
+            proposed_name=station_name,
+            village_resolution=(ctx.finding or {}).get("village_resolution"),
+        )
         preview.update(
             {
                 "before_station_name": original,
                 "after_station_name": station_name,
-                "collision_ps_id": int(clash["ps_id"]) if clash else None,
-                "conflict": bool(clash),
+                "collision_ps_id": dup.primary_collision_ps_id,
+                "conflict": dup.has_blocking_conflict,
+                "requires_investigation": dup.needs_investigation,
+                "duplicate_status": dup.status,
             }
         )
-        confidence = min(float(ai_out.confidence), 0.55) if clash else float(ai_out.confidence)
-        reason = (ai_out.rationale or "AI retry")[:2000]
+        evidence["duplicate_evaluation"] = dup.as_evidence()
+        dup_needs_review = dup.needs_investigation
+        confidence = min(float(ai_out.confidence), 0.55) if dup.needs_investigation else float(ai_out.confidence)
+        base_reason = (ai_out.rationale or "AI retry")[:2000]
+        reason = (
+            f"{dup.blocking_message} {base_reason}"[:2000]
+            if dup.needs_investigation and dup.blocking_message
+            else base_reason
+        )
     elif kind == "set_booth_name":
         if not ctx.booth_id:
             raise HTTPException(400, "set_booth_name requires booth_id")
@@ -370,8 +372,10 @@ async def persist_retry_ai(
     evidence.pop("conflicts_with", None)
     if metadata:
         evidence["versioned_ai_retry"] = metadata
-        evidence["needs_review"] = bool(metadata["result"]["requires_review"] or
+        evidence["needs_review"] = bool(dup_needs_review or metadata["result"]["requires_review"] or
             metadata["result"]["encoding_status"] in ("uncertain", "unresolved") or ai_out.confidence < .75)
+    elif dup_needs_review:
+        evidence["needs_review"] = True
 
     ident: str | None = None
     has_ident_col = await proposals_has_correction_identity(session)

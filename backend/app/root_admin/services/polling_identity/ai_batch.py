@@ -4,11 +4,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections import OrderedDict
+from uuid import UUID
 
 from .ai_contract import IdentityBatchOutput, IdentityResult, PROMPT_VERSION, SYSTEM_PROMPT, context_for, user_prompt
 from ..gis_integrity.ai_providers import estimate_cost_usd
+from . import defaults as correction_defaults
+
+logger = logging.getLogger("electoral_intelligence.polling_identity_ai_batch")
 
 
 class ProviderPaused(RuntimeError):
@@ -24,9 +29,13 @@ class BudgetExceeded(RuntimeError):
 class BatchInterpreter:
     """Per-job accounting; provider health/concurrency remain worker-scoped."""
 
-    def __init__(self, factory, *, provider=None, model=None, batch_size=20,
-                 max_tokens=1000000, max_cost_usd=5.0, deadline_seconds=3600, cache=None):
+    def __init__(self, factory, *, provider=None, model=None, batch_size=correction_defaults.MAX_BATCH_SIZE,
+                 max_tokens=correction_defaults.MAX_TOKENS, max_cost_usd=correction_defaults.MAX_COST_USD,
+                 deadline_seconds=correction_defaults.DEADLINE_SECONDS, cache=None,
+                 job_id: UUID | str | None = None):
         self.factory, self.provider, self.model = factory, provider, model
+        self.job_id = str(job_id) if job_id is not None else None
+        self._api_batch_seq = 0
         if provider is None:
             self.provider = factory.config.default_provider
         if model is None:
@@ -42,12 +51,25 @@ class BatchInterpreter:
         self.persist_results = None
         self.provenance = {}
 
+    def _log_batch(self, **fields):
+        payload = {
+            "event": "polling_identity_ai_batch",
+            "job_id": self.job_id,
+            "requested_batch_size": self.batch_size,
+            "prompt_char_limit": self.factory.config.max_prompt_chars,
+            "verification": fields.pop("verification", False),
+            **fields,
+        }
+        logger.info("%s", json.dumps(payload, ensure_ascii=False, default=str))
+
     async def reserve_request(self, provider, model, input_tokens, output_tokens):
         price = estimate_cost_usd(model, input_tokens, output_tokens)
         if price is None:
             raise BudgetExceeded("Model has no configured cost estimate; cannot enforce spending limit")
-        if self.metrics["reserved_tokens"] + input_tokens + output_tokens > self.max_tokens or self.metrics["reserved_cost_usd"] + price > self.max_cost:
-            raise BudgetExceeded("Job token or spending reservation limit reached")
+        if self.metrics["reserved_tokens"] + input_tokens + output_tokens > self.max_tokens:
+            raise BudgetExceeded("Job token limit reached")
+        if self.metrics["reserved_cost_usd"] + price > self.max_cost:
+            raise BudgetExceeded("Job spending budget limit reached")
         self.metrics["reserved_tokens"] += input_tokens + output_tokens
         self.metrics["reserved_cost_usd"] += price
         self.metrics["provider_requests"] += 1
@@ -90,17 +112,45 @@ class BatchInterpreter:
         prompt = user_prompt(missing, verification=verification)
         output_limit = min(16000, 600 * len(missing))
         reservation = (len(SYSTEM_PROMPT) + len(prompt) + 1)//2 + output_limit
-        if self.metrics["tokens"] + reservation > self.max_tokens or self.metrics["estimated_cost_usd"] >= self.max_cost:
-            raise BudgetExceeded("Job token or spending limit reached")
+        if self.metrics["tokens"] + reservation > self.max_tokens:
+            raise BudgetExceeded("Job token limit reached")
+        if self.metrics["estimated_cost_usd"] >= self.max_cost:
+            raise BudgetExceeded("Job spending budget limit reached")
         if len(prompt) > self.factory.config.max_prompt_chars:
             if len(findings) == 1:
                 self.metrics["failed_records"] += 1
+                self._log_batch(
+                    batch_number=None,
+                    actual_batch_size=len(missing),
+                    response_record_count=0,
+                    schema_validation_status="prompt_too_large",
+                    retry_reason="single_record_exceeds_max_prompt_chars",
+                    duration_ms=0,
+                    input_tokens=0,
+                    output_tokens=0,
+                    verification=verification,
+                )
                 return results
+            self._log_batch(
+                batch_number=None,
+                actual_batch_size=len(missing),
+                response_record_count=0,
+                schema_validation_status="split",
+                retry_reason="prompt_exceeds_max_prompt_chars",
+                duration_ms=0,
+                input_tokens=0,
+                output_tokens=0,
+                verification=verification,
+            )
             return await self._split(findings, cancel_check, verification)
         self.metrics["api_requests"] += 1
+        self._api_batch_seq += 1
+        batch_number = self._api_batch_seq
+        started = time.monotonic()
         call = asyncio.create_task(self.factory.invoke_with_retry(SYSTEM_PROMPT, prompt,
             provider=self.provider, model=self.model, response_model=IdentityBatchOutput,
-            max_output_tokens=output_limit, max_retries=2, allow_fallback=self.max_cost > 0,
+            max_output_tokens=output_limit, max_retries=correction_defaults.MAX_TRANSIENT_RETRIES,
+            allow_fallback=self.max_cost > 0,
             request_guard=self.reserve_request))
         try:
             while not call.done():
@@ -108,14 +158,37 @@ class BatchInterpreter:
                 if time.monotonic() >= self.deadline:
                     raise BudgetExceeded("Job deadline exceeded")
                 await asyncio.wait({call}, timeout=.25)
-            response = await call
+            try:
+                response = await call
+            except BudgetExceeded as exc:
+                if len(findings) > 1 and "spending budget limit reached" in str(exc):
+                    return await self._split(findings, cancel_check, verification)
+                raise
         finally:
             if not call.done():
                 call.cancel()
                 await asyncio.gather(call, return_exceptions=True)
+        duration_ms = int((time.monotonic() - started) * 1000)
         self.metrics["tokens"] += response.total_tokens
         self.metrics["estimated_cost_usd"] += response.estimated_cost_usd or 0
         if not response.ok:
+            retry_reason = (response.error or "")[:200] or f"http_{response.status_code or 'error'}"
+            schema_status = "schema_rejected" if "schema" in retry_reason.lower() else "provider_error"
+            self._log_batch(
+                batch_number=batch_number,
+                actual_batch_size=len(missing),
+                response_record_count=0,
+                schema_validation_status=schema_status,
+                retry_reason=retry_reason,
+                duration_ms=duration_ms,
+                input_tokens=response.prompt_tokens or 0,
+                output_tokens=response.completion_tokens or 0,
+                verification=verification,
+                provider=response.provider,
+                model=response.model,
+                status_code=response.status_code,
+                retryable=response.retryable,
+            )
             if response.retryable or response.status_code == 429:
                 raise ProviderPaused(response.retry_after_seconds or 60)
             if "schema" not in (response.error or "").lower():
@@ -126,6 +199,19 @@ class BatchInterpreter:
                 parsed = response.parsed
                 output = parsed if isinstance(parsed, IdentityBatchOutput) else IdentityBatchOutput.model_validate(parsed)
                 correlated = output.correlate([r["record_id"] for r in missing])
+                self._log_batch(
+                    batch_number=batch_number,
+                    actual_batch_size=len(missing),
+                    response_record_count=len(correlated),
+                    schema_validation_status="ok",
+                    retry_reason=None,
+                    duration_ms=duration_ms,
+                    input_tokens=response.prompt_tokens or 0,
+                    output_tokens=response.completion_tokens or 0,
+                    verification=verification,
+                    provider=response.provider,
+                    model=response.model,
+                )
                 if self.persist_results and not verification:
                     await self.persist_results(missing, correlated, {"provider": response.provider, "model": response.model})
                 for r in missing:
@@ -137,10 +223,33 @@ class BatchInterpreter:
                     results[r["record_id"]] = value
                     self.provenance[r["record_id"]] = {"provider": response.provider, "model": response.model}
                 return results
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as exc:
+                self._log_batch(
+                    batch_number=batch_number,
+                    actual_batch_size=len(missing),
+                    response_record_count=0,
+                    schema_validation_status="correlation_failed",
+                    retry_reason=type(exc).__name__,
+                    duration_ms=duration_ms,
+                    input_tokens=response.prompt_tokens or 0,
+                    output_tokens=response.completion_tokens or 0,
+                    verification=verification,
+                    provider=response.provider,
+                    model=response.model,
+                )
         self.metrics["schema_failures"] += 1
         if len(findings) > 1:
+            self._log_batch(
+                batch_number=batch_number,
+                actual_batch_size=len(missing),
+                response_record_count=0,
+                schema_validation_status="split",
+                retry_reason="schema_or_correlation_failure",
+                duration_ms=duration_ms,
+                input_tokens=response.prompt_tokens or 0,
+                output_tokens=response.completion_tokens or 0,
+                verification=verification,
+            )
             return await self._split(findings, cancel_check, verification)
         self.metrics["failed_records"] += 1
         return results

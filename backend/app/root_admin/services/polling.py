@@ -1,7 +1,7 @@
 """Root Admin polling services — physical stations and election booths.
 
 Schema constraints (no invented columns):
-- polling_stations: ps_id, ac_no, name, location, village_id; UNIQUE (ac_no, name)
+- polling_stations: ps_id, ac_no, name, location, village_id; non-unique lookup index on (ac_no, village_id, lower(btrim(name)))
 - election_booths: booth_id, election_id, ac_no, booth_no(TEXT), ps_id, village_id,
   source_file, source_line
 - Hierarchy: District → AC → Locality(villages) → Polling Station → Election Booth
@@ -17,6 +17,7 @@ from typing import Any
 from geoalchemy2.elements import WKTElement
 from geoalchemy2.functions import ST_AsGeoJSON
 from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
@@ -30,6 +31,7 @@ from electoral_db.models import (
 
 from .audit import record_admin_audit
 from .geography import _is_active_where
+from .polling_identity.duplicate_validation import is_ac_name_unique_violation
 
 MAX_PAGE_SIZE = 100
 BOOTH_HISTORY_UNAVAILABLE_REASON = "booth_history table not in active schema"
@@ -250,7 +252,8 @@ async def list_polling_stations(
         "schema_notes": {
             "station_code_available": False,
             "address_available": False,
-            "unique_constraint": "(ac_no, name)",
+            "unique_constraint": None,
+            "lookup_index": "(ac_no, village_id, lower(btrim(name)))",
         },
     }
 
@@ -300,17 +303,6 @@ async def create_polling_station(
     if not cleaned:
         raise ValueError("Station name is required.")
 
-    conflict = (
-        await session.execute(
-            select(PollingStations.ps_id).where(
-                PollingStations.ac_no == ac_no,
-                PollingStations.name == cleaned,
-            )
-        )
-    ).first()
-    if conflict is not None:
-        raise ValueError(f'A polling station named "{cleaned}" already exists in AC {ac_no}.')
-
     location = _point_wkt(lat, lng) if lat is not None and lng is not None else None
     if (lat is None) ^ (lng is None):
         raise ValueError("Both lat and lng are required to set coordinates.")
@@ -320,6 +312,26 @@ async def create_polling_station(
         await _require_village(session, village_id, ac_no=ac_no)
         linked_village_id = int(village_id)
 
+    matches = (
+        await session.execute(
+            select(PollingStations.ps_id, PollingStations.village_id).where(
+                PollingStations.ac_no == ac_no,
+                func.lower(func.trim(PollingStations.name)) == cleaned.lower(),
+            )
+        )
+    ).all()
+    for m_ps_id, m_village_id in matches:
+        if linked_village_id is None:
+            raise ValueError(
+                f'A polling station named "{cleaned}" already exists in AC {ac_no} (ps_id={m_ps_id}); '
+                "assign a verified village to allow identical station names across different villages."
+            )
+        if m_village_id is None or int(m_village_id) == linked_village_id:
+            raise ValueError(
+                f'A polling station named "{cleaned}" already exists in AC {ac_no} '
+                f'in the same or unverified village (ps_id={m_ps_id}).'
+            )
+
     record = PollingStations(
         ac_no=ac_no,
         name=cleaned,
@@ -328,7 +340,16 @@ async def create_polling_station(
         is_active=bool(is_active),
     )
     session.add(record)
-    await session.flush()
+    try:
+        async with session.begin_nested():
+            await session.flush()
+    except IntegrityError as exc:
+        if is_ac_name_unique_violation(exc):
+            raise ValueError(
+                f'Database constraint uq_polling_station_ac_name (ac_no, name) prevents '
+                f'creating "{cleaned}" across different villages in AC {ac_no} until schema approval.'
+            ) from exc
+        raise
 
     detail = await get_polling_station(session, int(record.ps_id))
     assert detail is not None
@@ -370,25 +391,6 @@ async def update_polling_station(
     before = await get_polling_station(session, ps_id)
     assert before is not None
 
-    if name is not None:
-        cleaned = name.strip()
-        if not cleaned:
-            raise ValueError("Station name is required.")
-        conflict = (
-            await session.execute(
-                select(PollingStations.ps_id).where(
-                    PollingStations.ac_no == record.ac_no,
-                    PollingStations.name == cleaned,
-                    PollingStations.ps_id != ps_id,
-                )
-            )
-        ).first()
-        if conflict is not None:
-            raise ValueError(
-                f'A polling station named "{cleaned}" already exists in AC {record.ac_no}.'
-            )
-        record.name = cleaned
-
     if clear_location:
         record.location = None
     elif lat is not None or lng is not None:
@@ -404,8 +406,46 @@ async def update_polling_station(
     if is_active is not None:
         record.is_active = bool(is_active)
 
+    effective_village_id = (
+        int(record.village_id) if record.village_id is not None else None
+    )
+    if name is not None:
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError("Station name is required.")
+        matches = (
+            await session.execute(
+                select(PollingStations.ps_id, PollingStations.village_id).where(
+                    PollingStations.ac_no == record.ac_no,
+                    func.lower(func.trim(PollingStations.name)) == cleaned.lower(),
+                    PollingStations.ps_id != ps_id,
+                )
+            )
+        ).all()
+        for m_ps_id, m_village_id in matches:
+            if effective_village_id is None:
+                raise ValueError(
+                    f'A polling station named "{cleaned}" already exists in AC {record.ac_no} '
+                    f'(ps_id={m_ps_id}); assign a verified village before reusing this name.'
+                )
+            if m_village_id is None or int(m_village_id) == effective_village_id:
+                raise ValueError(
+                    f'A polling station named "{cleaned}" already exists in AC {record.ac_no} '
+                    f'in the same or unverified village (ps_id={m_ps_id}).'
+                )
+        record.name = cleaned
+
     # ac_no reassignment intentionally unsupported
-    await session.flush()
+    try:
+        async with session.begin_nested():
+            await session.flush()
+    except IntegrityError as exc:
+        if is_ac_name_unique_violation(exc):
+            raise ValueError(
+                f'Database constraint uq_polling_station_ac_name (ac_no, name) prevents '
+                f'renaming to "{record.name}" across different villages in AC {record.ac_no} until schema approval.'
+            ) from exc
+        raise
     after = await get_polling_station(session, ps_id)
     assert after is not None
     await record_admin_audit(

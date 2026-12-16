@@ -45,6 +45,7 @@ export function jobDisplayTitle(job) {
   }
   const mode = job.payload?.processing_mode || job.ai_mode || "hybrid";
   const labels = {
+    adaptive_ai: "Adaptive AI correction",
     ai_first: "AI-first scan",
     deep_ai: "Deep AI verification",
     deterministic: "Deterministic scan",
