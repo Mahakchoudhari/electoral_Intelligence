@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .common import rows
+from .json_normalize import normalize_for_jsonb
 from .text_keys import match_key, normalize_token
 
 
@@ -73,9 +74,15 @@ def _assess_station_village(
     v_ac_raw = station.get("village_ac_no")
     v_ac = int(v_ac_raw) if v_ac_raw is not None else None
     booth_vids = sorted({int(b["village_id"]) for b in booths if b.get("village_id") is not None})
+    booth_acs = sorted({int(b["ac_no"]) for b in booths if b.get("ac_no") is not None})
     election_ids = sorted({int(b["election_id"]) for b in booths if b.get("election_id") is not None})
     booth_nos = [str(b["booth_no"]) for b in booths if b.get("booth_no") is not None][:20]
     vr_conflict = bool(isinstance(village_resolution, dict) and village_resolution.get("conflict"))
+    vr_best_vid = (
+        (village_resolution.get("best") or {}).get("village_id")
+        if isinstance(village_resolution, dict) and isinstance(village_resolution.get("best"), dict)
+        else None
+    )
 
     reason: str | None = None
     if vid is None:
@@ -84,10 +91,13 @@ def _assess_station_village(
     elif v_ac is not None and v_ac != int(ac_no):
         status = "ambiguous"
         reason = "station_village_ac_mismatch"
+    elif any(bac != int(ac_no) for bac in booth_acs):
+        status = "ambiguous"
+        reason = "conflicting_booth_ac"
     elif len(booth_vids) > 1 or any(bvid != vid for bvid in booth_vids):
         status = "ambiguous"
         reason = "conflicting_booth_villages"
-    elif vr_conflict:
+    elif vr_conflict or (vr_best_vid is not None and int(vr_best_vid) != vid):
         status = "ambiguous"
         reason = "village_resolution_conflict"
     else:
@@ -126,19 +136,21 @@ class DuplicateEvaluation:
     other_village_matches: list[dict[str, Any]] = field(default_factory=list)
 
     def as_evidence(self) -> dict[str, Any]:
-        return {
-            "ac_no": self.ac_no,
-            "ps_id": self.ps_id,
-            "proposed_name": self.proposed_name,
-            "normalized_name": self.normalized_name,
-            "status": self.status,
-            "has_blocking_conflict": self.has_blocking_conflict,
-            "needs_investigation": self.needs_investigation,
-            "primary_collision_ps_id": self.primary_collision_ps_id,
-            "target": self.target,
-            "blocking_matches": self.blocking_matches,
-            "other_village_matches": self.other_village_matches,
-        }
+        return normalize_for_jsonb(
+            {
+                "ac_no": self.ac_no,
+                "ps_id": self.ps_id,
+                "proposed_name": self.proposed_name,
+                "normalized_name": self.normalized_name,
+                "status": self.status,
+                "has_blocking_conflict": self.has_blocking_conflict,
+                "needs_investigation": self.needs_investigation,
+                "primary_collision_ps_id": self.primary_collision_ps_id,
+                "target": self.target,
+                "blocking_matches": self.blocking_matches,
+                "other_village_matches": self.other_village_matches,
+            }
+        )
 
 
 async def evaluate_station_name_duplicate(

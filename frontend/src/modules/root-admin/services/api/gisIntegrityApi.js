@@ -33,6 +33,10 @@ export const testAiConnection = (body) => post("/ai/test", body);
 export const getAuditAiRuns = (auditId) => rootAdminRequest(`${base}/audits/${auditId}/ai-runs`);
 export const getIssueEvidence = (auditId, issueId) => rootAdminRequest(`${base}/audits/${auditId}/issues/${issueId}/evidence`);
 
+/**
+ * GIS worker heartbeat and active job snapshots.
+ * When `ac_no` is set, `active_polling_identity_jobs` is scoped to that AC.
+ */
 export const getWorkersStatus = (params, options = {}) =>
   rootAdminRequest(`${base}/workers/status${params ? `?${query(params)}` : ""}`, options);
 export const submitGisJob = (body) => post("/jobs", body);

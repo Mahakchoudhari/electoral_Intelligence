@@ -113,6 +113,94 @@
   border-radius: var(--ra-radius-12);
 }
 
+.pi-ac-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--ra-space-150);
+  margin: 0 0 var(--ra-space-200);
+  padding: 0;
+}
+
+.pi-ac-counts div {
+  margin: 0;
+  padding: var(--ra-space-150);
+  background: var(--ra-surface-muted);
+  border-radius: var(--ra-radius-8);
+}
+
+.pi-ac-counts dt {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ra-text-muted);
+}
+
+.pi-ac-counts dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ra-structural);
+}
+
+.pi-spend-limit {
+  max-width: 16rem;
+}
+
+.pi-live-job {
+  margin-top: var(--ra-space-200);
+}
+
+.pi-job-card.is-running {
+  border-color: var(--ra-accent-soft);
+}
+
+.pi-job-card.is-paused {
+  border-color: var(--ra-warning, #c49000);
+}
+
+.pi-job-card.is-paused-budget {
+  border-color: var(--ra-warning, #c49000);
+}
+
+.pi-job-card.is-paused-provider {
+  border-color: #b8860b;
+}
+
+.pi-job-card.is-paused-timeout {
+  border-color: #8b6914;
+}
+
+.pi-live-section-title {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ra-text-muted);
+}
+
+.pi-live-section-title:first-of-type {
+  margin-top: 0;
+}
+
+.pi-review-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+  font-size: 11px;
+}
+
+.pi-job-card.is-failed:not(.is-paused) {
+  border-color: var(--ra-danger-soft);
+}
+
+.pi-job-card.is-completed {
+  border-color: var(--ra-success-soft);
+}
+
 .pi-metric-card h3 {
   margin: 0 0 4px;
   font-size: 11px;

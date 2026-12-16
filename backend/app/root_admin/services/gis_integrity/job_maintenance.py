@@ -219,9 +219,17 @@ def _public_active_identity(row: dict[str, Any]) -> dict[str, Any]:
     """Strip large per-record AI checkpoints from worker-status snapshots."""
     data = serialize(dict(row))
     payload = dict(data.get("payload") or {})
-    checkpoints = payload.pop("ai_checkpoints", {})
+    v1 = payload.pop("ai_checkpoints", {})
+    v2 = payload.pop("ai_v2_checkpoints", {})
+    failures = payload.pop("ai_v2_failures", {})
+    payload.pop("ai_v2_cursor", None)
     data["payload"] = payload
-    data["checkpoint_records"] = len(checkpoints) if isinstance(checkpoints, dict) else 0
+    if isinstance(data.get("result"), dict):
+        result = dict(data["result"])
+        result.pop("provider_diagnostics", None)
+        data["result"] = result
+    data["checkpoint_records"] = (len(v1) if isinstance(v1, dict) else 0) + (len(v2) if isinstance(v2, dict) else 0)
+    data["failed_station_count"] = len(failures) if isinstance(failures, dict) else 0
     return data
 
 

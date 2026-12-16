@@ -829,6 +829,9 @@ class AiProviderFactory:
         allow_fallback: bool = True,
         request_guard=None,
         release_guard=None,
+        on_attempt_result=None,
+        prompt_char_limit: int | None = None,
+        input_token_reservation: int | None = None,
     ) -> AiCallResult:
         if not self.config.enabled:
             chosen = provider or self.config.default_provider
@@ -846,7 +849,12 @@ class AiProviderFactory:
             if _get_provider_keys(alt_name):
                 provider_specs.append((alt_name, None))
 
-        bounded_prompt = user_prompt[: self.config.max_prompt_chars] if self.config.max_prompt_chars else user_prompt
+        if prompt_char_limit is not None and len(user_prompt) > prompt_char_limit:
+            return AiCallResult(provider=primary_name, model=model or self.config.gemini_model,
+                                ok=False, error="Prompt exceeds explicit character limit",
+                                failure_kind="prompt_too_large")
+        bounded_prompt = (user_prompt if prompt_char_limit is not None else
+                          (user_prompt[: self.config.max_prompt_chars] if self.config.max_prompt_chars else user_prompt))
         last_result: AiCallResult | None = None
         if self._closed:
             raise RuntimeError("AI provider manager is closed")
@@ -909,7 +917,8 @@ class AiProviderFactory:
                     # Re-check shared cooldown after waiting; other tasks may have hit 429.
                     if self._provider_until.get(scope, 0) > time.monotonic():
                         break
-                    in_tok_est = (len(system_prompt) + len(bounded_prompt) + 1) // 2
+                    in_tok_est = (input_token_reservation if input_token_reservation is not None else
+                                  (len(system_prompt) + len(bounded_prompt) + 1) // 2)
                     out_tok_est = max_output_tokens or self.config.max_output_tokens
                     await self._pace(prov_name, selected_model, in_tok_est + out_tok_est)
                     if self._provider_until.get(scope, 0) > time.monotonic():
@@ -953,6 +962,10 @@ class AiProviderFactory:
                     last_result = result
                     self.metrics["tokens"] += result.total_tokens
                     self.metrics["estimated_cost_usd"] += result.estimated_cost_usd or 0
+                    if on_attempt_result is not None:
+                        reported = on_attempt_result(result)
+                        if inspect.isawaitable(reported):
+                            await reported
                     if result.ok:
                         health.update(failures=0, last_success=time.time(), until=0)
                         return result

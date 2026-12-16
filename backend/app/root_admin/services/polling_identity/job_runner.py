@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import json
 import time
@@ -15,9 +16,10 @@ from sqlalchemy import text as sa_text
 
 from .ai import parse_with_ai
 from ..gis_integrity.ai_providers import AiProviderFactory
-from .ai_batch import BatchInterpreter, ProviderPaused, BudgetExceeded
+from .ai_batch import BatchInterpreter, V2BatchInterpreter, ProviderPaused, BudgetExceeded
 from . import defaults as correction_defaults
-from .ai_contract import PROMPT_VERSION
+from .ai_contract import PROMPT_VERSION, V2_PROMPT_VERSION, V2IdentityResult
+from .ai_context import build_context
 from .ai_proposals import draft_ai_proposals
 from .audit import scan_ac
 from .common import (
@@ -779,6 +781,197 @@ async def execute_claimed_job(runtime, job, *, ai_factory=None, **kwargs):
         await factory.close()
 
 
+def _v2_source_key(context: dict, station: dict, provider: str, model: str) -> str:
+    """Bind a checkpoint to source identity, catalogue, prompt and provider."""
+    source = {"prompt_version": V2_PROMPT_VERSION, "provider": provider, "model": model,
+              "ac": context["ac"], "station": station,
+              "village_catalogue": context["village_catalogue"]}
+    return hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def _uses_v2_contract(payload: dict) -> bool:
+    """Unmarked queued and resumed jobs retain their original V1 path."""
+    return payload.get("interpretation_contract") == "v2"
+
+
+async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_factory,
+                       queue, job_id, lease_id, fencing, lease_seconds, created_by,
+                       db_sem, check_cancel, progress_cb):
+    """V2 branch inside the existing claimed-job lease, queue and heartbeat."""
+    from ..gis_integrity.queue import JobCancelledError, LeaseLostError
+
+    lock = asyncio.Lock()
+    checkpoints = dict(payload.get("ai_v2_checkpoints") or {})
+    failures = dict(payload.get("ai_v2_failures") or {})
+    cursors = dict(payload.get("ai_v2_cursor") or {})
+    processed = int(payload.get("processed_records") or 0)
+    drafted = int(payload.get("proposals_drafted") or 0)
+    unresolved = int(payload.get("unresolved_records") or 0)
+    proposal_ids: list[str] = []
+
+    async def save_state(state):
+        async with lock:
+            async with _identity_db_session(runtime, db_sem) as session:
+                changed = await session.execute(sa_text(
+                    "UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) "
+                    "WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence "
+                    "AND status='running'"),
+                    {"state": json.dumps(state), "jid": job_id, "lease": lease_id, "fence": fencing})
+                if changed.rowcount != 1:
+                    raise LeaseLostError("Lost V2 job ownership while saving state")
+
+    async def save_usage(_metrics):
+        await save_state({"ai_metrics": dict(interpreter.metrics)})
+
+    interpreter.persist_usage = save_usage
+    async with _identity_db_session(runtime, db_sem) as session:
+        total = int(await session.scalar(sa_text(
+            "SELECT count(*) FROM public.polling_stations WHERE ac_no=ANY(:acs)"), {"acs": ac_targets}) or 0)
+    await save_state({"total_records": total})
+    batch_size = max(1, min(30, int(payload.get("batch_size") or 30)))
+    for ac_no in ac_targets:
+        async with _identity_db_session(runtime, db_sem) as session:
+            ac_row = await one(session, "SELECT name FROM public.ac WHERE ac_no=:ac", ac=ac_no)
+            if ac_row is None:
+                raise ValueError(f"AC {ac_no} does not exist")
+            village_catalog = await rows(session,
+                "SELECT village_id,ac_no,name,locality_type FROM public.villages WHERE ac_no=:ac ORDER BY village_id",
+                ac=ac_no)
+        after = int(cursors.get(str(ac_no), 0))
+        while True:
+            check_cancel()
+            async with _identity_db_session(runtime, db_sem) as session:
+                findings = await scan_ac(session, ac_no=ac_no, include_all=True,
+                                         after_ps_id=after, page_size=batch_size)
+            if not findings:
+                break
+            stations = [{"ps_id": f["ps_id"], "original_name": f["station_name"],
+                         "village_id": f.get("village_id"), "village_name": f.get("village_name"),
+                         "booths": [{"booth_id": b["booth_id"], "booth_no": b.get("booth_no"),
+                                     "original_name": b.get("booth_name"),
+                                     "village_id": b.get("village_id"), "village_name": b.get("village_name")}
+                                    for b in f.get("booths", [])]}
+                        for f in findings]
+            context = build_context(ac_no=ac_no, ac_name=ac_row["name"],
+                                    stations=stations, village_catalogue=village_catalog)
+            source_keys = {s["ps_id"]: _v2_source_key(context, s, interpreter.provider, interpreter.model)
+                           for s in context["stations"]}
+            resolved: dict[int, V2IdentityResult] = {}
+            pending = []
+            for station in context["stations"]:
+                ps_id = station["ps_id"]
+                prior = checkpoints.get(f"{ac_no}:{ps_id}") or {}
+                if (prior.get("contract") == "v2" and prior.get("prompt_version") == V2_PROMPT_VERSION
+                        and prior.get("key") == source_keys[ps_id] and prior.get("status") == "resolved"):
+                    try:
+                        resolved[ps_id] = V2IdentityResult.model_validate(prior["result"])
+                        continue
+                    except (ValueError, TypeError, KeyError):
+                        pass
+                pending.append(station)
+
+            async def save_results(accepted):
+                for ps_id, value in accepted.items():
+                    checkpoints[f"{ac_no}:{ps_id}"] = {
+                        "contract": "v2", "prompt_version": V2_PROMPT_VERSION,
+                        "ac_no": ac_no, "ps_id": ps_id, "key": source_keys[ps_id],
+                        "provider": interpreter.provider, "model": interpreter.model,
+                        "status": "resolved", "result": value.model_dump(),
+                    }
+                await save_state({"ai_v2_checkpoints": dict(checkpoints),
+                                  "ai_metrics": dict(interpreter.metrics)})
+
+            interpreter.persist_results = save_results
+            if pending:
+                pending_context = {**context, "stations": pending}
+                resolved.update(await interpreter.interpret(pending_context, cancel_check=check_cancel))
+            # Correlation is checked by the engine and again before drafting.
+            expected = {s["ps_id"]: {b["booth_id"] for b in s["booths"]}
+                        for s in context["stations"]}
+            for ps_id, value in list(resolved.items()):
+                if (value is None or ps_id not in expected or value.ps_id != ps_id
+                        or {b.booth_id for b in value.booths} != expected[ps_id]):
+                    resolved.pop(ps_id)
+
+            async with lock:
+                async with _identity_db_session(runtime, db_sem) as session:
+                    owned = await one(session,
+                        "SELECT job_id FROM public.polling_identity_jobs WHERE job_id=:jid "
+                        "AND lease_id=:lease AND fencing_token=:fence AND status='running' "
+                        "AND cancel_requested=false FOR UPDATE",
+                        jid=job_id, lease=lease_id, fence=fencing)
+                    if not owned:
+                        raise LeaseLostError("Lost V2 job ownership before drafting")
+                    for finding in findings:
+                        ps_id = int(finding["ps_id"])
+                        value = resolved.get(ps_id)
+                        if value is None:
+                            failures[f"{ac_no}:{ps_id}"] = {"status": "failed", "reason": interpreter.failure_reasons.get(ps_id, "AI result correlation invalid"),
+                                                             "prompt_version": V2_PROMPT_VERSION}
+                            unresolved += 1
+                        else:
+                            props = await draft_ai_proposals(session, job_id=job_id, finding=finding,
+                                output=value, created_by=created_by, provider=interpreter.provider,
+                                model=interpreter.model, village_catalog=village_catalog)
+                            drafted += len(props)
+                            proposal_ids.extend(str(p["proposal_id"]) for p in props if p)
+                            if (value.station_name is None and value.locality_name is None
+                                    and value.matched_village_id is None
+                                    and all(b.booth_name is None for b in value.booths)):
+                                unresolved += 1
+                        checkpoints.pop(f"{ac_no}:{ps_id}", None)
+                        processed += 1
+                        after = ps_id
+                        cursors[str(ac_no)] = ps_id
+                    interpreter.metrics["failed_records"] = len(failures)
+                    pct = min(95, 5 + int(90 * processed / max(1, total)))
+                    phase = (f"AC {ac_no}: {processed}/{total} stations processed · "
+                             f"{drafted} draft correction(s) · {len(failures)} failed")[:200]
+                    state = {"ai_v2_cursor": dict(cursors), "ai_v2_checkpoints": dict(checkpoints),
+                             "ai_v2_failures": dict(failures), "ai_metrics": dict(interpreter.metrics),
+                             "processed_records": processed, "proposals_drafted": drafted,
+                             "unresolved_records": unresolved, "total_records": total,
+                             "prompt_version": V2_PROMPT_VERSION}
+                    await session.execute(sa_text(
+                        "UPDATE public.polling_identity_jobs SET progress=:pct, phase=:phase, "
+                        "heartbeat_at=now(), lease_expires_at=now()+make_interval(secs => :lease_secs), "
+                        "payload=payload || CAST(:state AS jsonb) "
+                        "WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence"),
+                        {"pct": pct, "phase": phase, "state": json.dumps(state),
+                         "jid": job_id, "lease": lease_id, "fence": fencing,
+                         "lease_secs": lease_seconds})
+            if get_job_infra_settings().redis_enabled:
+                await publish_queue_progress("polling_identity", job_id=job_id,
+                    progress=pct, phase=phase, ac_no=ac_no, seq=processed)
+
+    async with _identity_db_session(runtime, db_sem) as session:
+        proposals_n = int(await session.scalar(sa_text(
+            "SELECT count(*) FROM public.polling_identity_proposals WHERE job_id=:jid "
+            "OR evidence->'seen_on_job_ids' @> CAST(:seen AS jsonb)"),
+            {"jid": job_id, "seen": json.dumps([str(job_id)])}) or 0)
+        result = {"processing_mode": "adaptive_ai", "prompt_version": V2_PROMPT_VERSION,
+                  "ac_nos": ac_targets, "total_records": total, "processed_records": processed,
+                  "successful_records": max(0, processed - unresolved),
+                  "failed_records": len(failures), "unresolved_records": unresolved,
+                  "remaining_records": max(0, total - processed),
+                  "proposals_drafted": proposals_n, "corrections_drafted": proposals_n,
+                  "ai_metrics": dict(interpreter.metrics), "provider_diagnostics": ai_factory.diagnostics(),
+                  "proposal_ids": proposal_ids[-500:]}
+        check_cancel()
+        owned = await one(session,
+            "SELECT cancel_requested FROM public.polling_identity_jobs WHERE job_id=:jid "
+            "AND lease_id=:lease AND fencing_token=:fence AND status='running' FOR UPDATE",
+            jid=job_id, lease=lease_id, fence=fencing)
+        if not owned:
+            raise LeaseLostError("Lost V2 job ownership before completion")
+        if owned.get("cancel_requested"):
+            raise JobCancelledError("Cancellation requested before V2 completion")
+        ok = await queue.complete(session, job_id=job_id, lease_id=lease_id,
+                                  fencing_token=fencing, result=result)
+        if not ok:
+            raise LeaseLostError("Lost V2 job ownership before completion")
+
+
 async def _execute_claimed_job(
     runtime,
     job: dict[str, Any],
@@ -909,11 +1102,41 @@ async def _execute_claimed_job(
                     dc=int(district_code),
                 )
                 ac_targets = [int(r["ac_no"]) for r in ac_rows]
+        if _uses_v2_contract(payload):
+            if (payload.get("processing_mode") != "adaptive_ai"
+                    or payload.get("prompt_version") != V2_PROMPT_VERSION):
+                raise ValueError("Unsupported V2 interpretation contract or prompt version")
+            interpreter = V2BatchInterpreter(
+                ai_factory, provider=ai_provider, model=ai_model,
+                max_tokens=int(payload.get("max_tokens", correction_defaults.MAX_TOKENS)),
+                max_cost_usd=float(payload.get("max_cost_usd", correction_defaults.MAX_COST_USD)),
+                deadline_seconds=int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)),
+            )
+            interpreter.metrics.update({k: v for k, v in (payload.get("ai_metrics") or {}).items()
+                                        if k in interpreter.metrics})
+            # A previous worker cannot leave an in-flight reservation after its
+            # lease has ended. Clear stale reservation snapshots on recovery.
+            interpreter.metrics["reserved_tokens"] = 0
+            interpreter.metrics["reserved_cost_usd"] = 0.0
+            if job.get("started_at"):
+                started = job["started_at"]
+                if isinstance(started, str):
+                    started = datetime.fromisoformat(started)
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                remaining = int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)) - (datetime.now(timezone.utc)-started).total_seconds()
+                interpreter.deadline = time.monotonic() + max(0, remaining)
+            await _run_v2_scan(runtime, job=job, payload=payload, ac_targets=ac_targets,
+                interpreter=interpreter, ai_factory=ai_factory, queue=queue, job_id=job_id,
+                lease_id=lease_id, fencing=fencing, lease_seconds=lease_seconds,
+                created_by=created_by, db_sem=db_sem, check_cancel=_check_cancel,
+                progress_cb=progress_cb)
+            return
         # Retain drafts and durable per-record checkpoints after a lease recovery.
         ai_first = payload.get("processing_mode") in ("ai_first", "deep_ai", "adaptive_ai")
         interpreter = BatchInterpreter(ai_factory, provider=ai_provider, model=ai_model, cache=ai_cache,
             job_id=job_id,
-            batch_size=min(int(payload.get("batch_size", correction_defaults.MAX_BATCH_SIZE)), correction_defaults.MAX_BATCH_SIZE) if payload.get("processing_mode") == "adaptive_ai" else int(payload.get("batch_size", correction_defaults.MAX_BATCH_SIZE)),
+            batch_size=min(int(payload.get("batch_size", correction_defaults.LEGACY_MAX_BATCH_SIZE)), correction_defaults.LEGACY_MAX_BATCH_SIZE) if payload.get("processing_mode") == "adaptive_ai" else int(payload.get("batch_size", correction_defaults.LEGACY_MAX_BATCH_SIZE)),
             max_tokens=int(payload.get("max_tokens", correction_defaults.MAX_TOKENS)),
             max_cost_usd=float(payload.get("max_cost_usd", correction_defaults.MAX_COST_USD)),
             deadline_seconds=int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)))

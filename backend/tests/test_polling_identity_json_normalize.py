@@ -17,6 +17,7 @@ if str(BACKEND) not in sys.path:
 from app.root_admin.services.polling_identity.json_normalize import (  # noqa: E402
     JsonNormalizationError,
     normalize_for_jsonb,
+    normalize_row_mapping,
 )
 
 
@@ -71,6 +72,19 @@ class JsonNormalizeTests(unittest.TestCase):
 
         with self.assertRaises(JsonNormalizationError):
             normalize_for_jsonb({"bad": Opaque()})
+
+    def test_rejects_non_finite_floats_and_supports_row_proxy(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(JsonNormalizationError):
+                normalize_for_jsonb({"score": bad})
+
+        class _FakeRowProxy:
+            def __init__(self, mapping):
+                self._mapping = mapping
+
+        proxy = _FakeRowProxy(_FakeSqlRow({"ps_id": 5, "amount": Decimal("0.91")}))
+        self.assertEqual(normalize_row_mapping(proxy), {"ps_id": 5, "amount": "0.91"})
+        self.assertEqual(normalize_for_jsonb({"tags": frozenset(["a"])}), {"tags": ["a"]})
 
 
 if __name__ == "__main__":

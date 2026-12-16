@@ -3,7 +3,11 @@ import Pagination from "../../components/Pagination.jsx";
 import StatusBadge from "../../components/StatusBadge.jsx";
 import { useRootAdminToast } from "../../hooks/useToast.js";
 import { DEFAULT_PAGE_SIZE } from "../../services/api/pagination.js";
-import { listConstituencyOptions, listDistrictOptions } from "../../services/api/geographyApi.js";
+import {
+  getConstituency,
+  listConstituencyOptions,
+  listDistrictOptions,
+} from "../../services/api/geographyApi.js";
 import { getWorkersStatus } from "../../services/api/gisIntegrityApi.js";
 import * as api from "../../services/api/pollingIdentityApi.js";
 import { useJobEventStream } from "../../hooks/useJobEventStream.js";
@@ -11,28 +15,48 @@ import { JOB_STREAM_DOMAINS } from "../../hooks/jobStreamDomains.js";
 import "./PollingIdentity.css";
 import {
   BATCH_MAX,
+  CORRECTION_STRATEGY,
+  CORRECTION_STRATEGY_LABEL,
+  DEFAULT_SPEND_LIMIT_USD,
   TABS,
   TERMINAL_JOB_STATUSES,
   encodingLabel,
+  formatCount,
+  formatUsd,
   formatWhen,
+  getEffectiveBatchTarget,
+  getJobPauseKind,
   humanizeJobError,
+  isBudgetPausedJob,
+  isProviderPausedJob,
+  isScanCorrectionJob,
   isStep4BulkAction,
   jobDisplayTitle,
+  jobStatusCssClass,
+  jobStatusLabel,
   jobStatusTone,
   kindLabel,
-  previewCell,
+  proposalReviewFields,
+  formatProposalReviewSummary,
   shortJobId,
+  shouldMonitorScanJob,
   summarizeApplyJobResult,
+  summarizeLiveJobMetrics,
   summarizeScanJobResult,
   formatScanJobStage,
   SCAN_STATIONS_CORRECTIONS_HINT,
   isWorkerHealthy,
   mergeJobLists,
+  normalizeBreakdownByKind,
+  PROPOSAL_KIND_FILTER_OPTIONS,
 } from "./pollingIdentityUtils.js";
 
 const EMPTY = [];
-const APPLY_JOB_POLL_MS = 2000;
+const APPLY_JOB_POLL_MS = 5000;
 const APPLY_JOB_TIMEOUT_MS = 15 * 60 * 1000;
+const LIVE_JOB_POLL_MS_ACTIVE = 5000;
+const LIVE_JOB_POLL_MS_PAUSED = 30000;
+const ACTIVE_JOBS_POLL_MS = 5000;
 const AI_RETRY_KINDS = new Set(["normalize_station_name", "set_booth_name", "set_locality_type"]);
 
 function batchBusyLabel(action, busyAction) {
@@ -66,12 +90,12 @@ export default function PollingIdentityPage() {
   const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
 
-  const [aiMode, setAiMode] = useState("adaptive_ai");
-  const [batchSize, setBatchSize] = useState(10);
   const [provider, setProvider] = useState("openai");
   const [model, setModel] = useState("");
-  const [costLimit, setCostLimit] = useState(0.5);
+  const [costLimit, setCostLimit] = useState(DEFAULT_SPEND_LIMIT_USD);
   const [totalStations, setTotalStations] = useState(null);
+  const [totalBooths, setTotalBooths] = useState(null);
+  const [liveJobDetail, setLiveJobDetail] = useState(null);
   const [encodingFilter, setEncodingFilter] = useState("all");
   const [jobFilter, setJobFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -87,6 +111,7 @@ export default function PollingIdentityPage() {
   const [identityConfig, setIdentityConfig] = useState(null);
   const [applyJobTrack, setApplyJobTrack] = useState(null);
   const trackedApplyJobIdRef = useRef(null);
+  const liveJobPollInFlightRef = useRef(false);
   const activeAcRef = useRef(ac);
   const initializedJobFilterAcRef = useRef(null);
 
@@ -96,6 +121,43 @@ export default function PollingIdentityPage() {
 
   const step4BulkInFlight = busy && isStep4BulkAction(busyAction);
   const step4ApplyGuard = step4BulkInFlight || Boolean(applyJobTrack);
+
+  const resetAcWorkspaceState = useCallback(() => {
+    setPage(1);
+    setSelected(new Set());
+    setFocusedProposalId(null);
+    setJobFilter("");
+    initializedJobFilterAcRef.current = null;
+    trackedApplyJobIdRef.current = null;
+    setApplyJobTrack(null);
+    setJobs([]);
+    setProposals([]);
+    setProposalsTotal(0);
+    setScopeSummary(null);
+    setAcMetrics(null);
+    setLiveJobDetail(null);
+    setTotalStations(null);
+    setTotalBooths(null);
+  }, []);
+
+  const acListOptions = district ? acs : EMPTY;
+  const overviewStationCount = ac ? totalStations : null;
+  const overviewBoothCount = ac ? totalBooths : null;
+
+  const selectTab = useCallback(
+    (tabId) => {
+      if (tabId === "history" && statusFilter === "draft") {
+        setStatusFilter("applied");
+        setPage(1);
+      }
+      if (tabId === "review" && (statusFilter === "applied" || statusFilter === "rejected")) {
+        setStatusFilter("draft");
+        setPage(1);
+      }
+      setActiveTab(tabId);
+    },
+    [statusFilter]
+  );
 
   const acLabel = useMemo(() => {
     const row = acs.find((r) => String(r.ac_no) === String(ac));
@@ -113,9 +175,12 @@ export default function PollingIdentityPage() {
       if (!stopped) {
         setIdentityConfig(cfg);
         if (cfg?.correction_defaults?.provider) setProvider(cfg.correction_defaults.provider);
-        if (cfg?.recommended_mode) setAiMode(cfg.recommended_mode);
-        if (cfg?.correction_defaults?.max_batch_size) setBatchSize(cfg.correction_defaults.max_batch_size);
-        if (cfg?.correction_defaults?.max_cost_usd != null) setCostLimit(cfg.correction_defaults.max_cost_usd);
+        if (cfg?.correction_defaults?.model) {
+          setModel((prev) => prev || cfg.correction_defaults.model);
+        }
+        if (cfg?.correction_defaults?.max_cost_usd != null) {
+          setCostLimit(cfg.correction_defaults.max_cost_usd);
+        }
       }
     }).catch(() => {});
     return () => {
@@ -124,12 +189,24 @@ export default function PollingIdentityPage() {
   }, []);
 
   useEffect(() => {
-    if (!ac) { setTotalStations(null); return undefined; }
+    if (!ac) return undefined;
     let stopped = false;
-    api.getIdentityStationCount(ac).then((result) => {
-      if (!stopped) setTotalStations(result.total_records);
-    }).catch(() => { if (!stopped) setTotalStations(null); });
-    return () => { stopped = true; };
+    const reqAc = ac;
+    Promise.all([api.getIdentityStationCount(reqAc), getConstituency(Number(reqAc))])
+      .then(([stationRes, acRow]) => {
+        if (stopped || activeAcRef.current !== reqAc) return;
+        setTotalStations(stationRes?.total_records ?? null);
+        setTotalBooths(acRow?.booth_count ?? null);
+      })
+      .catch(() => {
+        if (!stopped && activeAcRef.current === reqAc) {
+          setTotalStations(null);
+          setTotalBooths(null);
+        }
+      });
+    return () => {
+      stopped = true;
+    };
   }, [ac]);
 
   useEffect(() => {
@@ -148,10 +225,7 @@ export default function PollingIdentityPage() {
 
   useEffect(() => {
     let stopped = false;
-    if (!district) {
-      setAcs([]);
-      return undefined;
-    }
+    if (!district) return undefined;
     listConstituencyOptions({ district_code: district })
       .then((data) => {
         if (!stopped) setAcs(data.items || []);
@@ -181,7 +255,7 @@ export default function PollingIdentityPage() {
       ]);
       if (activeAcRef.current !== reqAc) return;
       const conflicts = breakdown?.field_conflicts_among_active?.length || 0;
-      const byKind = breakdown?.by_kind || {};
+      const byKind = normalizeBreakdownByKind(breakdown?.by_kind);
       const informational =
         (byKind.investigate_village_conflict || 0) + (byKind.unresolved_encoding || 0);
       setAcMetrics({
@@ -278,45 +352,35 @@ export default function PollingIdentityPage() {
   );
 
   useEffect(() => {
-    if (!ac) return;
-    loadAcMetrics();
+    if (!ac) return undefined;
+    queueMicrotask(() => {
+      void loadAcMetrics();
+    });
+    return undefined;
   }, [ac, loadAcMetrics]);
 
   useEffect(() => {
     if (!ac) return undefined;
-    if (activeTab === "jobs") loadJobs({ fullDetail: true });
-    else if (activeTab === "review" || activeTab === "history") {
-      loadProposals();
-      loadJobs({ silent: true, fullDetail: false });
-    } else if (activeTab === "overview") loadJobs({ silent: true, fullDetail: false });
+    queueMicrotask(() => {
+      if (activeTab === "jobs") void loadJobs({ fullDetail: true });
+      else if (activeTab === "review" || activeTab === "history") {
+        void loadProposals();
+        void loadJobs({ silent: true, fullDetail: false });
+      } else if (activeTab === "overview") void loadJobs({ silent: true, fullDetail: false });
+    });
     return undefined;
-  }, [ac, activeTab, loadJobs, loadProposals]);
-
-  useEffect(() => {
-    if (activeTab === "history" && statusFilter === "draft") {
-      setStatusFilter("applied");
-      setPage(1);
-    }
-    if (activeTab === "review" && (statusFilter === "applied" || statusFilter === "rejected")) {
-      setStatusFilter("draft");
-      setPage(1);
-    }
-  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps -- tab-driven defaults only
-
-  useEffect(() => {
-    if (activeTab === "review" || activeTab === "history") loadProposals();
-  }, [page, pageSize, statusFilter, jobFilter, kindFilter, encodingFilter]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    setPage(1);
-    setSelected(new Set());
-    setFocusedProposalId(null);
-    setJobFilter("");
-    initializedJobFilterAcRef.current = null;
-    trackedApplyJobIdRef.current = null;
-    setApplyJobTrack(null);
-    if (!ac) setActiveTab("overview");
-  }, [ac]);
+  }, [
+    ac,
+    activeTab,
+    page,
+    pageSize,
+    statusFilter,
+    jobFilter,
+    kindFilter,
+    encodingFilter,
+    loadJobs,
+    loadProposals,
+  ]);
 
   const onJobEvent = useCallback(
     (envelope) => {
@@ -390,6 +454,69 @@ export default function PollingIdentityPage() {
       ),
     [jobs]
   );
+
+  const trackedCorrectionJob = useMemo(() => {
+    return (
+      jobs.find(
+        (j) => String(j.ac_no) === String(ac) && shouldMonitorScanJob(j) && !j.cancel_requested
+      ) ||
+      jobs.find((j) => isScanCorrectionJob(j) && shouldMonitorScanJob(j) && !j.cancel_requested) ||
+      null
+    );
+  }, [jobs, ac]);
+
+  const displayScanJob = useMemo(() => {
+    if (!trackedCorrectionJob || !shouldMonitorScanJob(trackedCorrectionJob)) return null;
+    if (liveJobDetail?.job_id === trackedCorrectionJob.job_id) return liveJobDetail;
+    return trackedCorrectionJob;
+  }, [trackedCorrectionJob, liveJobDetail]);
+
+  useEffect(() => {
+    if (!trackedCorrectionJob?.job_id || !shouldMonitorScanJob(trackedCorrectionJob)) {
+      return undefined;
+    }
+    let stopped = false;
+    const jobId = trackedCorrectionJob.job_id;
+    const pauseKind = getJobPauseKind(trackedCorrectionJob);
+    const intervalMs =
+      pauseKind != null ||
+      trackedCorrectionJob.status === "failed"
+        ? LIVE_JOB_POLL_MS_PAUSED
+        : LIVE_JOB_POLL_MS_ACTIVE;
+    const poll = () => {
+      if (stopped || liveJobPollInFlightRef.current) return;
+      liveJobPollInFlightRef.current = true;
+      api
+        .getIdentityJob(jobId)
+        .then((row) => {
+          if (!stopped && row?.job_id === jobId) {
+            setLiveJobDetail(row);
+            if (TERMINAL_JOB_STATUSES.has(row.status) && !shouldMonitorScanJob(row)) {
+              loadJobs({ silent: true, fullDetail: activeTab === "jobs" });
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          liveJobPollInFlightRef.current = false;
+        });
+    };
+    poll();
+    const id = window.setInterval(poll, intervalMs);
+    return () => {
+      stopped = true;
+      clearInterval(id);
+      liveJobPollInFlightRef.current = false;
+    };
+  }, [trackedCorrectionJob, activeTab, loadJobs]);
+
+  useEffect(() => {
+    if (!ac || !hasActiveJobs) return undefined;
+    const id = window.setInterval(() => {
+      loadJobs({ silent: true, fullDetail: activeTab === "jobs" });
+    }, ACTIVE_JOBS_POLL_MS);
+    return () => clearInterval(id);
+  }, [ac, hasActiveJobs, activeTab, loadJobs]);
 
   useEffect(() => {
     if (!ac) return undefined;
@@ -517,16 +644,21 @@ export default function PollingIdentityPage() {
   const expectedRollback = ac ? `ROLLBACK AC ${ac}` : "";
 
   const submitJob = async () => {
-    if (!ac) return;
+    if (!ac) {
+      setError("Select an assembly constituency before starting a correction job.");
+      return;
+    }
+    if (displayScanJob) return;
     setBusy(true);
     setBusyAction("submit");
     setError("");
     try {
+      const batchSize = getEffectiveBatchTarget(identityConfig);
       const job = await api.submitIdentityJob({
         scope_type: "ac",
         ac_no: Number(ac),
-        ai_mode: aiMode,
-        batch_size: Number(batchSize),
+        ai_mode: CORRECTION_STRATEGY,
+        batch_size: batchSize,
         ai_provider: provider,
         ai_model: model.trim() || null,
         max_cost_usd: Number(costLimit),
@@ -752,8 +884,11 @@ export default function PollingIdentityPage() {
             className="ra-input"
             value={district}
             onChange={(e) => {
-              setDistrict(e.target.value);
+              const nextDistrict = e.target.value;
+              setDistrict(nextDistrict);
               setAc("");
+              resetAcWorkspaceState();
+              if (!nextDistrict) setActiveTab("overview");
             }}
           >
             <option value="">Select district</option>
@@ -766,9 +901,19 @@ export default function PollingIdentityPage() {
         </label>
         <label className="ra-form-field">
           <span className="ra-form-label">Assembly constituency</span>
-          <select className="ra-input" value={ac} disabled={!district} onChange={(e) => setAc(e.target.value)}>
+          <select
+            className="ra-input"
+            value={ac}
+            disabled={!district}
+            onChange={(e) => {
+              const nextAc = e.target.value;
+              if (nextAc !== ac) resetAcWorkspaceState();
+              setAc(nextAc);
+              if (!nextAc) setActiveTab("overview");
+            }}
+          >
             <option value="">{district ? "Select AC" : "Select district first"}</option>
-            {acs.map((row) => (
+            {acListOptions.map((row) => (
               <option key={row.ac_no} value={row.ac_no}>
                 AC {String(row.ac_no).padStart(2, "0")} — {row.name}
               </option>
@@ -822,7 +967,7 @@ export default function PollingIdentityPage() {
             type="button"
             className={`pi-tab ${activeTab === tab.id ? "is-active" : ""}`}
             disabled={!ac && tab.id !== "overview"}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => selectTab(tab.id)}
           >
             {tab.label}
           </button>
@@ -837,28 +982,111 @@ export default function PollingIdentityPage() {
 
       {ac && activeTab === "overview" ? (
         <section className="pi-panel">
-          <h2 style={{ marginTop: 0 }}>Polling station correction</h2>
-          <div className="ra-action-row">
-            <span>Total records: <strong>{totalStations ?? "…"}</strong></span>
-            <span>Processing strategy: <strong>{aiMode === "adaptive_ai" ? "Adaptive AI First" : aiMode.replaceAll("_", " ")}</strong></span>
-            <label>Maximum estimated spending limit (USD) <input type="number" min={0.01} max={100} step={0.01} value={costLimit} onChange={(e) => setCostLimit(e.target.value)} /></label>
-          </div>
-          <details style={{ marginTop: 12 }}>
-            <summary>Advanced Configuration</summary>
-            <CardScanModes aiMode={aiMode} setAiMode={setAiMode} />
-            {aiMode !== "deterministic" ? <div className="ra-action-row" style={{ marginTop: 12 }}>
-              <label>Provider <select value={provider} onChange={(e) => { setProvider(e.target.value); setModel(""); }}><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
-              <label>Model <input value={model} list="polling-identity-models" maxLength={120} placeholder={identityConfig?.ai?.providers?.[provider]?.model || "Configured default"} onChange={(e) => setModel(e.target.value)} /></label>
-              <datalist id="polling-identity-models">{provider === "openai" ? <option value="gpt-6-luna" /> : null}</datalist>
-              <label>Maximum batch size <input type="number" min={1} max={aiMode === "adaptive_ai" ? 20 : 50} value={batchSize} onChange={(e) => setBatchSize(e.target.value)} /></label>
-            </div> : null}
-            <p className="ra-form-hint">Concurrency: {identityConfig?.ai?.max_concurrency ?? 3} · Prompt limit: {identityConfig?.ai?.max_prompt_chars ?? 18000} characters · Transient retries: {identityConfig?.correction_defaults?.max_transient_retries ?? 2} · Deadline: {identityConfig?.correction_defaults?.deadline_seconds ?? 3600} seconds</p>
+          <h2 style={{ marginTop: 0 }}>Correction job</h2>
+          <p className="ra-form-hint" style={{ marginTop: 0 }}>
+            One scan drafts proposals for human review — nothing is applied automatically.
+          </p>
+          <dl className="pi-ac-counts">
+            <div>
+              <dt>Polling stations</dt>
+              <dd>{overviewStationCount ?? "…"}</dd>
+            </div>
+            <div>
+              <dt>Election booths</dt>
+              <dd>{overviewBoothCount ?? "…"}</dd>
+            </div>
+            <div>
+              <dt>Strategy</dt>
+              <dd>{CORRECTION_STRATEGY_LABEL}</dd>
+            </div>
+          </dl>
+          <label className="ra-form-field pi-spend-limit">
+            <span className="ra-form-label">
+              Maximum estimated job budget (USD)
+              <span className="ra-muted" style={{ fontWeight: 400, marginLeft: 6 }}>
+                default {DEFAULT_SPEND_LIMIT_USD.toFixed(2)}
+              </span>
+            </span>
+            <input
+              className="ra-input"
+              type="number"
+              min={0.01}
+              max={100}
+              step={0.01}
+              value={costLimit}
+              onChange={(e) => setCostLimit(e.target.value)}
+            />
+          </label>
+          <details className="pi-advanced" style={{ marginTop: 12 }}>
+            <summary>Advanced configuration</summary>
+            <div className="ra-action-row" style={{ marginTop: 12 }}>
+              <label className="ra-form-field">
+                <span className="ra-form-label">AI provider</span>
+                <select
+                  className="ra-input"
+                  value={provider}
+                  onChange={(e) => {
+                    setProvider(e.target.value);
+                    setModel("");
+                  }}
+                >
+                  <option value="openai">OpenAI</option>
+                  <option value="gemini">Gemini</option>
+                </select>
+              </label>
+              <label className="ra-form-field">
+                <span className="ra-form-label">Model</span>
+                <input
+                  className="ra-input"
+                  value={model}
+                  list="polling-identity-models"
+                  maxLength={120}
+                  placeholder={
+                    identityConfig?.correction_defaults?.model ||
+                    identityConfig?.ai?.providers?.[provider]?.model ||
+                    "Server default"
+                  }
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              </label>
+              <datalist id="polling-identity-models">
+                {provider === "openai" ? <option value="gpt-6-luna" /> : null}
+              </datalist>
+            </div>
+            <p className="ra-form-hint">
+              Server batch target: {getEffectiveBatchTarget(identityConfig)} record(s) per request (adaptive
+              reduction on the worker). Concurrency: {identityConfig?.ai?.max_concurrency ?? 3} · Prompt limit:{" "}
+              {identityConfig?.ai?.max_prompt_chars ?? 18000} characters.
+            </p>
           </details>
           <div className="ra-action-row" style={{ marginTop: 16 }}>
-            <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={submitJob}>
-              {busyAction === "submit" ? "Starting…" : "Start Correction Job"}
+            <button
+              type="button"
+              className="ra-btn ra-btn-primary"
+              disabled={busy || Boolean(displayScanJob)}
+              onClick={submitJob}
+            >
+              {busyAction === "submit" ? "Starting…" : "Start correction job"}
             </button>
+            {displayScanJob ? (
+              <span className="ra-muted" style={{ fontSize: 13 }}>
+                A correction job is already {jobStatusLabel(displayScanJob).toLowerCase()}.
+              </span>
+            ) : null}
+            {!workerOnline ? (
+              <span className="ra-muted" style={{ fontSize: 13 }}>
+                GIS worker appears offline — the job will queue until a worker is available.
+              </span>
+            ) : null}
           </div>
+          {displayScanJob ? (
+            <LiveCorrectionProgress
+              job={displayScanJob}
+              onCancel={() => cancelJob(displayScanJob.job_id)}
+              onResume={(budget) => resumeJob(displayScanJob.job_id, budget)}
+              busy={busy}
+            />
+          ) : null}
           {latestCompletedJob ? (
             <div className="ra-alert ra-alert-info" style={{ marginTop: 16 }}>
               <strong>Last scan completed</strong>
@@ -1033,42 +1261,177 @@ export default function PollingIdentityPage() {
   );
 }
 
-function CardScanModes({ aiMode, setAiMode }) {
-  const modes = [
-    { id: "adaptive_ai", title: "Adaptive AI First (default)", hint: "Batch interpretation with verification only for uncertain results" },
-    { id: "deterministic", title: "Deterministic scan", hint: "Fast, rule-based" },
-    { id: "ai_first", title: "AI first (recommended)", hint: "Interpret every selected station in batches" },
-    { id: "deep_ai", title: "Deep AI", hint: "AI first with verification of uncertain results" },
-    { id: "hybrid", title: "Hybrid scan", hint: "AI for ambiguous cases" },
-    { id: "full_ai", title: "Full AI investigation", hint: "Comprehensive (slower)" },
-  ];
+function LiveMetric({ label, value }) {
   return (
-    <div className="pi-scan-modes">
-      {modes.map((m) => (
-        <label key={m.id} className="pi-scan-mode">
-          <input type="radio" name="pi-ai-mode" checked={aiMode === m.id} onChange={() => setAiMode(m.id)} />
-          <span>
-            <strong>{m.title}</strong>
-            <span className="ra-muted" style={{ display: "block", fontSize: 12 }}>
-              {m.hint}
-            </span>
-          </span>
-        </label>
-      ))}
+    <div>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
     </div>
+  );
+}
+
+function LiveCorrectionProgress({ job, onCancel, onResume, busy }) {
+  const [resumeBudget, setResumeBudget] = useState("");
+  const m = summarizeLiveJobMetrics(job);
+  const progress = m.processing.percent ?? Math.min(100, Math.max(0, Number(job.progress) || 0));
+  const statusClass = jobStatusCssClass(job);
+  const budgetPaused = isBudgetPausedJob(job);
+  const providerPaused = isProviderPausedJob(job);
+  const usageLabel =
+    m.cost.usageUsd != null
+      ? formatUsd(m.cost.usageUsd)
+      : m.cost.hasInFlightReservation
+        ? "— (in flight)"
+        : "—";
+  return (
+    <section className={`pi-live-job pi-job-card ${statusClass}`} aria-live="polite">
+      <div className="pi-job-card-header">
+        <h3 className="pi-job-card-title" style={{ margin: 0, fontSize: "1rem" }}>
+          Live correction progress
+        </h3>
+        <StatusBadge tone={jobStatusTone(job.status, job.cancel_requested, job)}>
+          {jobStatusLabel(job)}
+        </StatusBadge>
+      </div>
+      <p className="ra-muted" style={{ margin: "4px 0 12px", fontSize: 13 }}>
+        {job.phase || formatScanJobStage(job)}
+      </p>
+      <div
+        className="ra-progress-track"
+        role="progressbar"
+        aria-valuenow={progress}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
+      </div>
+      <h4 className="pi-live-section-title">Processing</h4>
+      <dl className="pi-job-meta-grid">
+        <LiveMetric
+          label="Stations"
+          value={`${formatCount(m.processing.processed)} / ${formatCount(m.processing.total)}`}
+        />
+        <LiveMetric label="Remaining" value={formatCount(m.processing.remaining)} />
+        <LiveMetric
+          label="Progress"
+          value={m.processing.percent != null ? `${m.processing.percent}%` : "—"}
+        />
+      </dl>
+      <h4 className="pi-live-section-title">Corrections</h4>
+      <dl className="pi-job-meta-grid">
+        <LiveMetric label="Proposals drafted" value={formatCount(m.corrections.proposals)} />
+        <LiveMetric label="Failed stations" value={formatCount(m.corrections.failedStations)} />
+        <LiveMetric label="Unresolved stations" value={formatCount(m.corrections.unresolvedStations)} />
+      </dl>
+      {m.corrections.failedStationCountPublic != null && m.corrections.failedStationCountPublic > 0 ? (
+        <p className="ra-form-hint" style={{ marginTop: 0 }}>
+          {formatCount(m.corrections.failedStationCountPublic)} station(s) could not be interpreted — counts are from
+          the job summary only (no checkpoint blobs in the UI).
+        </p>
+      ) : null}
+      <h4 className="pi-live-section-title">AI usage</h4>
+      <dl className="pi-job-meta-grid">
+        <LiveMetric label="Provider" value={m.ai.provider || "—"} />
+        <LiveMetric label="Model" value={m.ai.model || "—"} />
+        <LiveMetric label="API requests" value={formatCount(m.ai.apiRequests)} />
+        <LiveMetric label="Input tokens" value={formatCount(m.ai.promptTokens)} />
+        <LiveMetric label="Output tokens" value={formatCount(m.ai.outputTokens)} />
+        <LiveMetric label="Total tokens" value={formatCount(m.ai.totalTokens)} />
+        <LiveMetric label="Cache hits" value={formatCount(m.ai.cacheHits)} />
+      </dl>
+      <h4 className="pi-live-section-title">Cost</h4>
+      <dl className="pi-job-meta-grid">
+        <LiveMetric label="Maximum budget" value={formatUsd(m.cost.maxSpendLimit)} />
+        <LiveMetric label="Reserved" value={formatUsd(m.cost.reservedUsd)} />
+        <LiveMetric label="Estimated spend" value={usageLabel} />
+        <LiveMetric label="Available" value={formatUsd(m.cost.availableUsd)} />
+      </dl>
+      <h4 className="pi-live-section-title">Reliability</h4>
+      <dl className="pi-job-meta-grid">
+        <LiveMetric
+          label="Job attempts"
+          value={
+            m.reliability.attempt != null
+              ? `${m.reliability.attempt}/${m.reliability.maxAttempts ?? "?"}`
+              : "—"
+          }
+        />
+        <LiveMetric label="Schema failures" value={formatCount(m.reliability.schemaFailures)} />
+        <LiveMetric label="Failed records" value={formatCount(m.reliability.failedRecords)} />
+        <LiveMetric label="Recovered records" value={formatCount(m.reliability.recoveredRecords)} />
+      </dl>
+      {budgetPaused ? (
+        <p className="ra-form-hint">
+          Paused at the maximum spending limit. Increase the budget below to resume with saved checkpoints.
+        </p>
+      ) : null}
+      {providerPaused ? (
+        <p className="ra-form-hint">
+          Paused by the provider ({job.phase || m.reliability.pauseReason || "see phase"}). Resume when the
+          provider is ready or after the automatic wait window.
+        </p>
+      ) : null}
+      <div className="ra-action-row">
+        {budgetPaused ? (
+          <label className="ra-form-field">
+            New maximum budget (USD)
+            <input
+              type="number"
+              min={Number(job.payload?.max_cost_usd || 0) + 0.01}
+              max={100}
+              step={0.01}
+              value={resumeBudget}
+              onChange={(e) => setResumeBudget(e.target.value)}
+            />
+          </label>
+        ) : null}
+        {(budgetPaused || providerPaused) &&
+        ["ai_first", "deep_ai", "adaptive_ai"].includes(job.payload?.processing_mode) ? (
+          <button
+            type="button"
+            className="ra-btn ra-btn-sm"
+            disabled={
+              busy ||
+              (budgetPaused && !(Number(resumeBudget) > Number(job.payload?.max_cost_usd || 0)))
+            }
+            onClick={() => onResume(budgetPaused ? resumeBudget : null)}
+          >
+            Resume job
+          </button>
+        ) : null}
+        {(job.status === "queued" || job.status === "running") && !job.cancel_requested ? (
+          <button type="button" className="ra-btn ra-btn-sm" disabled={busy} onClick={onCancel}>
+            Cancel job
+          </button>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
 function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOpenHistory }) {
   const [resumeBudget, setResumeBudget] = useState("");
   const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
+  const liveMetrics = summarizeLiveJobMetrics(job);
   const aiMetrics = job.result?.ai_metrics || job.payload?.ai_metrics;
-  const aiSpend = aiMetrics?.estimated_cost_usd;
   const legacyUsageMissing = job.status === "completed" && job.ai_mode === "full_ai" &&
     !job.payload?.processing_mode && Number(job.result?.processed_records || 0) > 0 &&
     !Number(aiMetrics?.provider_requests || 0);
-  const budgetPaused = job.status === "failed" && /spending budget limit reached/i.test(job.phase || "");
-  const elapsedSeconds = Math.max(0, Math.floor((new Date(job.finished_at || Date.now()).getTime() - new Date(job.started_at || job.created_at).getTime()) / 1000));
+  const budgetPaused = isBudgetPausedJob(job);
+  const providerPaused = isProviderPausedJob(job);
+  const statusClass = jobStatusCssClass(job);
+  const elapsedEnd = job.finished_at || job.heartbeat_at || null;
+  const elapsedSeconds =
+    elapsedEnd && (job.started_at || job.created_at)
+      ? Math.max(
+          0,
+          Math.floor(
+            (new Date(elapsedEnd).getTime() -
+              new Date(job.started_at || job.created_at).getTime()) /
+              1000
+          )
+        )
+      : null;
   const draftCount = job.result?.proposals_drafted ?? job.payload?.proposals_drafted ?? Number((job.phase || "").match(/(\d+) draft correction/)?.[1] || 0);
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
@@ -1084,10 +1447,13 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
   const retriesExhausted =
     job.status === "failed" && job.attempt != null && job.max_attempts != null && job.attempt >= job.max_attempts;
   const applySummary = summarizeApplyJobResult(job.result);
-  const friendlyError = job.status === "failed" && job.error && !budgetPaused ? humanizeJobError(job.error, job) : null;
+  const friendlyError =
+    job.status === "failed" && job.error && !budgetPaused && !providerPaused
+      ? humanizeJobError(job.error, job)
+      : null;
 
   return (
-    <article className="pi-job-card">
+    <article className={`pi-job-card ${statusClass}`}>
       <div className="pi-job-card-header">
         <div>
           <h3 className="pi-job-card-title">{jobDisplayTitle(job)}</h3>
@@ -1095,8 +1461,8 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
             AC {job.ac_no} · Job {shortJobId(job.job_id)}
           </p>
         </div>
-        <StatusBadge tone={jobStatusTone(job.status, job.cancel_requested)}>
-          {budgetPaused ? "Paused · budget limit" : job.cancel_requested ? `${job.status} · cancelling` : job.status}
+        <StatusBadge tone={jobStatusTone(job.status, job.cancel_requested, job)}>
+          {jobStatusLabel(job)}
         </StatusBadge>
       </div>
       <dl className="pi-job-meta-grid">
@@ -1120,22 +1486,52 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
           <dd>{formatWhen(job.finished_at || job.created_at)}</dd>
         </div>
         {job.payload?.processing_mode ? <>
-          <div><dt>Processed stations</dt><dd>{job.result?.processed_records ?? job.payload?.processed_records ?? 0} / {job.result?.total_records ?? job.payload?.total_records ?? "—"}</dd></div>
-          <div><dt>Generated corrections</dt><dd>{draftCount}</dd></div>
-          <div><dt>Elapsed time</dt><dd>{Math.floor(elapsedSeconds / 60)}m {elapsedSeconds % 60}s</dd></div>
-          <div><dt>API requests</dt><dd>{aiMetrics?.provider_requests ?? 0}</dd></div>
+          <div>
+            <dt>Processed stations</dt>
+            <dd>
+              {formatCount(liveMetrics.processing.processed)}
+              {liveMetrics.processing.total != null
+                ? ` / ${formatCount(liveMetrics.processing.total)}`
+                : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Proposals</dt>
+            <dd>{formatCount(liveMetrics.corrections.proposals ?? draftCount)}</dd>
+          </div>
+          <div>
+            <dt>Elapsed time</dt>
+            <dd>
+              {elapsedSeconds != null
+                ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s`
+                : "—"}
+            </dd>
+          </div>
+          <div><dt>API requests</dt><dd>{formatCount(liveMetrics.ai.apiRequests)}</dd></div>
+          <div><dt>Total tokens</dt><dd>{formatCount(liveMetrics.ai.totalTokens)}</dd></div>
+          <div><dt>Schema failures</dt><dd>{formatCount(liveMetrics.reliability.schemaFailures)}</dd></div>
+          <div>
+            <dt>Failed / unresolved stations</dt>
+            <dd>
+              {formatCount(liveMetrics.corrections.failedStations)}
+              {liveMetrics.corrections.unresolvedStations != null &&
+              liveMetrics.corrections.unresolvedStations !== liveMetrics.corrections.failedStations
+                ? ` · unresolved ${formatCount(liveMetrics.corrections.unresolvedStations)}`
+                : ""}
+            </dd>
+          </div>
         </> : null}
         {legacyUsageMissing ? <div>
           <dt>AI spend (USD)</dt>
           <dd>Usage not recorded for this job</dd>
-        </div> : aiSpend != null ? <div>
-          <dt>{job.status === "completed" ? "Estimated AI spend (USD)" : "Estimated AI spend so far (USD)"}</dt>
-          <dd>${Number(aiSpend).toFixed(6)}</dd>
+        </div> : liveMetrics.cost.usageUsd != null ? <div>
+          <dt>{job.status === "completed" ? "Estimated spend (USD)" : "Estimated spend so far (USD)"}</dt>
+          <dd>{formatUsd(liveMetrics.cost.usageUsd, { digits: 6 })}</dd>
+        </div> : liveMetrics.cost.hasInFlightReservation ? <div>
+          <dt>Estimated spend (USD)</dt>
+          <dd>— (reserved {formatUsd(liveMetrics.cost.reservedUsd)})</dd>
         </div> : null}
       </dl>
-      {job.result?.ai_metrics || job.payload?.ai_metrics ? <dl className="pi-job-meta-grid">
-        {Object.entries(job.result?.ai_metrics || job.payload?.ai_metrics || {}).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{typeof value === "number" ? Number(value.toFixed(6)) : String(value)}</dd></div>)}
-      </dl> : null}
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
@@ -1176,7 +1572,7 @@ function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOp
       <div className="ra-action-row">
         {["failed", "cancelled"].includes(job.status) && ["ai_first", "deep_ai", "adaptive_ai"].includes(job.payload?.processing_mode) ? <>
           {budgetPaused ? <label>New maximum spending limit (USD) <input type="number" min={Number(job.payload?.max_cost_usd || 0) + 0.01} max={100} step={0.01} value={resumeBudget} onChange={(e) => setResumeBudget(e.target.value)} /></label> : null}
-          <button type="button" className="ra-btn ra-btn-sm" disabled={busy || (budgetPaused && !(Number(resumeBudget) > Number(job.payload?.max_cost_usd || 0)))} onClick={() => onResume(budgetPaused ? resumeBudget : null)}>Resume saved scan</button>
+          <button type="button" className="ra-btn ra-btn-sm" disabled={busy || (budgetPaused && !(Number(resumeBudget) > Number(job.payload?.max_cost_usd || 0)))} onClick={() => onResume(budgetPaused ? resumeBudget : null)}>{providerPaused ? "Resume paused scan" : "Resume saved scan"}</button>
         </> : null}
         {job.status === "completed" && !isApply ? (
           <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onReview}>
@@ -1320,9 +1716,11 @@ function ReviewWorkspace({
           <span className="ra-form-label">Kind</span>
           <select className="ra-input" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
             <option value="">All kinds</option>
-            <option value="normalize_station_name">Rename station</option>
-            <option value="link_booth_locality">Link booth</option>
-            <option value="unresolved_encoding">Unresolved encoding</option>
+            {PROPOSAL_KIND_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </label>
         <label className="ra-form-field">
@@ -1371,7 +1769,9 @@ function ReviewWorkspace({
             <p className="ra-muted">No corrections for this filter.</p>
           ) : (
             <ul className="pi-correction-list">
-              {proposals.map((row) => (
+              {proposals.map((row) => {
+                const review = proposalReviewFields(row);
+                return (
                 <li key={row.proposal_id}>
                   <button
                     type="button"
@@ -1383,10 +1783,15 @@ function ReviewWorkspace({
                       <StatusBadge tone={row.has_conflict ? "warning" : "neutral"}>{row.status}</StatusBadge>
                     </span>
                     <span className="ra-muted" style={{ fontSize: 12 }}>
-                      {previewCell(row)}
+                      {formatProposalReviewSummary(row)}
                     </span>
                     <span className="ra-muted" style={{ fontSize: 11 }}>
-                      {encodingLabel(row)} · conf {row.confidence != null ? Number(row.confidence).toFixed(2) : "—"}
+                      ps {row.ps_id ?? "—"}
+                      {review.investigationRequired ? " · needs investigation" : ""}
+                      {review.duplicateWarning ? " · duplicate warning" : ""}
+                      {" · "}
+                      {encodingLabel(row)} · conf{" "}
+                      {row.confidence != null ? Number(row.confidence).toFixed(2) : "—"}
                     </span>
                   </button>
                   {!isHistory ? (
@@ -1409,7 +1814,8 @@ function ReviewWorkspace({
                     </label>
                   ) : null}
                 </li>
-              ))}
+              );
+              })}
             </ul>
           )}
           <Pagination
@@ -1429,10 +1835,42 @@ function ReviewWorkspace({
             <>
               <h3>{kindLabel(focused.kind)}</h3>
               <StatusBadge tone={focused.has_conflict ? "warning" : "info"}>{focused.status}</StatusBadge>
-              <div className="pi-job-meta-grid" style={{ margin: "12px 0" }}>
-                <div><strong>Current value</strong><p>{focused.preview?.before_station_name ?? focused.preview?.before_booth_name ?? focused.preview?.original_value ?? "—"}</p></div>
-                <div><strong>Proposed value</strong><p>{focused.preview?.after_station_name ?? focused.preview?.after_booth_name ?? focused.preview?.proposed_value ?? focused.preview?.village_name ?? "—"}</p></div>
-              </div>
+              {(() => {
+                const rf = proposalReviewFields(focused);
+                return (
+                  <>
+                    <div className="pi-review-flags">
+                      {rf.investigationRequired ? (
+                        <StatusBadge tone="warning">Investigation required</StatusBadge>
+                      ) : null}
+                      {rf.duplicateWarning ? (
+                        <StatusBadge tone="warning">Duplicate / conflict warning</StatusBadge>
+                      ) : null}
+                      <span className="ra-muted">Polling station #{focused.ps_id ?? "—"}</span>
+                    </div>
+                    <div className="pi-job-meta-grid" style={{ margin: "12px 0" }}>
+                      <div>
+                        <strong>Station name</strong>
+                        <p>
+                          {rf.stationBefore ?? "—"} → {rf.stationAfter ?? "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <strong>Booth name</strong>
+                        <p>
+                          {rf.boothBefore ?? "—"} → {rf.boothAfter ?? "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <strong>Village</strong>
+                        <p>
+                          {rf.villageBefore ?? "—"} → {rf.villageAfter ?? "—"}
+                        </p>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
               {focused.evidence?.original_raw_value ? <p>Original source: {focused.evidence.original_raw_value}</p> : null}
               {focused.evidence?.script_repair?.decoded_unicode ? <p>Decoded: {focused.evidence.script_repair.decoded_unicode}</p> : null}
               <p>{focused.reason}</p>

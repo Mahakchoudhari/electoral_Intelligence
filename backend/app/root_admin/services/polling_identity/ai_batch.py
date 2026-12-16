@@ -9,7 +9,9 @@ import time
 from collections import OrderedDict
 from uuid import UUID
 
-from .ai_contract import IdentityBatchOutput, IdentityResult, PROMPT_VERSION, SYSTEM_PROMPT, context_for, user_prompt
+from .ai_contract import (IdentityBatchOutput, IdentityResult, PROMPT_VERSION, SYSTEM_PROMPT,
+                          V2BatchOutput, V2IdentityResult, V2_SYSTEM_PROMPT,
+                          context_for, user_prompt, v2_user_prompt)
 from ..gis_integrity.ai_providers import estimate_cost_usd
 from . import defaults as correction_defaults
 
@@ -36,7 +38,7 @@ class BudgetExceeded(RuntimeError):
 class BatchInterpreter:
     """Per-job accounting; provider health/concurrency remain worker-scoped."""
 
-    def __init__(self, factory, *, provider=None, model=None, batch_size=correction_defaults.MAX_BATCH_SIZE,
+    def __init__(self, factory, *, provider=None, model=None, batch_size=correction_defaults.LEGACY_MAX_BATCH_SIZE,
                  max_tokens=correction_defaults.MAX_TOKENS, max_cost_usd=correction_defaults.MAX_COST_USD,
                  deadline_seconds=correction_defaults.DEADLINE_SECONDS, cache=None,
                  job_id: UUID | str | None = None, request_timeout_seconds: float | None = None):
@@ -342,3 +344,227 @@ class BatchInterpreter:
         left = await self.interpret(findings[:mid], cancel_check=cancel_check, verification=verification)
         right = await self.interpret(findings[mid:], cancel_check=cancel_check, verification=verification)
         return {**left, **right}
+
+
+class V2BatchInterpreter:
+    """Standalone V2 entry point. Caller supplies complete contexts via build_context.
+
+    `interpret(context)` returns ps_id -> V2IdentityResult. `failed_ps_ids`
+    records stations exhausted at the five-record floor. No worker integration
+    or database access occurs here.
+    """
+
+    BATCH_SIZES = (30, 15, 8, 5, 1)  # one-station fallback is only for prompt capacity
+    V2_PROMPT_CHAR_CEILING = 48_000
+    V2_CONTEXT_RESERVATION_CEILING = 128_000
+
+    def _prompt_char_limit(self):
+        # The documented default-model context is substantially larger than
+        # this conservative V2 envelope. Unknown models keep the configured cap.
+        if self.provider == "openai" and self.model.startswith("gpt-6-luna"):
+            return self.V2_PROMPT_CHAR_CEILING
+        return self.factory.config.max_prompt_chars
+
+    @staticmethod
+    def _recover_payload(payload):
+        """Salvage valid rows from a partly invalid JSON response."""
+        if isinstance(payload, V2BatchOutput):
+            return payload
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            return None
+        valid = []
+        for row in payload["results"]:
+            try:
+                valid.append(V2IdentityResult.model_validate(row))
+            except (TypeError, ValueError):
+                continue
+        if not valid:
+            return None
+        try:
+            return V2BatchOutput(results=valid)
+        except (TypeError, ValueError):
+            return None
+
+    def __init__(self, factory, *, provider: str | None = None, model: str | None = None,
+                 max_tokens: int = correction_defaults.MAX_TOKENS,
+                 max_cost_usd: float = correction_defaults.MAX_COST_USD,
+                 deadline_seconds: float = correction_defaults.DEADLINE_SECONDS,
+                 request_timeout_seconds: float = correction_defaults.BATCH_TIMEOUT_SECONDS):
+        self.factory = factory
+        self.provider = provider or factory.config.default_provider
+        self.model = model or (factory.config.gemini_model if self.provider == "gemini" else factory.config.openai_model)
+        self.max_tokens = max_tokens
+        self.max_cost_usd = max_cost_usd
+        self.deadline = time.monotonic() + deadline_seconds
+        self.request_timeout_seconds = request_timeout_seconds
+        self.metrics = {"api_requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                        "total_tokens": 0, "usage_cost_usd": 0.0, "estimated_cost_usd": 0.0,
+                        "reserved_tokens": 0, "reserved_cost_usd": 0.0,
+                        "provider_requests": 0, "schema_failures": 0,
+                        "recovered_records": 0, "failed_records": 0}
+        self.failed_ps_ids: list[int] = []
+        self.failure_reasons: dict[int, str] = {}
+        self.persist_usage = None
+        self.persist_results = None
+
+    async def _reserve(self, provider, model, input_tokens, output_tokens):
+        cost = estimate_cost_usd(model, input_tokens, output_tokens)
+        if cost is None:
+            raise BudgetExceeded(f"No configured price for model {model}")
+        tokens = int(input_tokens) + int(output_tokens)
+        if self.metrics["total_tokens"] + self.metrics["reserved_tokens"] + tokens > self.max_tokens:
+            raise BudgetExceeded("Job token limit reached")
+        if self.metrics["usage_cost_usd"] + self.metrics["reserved_cost_usd"] + cost > self.max_cost_usd:
+            raise BudgetExceeded("Job spending budget limit reached")
+        self.metrics["reserved_tokens"] += tokens
+        self.metrics["reserved_cost_usd"] = round(self.metrics["reserved_cost_usd"] + cost, 6)
+        self.metrics["provider_requests"] += 1
+        try:
+            if self.persist_usage:
+                await self.persist_usage(dict(self.metrics))
+        except BaseException:
+            self.metrics["reserved_tokens"] -= tokens
+            self.metrics["reserved_cost_usd"] = round(self.metrics["reserved_cost_usd"] - cost, 6)
+            self.metrics["provider_requests"] -= 1
+            raise
+        return {"tokens": tokens, "cost_usd": cost}
+
+    async def _release(self, reservation):
+        if reservation:
+            self.metrics["reserved_tokens"] = max(0, self.metrics["reserved_tokens"] - reservation["tokens"])
+            self.metrics["reserved_cost_usd"] = max(0.0, round(self.metrics["reserved_cost_usd"] - reservation["cost_usd"], 6))
+            if self.persist_usage:
+                await self.persist_usage(dict(self.metrics))
+
+    async def _record_attempt(self, response):
+        """Count each provider attempt, including retries that consumed tokens."""
+        p = int(response.prompt_tokens or 0)
+        c = int(response.completion_tokens or 0)
+        self.metrics["prompt_tokens"] += p
+        self.metrics["completion_tokens"] += c
+        self.metrics["total_tokens"] += int(response.total_tokens or p + c)
+        cost = estimate_cost_usd(response.model, p, c)
+        if cost is None and (p or c):
+            raise BudgetExceeded(f"No configured price for actual model {response.model}")
+        self.metrics["usage_cost_usd"] = round(self.metrics["usage_cost_usd"] + (cost or 0.0), 6)
+        self.metrics["estimated_cost_usd"] = self.metrics["usage_cost_usd"]
+        if self.persist_usage:
+            await self.persist_usage(dict(self.metrics))
+
+    async def interpret(self, context: dict, *, cancel_check=lambda: None) -> dict[int, V2IdentityResult]:
+        from .ai_context import build_context
+
+        # Rebuild and validate caller data before any provider call.
+        ac = context["ac"]
+        validated = build_context(ac_no=ac["ac_no"], ac_name=ac.get("ac_name"),
+                                  stations=context["stations"], village_catalogue=context["village_catalogue"])
+        self.failed_ps_ids = []
+        self.failure_reasons = {}
+        results: dict[int, V2IdentityResult] = {}
+        for start in range(0, len(validated["stations"]), 30):
+            results.update(await self._attempt(validated, validated["stations"][start:start + 30], 0, cancel_check))
+        self.metrics["failed_records"] = len(self.failed_ps_ids)
+        return results
+
+    async def _attempt(self, context, stations, level, cancel_check):
+        cancel_check()
+        if time.monotonic() >= self.deadline:
+            raise BudgetExceeded("Job deadline exceeded")
+        if not stations:
+            return {}
+        size = self.BATCH_SIZES[level]
+        if len(stations) > size:
+            combined = {}
+            for start in range(0, len(stations), size):
+                combined.update(await self._attempt(context, stations[start:start + size], level, cancel_check))
+            return combined
+        subset = {**context, "stations": stations}
+        prompt = v2_user_prompt(subset)
+        parsed = None
+        output_tokens = min(8192, 180 * len(stations) + 300)
+        # UTF-8 byte count is a conservative upper bound for text tokens;
+        # reserve schema/protocol overhead as well as the full output cap.
+        approximate_input = len((V2_SYSTEM_PROMPT + prompt).encode("utf-8")) + 1024
+        prompt_too_large = (len(prompt) > self._prompt_char_limit() or
+                            approximate_input + output_tokens > self.V2_CONTEXT_RESERVATION_CEILING)
+        if not prompt_too_large:
+            projected_cost = estimate_cost_usd(self.model, approximate_input, output_tokens)
+            if projected_cost is None:
+                raise BudgetExceeded(f"No configured price for model {self.model}")
+            if self.metrics["total_tokens"] + self.metrics["reserved_tokens"] + approximate_input + output_tokens > self.max_tokens:
+                raise BudgetExceeded("Job token limit reached")
+            if self.metrics["usage_cost_usd"] + self.metrics["reserved_cost_usd"] + projected_cost > self.max_cost_usd:
+                raise BudgetExceeded("Job spending budget limit reached")
+            self.metrics["api_requests"] += 1
+            usage_before = self.metrics["total_tokens"]
+            call = asyncio.create_task(self.factory.invoke_with_retry(
+                V2_SYSTEM_PROMPT, prompt, provider=self.provider, model=self.model,
+                response_model=V2BatchOutput, max_output_tokens=output_tokens,
+                max_retries=correction_defaults.MAX_TRANSIENT_RETRIES,
+                allow_fallback=False, request_guard=self._reserve, release_guard=self._release,
+                timeout_seconds=self.request_timeout_seconds,
+                on_attempt_result=self._record_attempt,
+                prompt_char_limit=self._prompt_char_limit(),
+                input_token_reservation=approximate_input,
+            ))
+            try:
+                while not call.done():
+                    cancel_check()
+                    if time.monotonic() >= self.deadline:
+                        raise BudgetExceeded("Job deadline exceeded")
+                    await asyncio.wait({call}, timeout=.25)
+                response = await call
+            finally:
+                if not call.done():
+                    call.cancel()
+                    await asyncio.gather(call, return_exceptions=True)
+            # Offline provider mocks may not invoke guards or attempt callbacks.
+            if self.metrics["total_tokens"] == usage_before:
+                await self._record_attempt(response)
+            if not response.ok:
+                failure_kind = response.failure_kind or ""
+                status = response.status_code or 0
+                if status == 429 or failure_kind in ("rate_limit", "quota_exhausted"):
+                    raise ProviderPaused(response.retry_after_seconds or 60, reason="rate_limited",
+                                         phase="Rate limited — waiting to resume")
+                if (response.retryable or failure_kind in
+                        ("read_timeout", "connect_timeout", "server_error", "provider_unavailable")
+                        or 500 <= status <= 599):
+                    phase = ("Provider timeout — waiting to resume" if "timeout" in failure_kind else
+                             "Provider unavailable — waiting to resume")
+                    raise ProviderPaused(response.retry_after_seconds or 30,
+                                         reason=failure_kind or "provider_unavailable", phase=phase)
+                if failure_kind not in ("schema_error", "prompt_too_large") and "schema" not in (response.error or "").lower():
+                    raise RuntimeError(f"AI provider rejected V2 request: {(response.error or failure_kind)[:200]}")
+            parsed = self._recover_payload(response.parsed) or self._recover_payload(response.raw_text)
+        accepted, missing = parsed.recover(subset) if parsed else ({}, [s["ps_id"] for s in stations])
+        if missing:
+            if not prompt_too_large:
+                self.metrics["schema_failures"] += 1
+            self.metrics["recovered_records"] += len(accepted)
+        if accepted and self.persist_results:
+            await self.persist_results(accepted)
+        if missing:
+            retry_stations = [s for s in stations if s["ps_id"] in missing]
+            if prompt_too_large and len(missing) <= 5 and level < len(self.BATCH_SIZES) - 1:
+                next_level = len(self.BATCH_SIZES) - 1
+            elif len(missing) <= 5:
+                next_level = 3 if level < 3 else None
+            else:
+                next_level = next((i for i in range(level + 1, 4)
+                                   if self.BATCH_SIZES[i] < len(stations)), None)
+            if next_level is None:
+                self.failed_ps_ids.extend(missing)
+                for ps_id in missing:
+                    self.failure_reasons[ps_id] = (
+                        "Prompt exceeds provider character limit with complete AC catalogue"
+                        if prompt_too_large else "AI response missing or invalid after adaptive retries"
+                    )
+            else:
+                accepted.update(await self._attempt(context, retry_stations, next_level, cancel_check))
+        return accepted

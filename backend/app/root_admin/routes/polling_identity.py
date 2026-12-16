@@ -15,6 +15,7 @@ from ..services.polling_identity import corrections
 from ..services.polling_identity.analysis import analyze_ac_proposals, count_scope_eligible, latest_completed_job_id
 from ..services.polling_identity.ai import ai_public_config
 from ..services.polling_identity import defaults as correction_defaults
+from ..services.polling_identity.ai_contract import V2_PROMPT_VERSION
 from ..services.polling_identity.audit import scan_ac
 from ..services.polling_identity.ai_retry import assert_retryable_proposal
 
@@ -38,9 +39,17 @@ logger = logging.getLogger("electoral_intelligence.polling_identity_routes")
 def public_identity_job(row):
     data = serialize(dict(row))
     payload = dict(data.get("payload") or {})
-    checkpoints = payload.pop("ai_checkpoints", {})
+    v1 = payload.pop("ai_checkpoints", {})
+    v2 = payload.pop("ai_v2_checkpoints", {})
+    failures = payload.pop("ai_v2_failures", {})
+    payload.pop("ai_v2_cursor", None)
     data["payload"] = payload
-    data["checkpoint_records"] = len(checkpoints)
+    if isinstance(data.get("result"), dict):
+        result = dict(data["result"])
+        result.pop("provider_diagnostics", None)
+        data["result"] = result
+    data["checkpoint_records"] = (len(v1) if isinstance(v1, dict) else 0) + (len(v2) if isinstance(v2, dict) else 0)
+    data["failed_station_count"] = len(failures) if isinstance(failures, dict) else 0
     return data
 
 
@@ -182,6 +191,9 @@ async def create_job(
     await ensure_schema(session)
     selected_provider = body.ai_provider or (correction_defaults.PROVIDER if body.ai_mode == "adaptive_ai" else None)
     selected_model = body.ai_model or (correction_defaults.MODEL if body.ai_mode == "adaptive_ai" and selected_provider == "openai" else None)
+    requested_batch_size = (correction_defaults.LEGACY_MAX_BATCH_SIZE
+                            if body.ai_mode != "adaptive_ai" and "batch_size" not in body.model_fields_set
+                            else body.batch_size)
     job = await _queue.enqueue(
         session,
         requested_by=actor_id(actor),
@@ -194,7 +206,10 @@ async def create_job(
         ai_provider=selected_provider,
         ai_model=selected_model,
         payload={"source": "root_admin_ui", "processing_mode": body.ai_mode,
-                 "batch_size": min(body.batch_size, correction_defaults.MAX_BATCH_SIZE) if body.ai_mode == "adaptive_ai" else body.batch_size,
+                 **({"interpretation_contract": "v2", "prompt_version": V2_PROMPT_VERSION}
+                    if body.ai_mode == "adaptive_ai" else {}),
+                 "batch_size": min(requested_batch_size, correction_defaults.MAX_BATCH_SIZE)
+                    if body.ai_mode == "adaptive_ai" else requested_batch_size,
                  "max_tokens": body.max_tokens, "max_cost_usd": body.max_cost_usd, "deadline_seconds": body.deadline_seconds},
     )
     await session.commit()

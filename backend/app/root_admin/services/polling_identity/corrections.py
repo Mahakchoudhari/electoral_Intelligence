@@ -25,7 +25,7 @@ from .proposal_identity import (
     proposed_before_value,
 )
 from .script_repair import proposal_blocks_bulk_apply
-from .json_normalize import JsonNormalizationError, normalize_for_jsonb
+from .json_normalize import JsonNormalizationError, normalize_for_jsonb, normalize_row_mapping
 from .common import (
     CONFIRM_APPLY,
     CONFIRM_ROLLBACK,
@@ -85,11 +85,14 @@ async def edit_draft(session, *, proposal_id, value, reason, actor):
     if peer:
         raise HTTPException(409, "This correction already exists; review the existing proposal")
     evidence.update(needs_review=edit_needs_review, manually_reviewed=True)
-    await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(preview=preview,
-        evidence=evidence, correction_identity=ident, confidence=1.0, reason=reason))
+    safe_preview = normalize_for_jsonb(preview)
+    safe_evidence = normalize_for_jsonb(evidence)
+    await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(preview=safe_preview,
+        evidence=safe_evidence, correction_identity=ident, confidence=1.0, reason=reason))
     await record_admin_audit(session, acting_root_admin=actor, action="POLLING_IDENTITY_MANUAL_EDIT",
-        entity_type="polling_identity_proposals", entity_id=str(proposal_id), previous_value={"preview": row.get("preview")},
-        updated_value={"preview": preview}, reason=reason)
+        entity_type="polling_identity_proposals", entity_id=str(proposal_id),
+        previous_value=normalize_for_jsonb({"preview": row.get("preview")}),
+        updated_value=normalize_for_jsonb({"preview": safe_preview}), reason=reason)
     return await get_proposal(session, proposal_id)
 PROPOSAL_KINDS = frozenset(
     {
@@ -300,7 +303,7 @@ async def _append_conflict_evidence(session, proposal_id: UUID, other_id: str) -
     ev["conflicts_with"] = conflicts
     ev["needs_review"] = True
     await session.execute(
-        update(P).where(P.c.proposal_id == proposal_id).values(evidence=ev)
+        update(P).where(P.c.proposal_id == proposal_id).values(evidence=normalize_for_jsonb(ev))
     )
 
 
@@ -321,10 +324,11 @@ async def _return_reused_proposal(
         if sj not in seen:
             seen.append(sj)
             ev["seen_on_job_ids"] = seen[-20:]
+            safe_ev = normalize_for_jsonb(ev)
             await session.execute(
-                update(P).where(P.c.proposal_id == row["proposal_id"]).values(evidence=ev)
+                update(P).where(P.c.proposal_id == row["proposal_id"]).values(evidence=safe_ev)
             )
-            row = {**row, "evidence": ev}
+            row = {**row, "evidence": safe_ev}
     return public_proposal(dict(row))
 
 
@@ -443,26 +447,7 @@ async def insert_draft_proposal(
         evidence["source_drift"] = {"expected_before": before_expected, "current": current}
 
     proposal_id = uuid4()
-    reuse_peer: dict[str, Any] | None = None
-    for peer in peers:
-        peer_id = peer["proposal_id"]
-        if peer.get("correction_identity") == ident:
-            reuse_peer = peer
-            break
-        peer_after = proposed_after_value(kind, dict(peer.get("preview") or {}))
-        if peer_after == proposed_after_value(kind, preview):
-            await _supersede_draft(
-                session,
-                peer_id,
-                superseded_by=None,
-                reason="Superseded by equivalent correction on newer scan",
-            )
-            continue
-        peer_key = str(peer_id)
-        evidence.setdefault("conflicts_with", []).append(peer_key)
-        evidence["needs_review"] = True
-        await _append_conflict_evidence(session, peer_id, str(proposal_id))
-
+    reuse_peer = next((p for p in peers if p.get("correction_identity") == ident), None)
     if reuse_peer is not None:
         if await _source_state_matches_preview(
             session,
@@ -480,6 +465,25 @@ async def insert_draft_proposal(
             reason="Superseded: live source no longer matches proposal preview",
         )
 
+    for peer in peers:
+        peer_id = peer["proposal_id"]
+        if peer.get("correction_identity") == ident:
+            continue
+        peer_after = proposed_after_value(kind, dict(peer.get("preview") or {}))
+        if peer_after == proposed_after_value(kind, preview):
+            await _supersede_draft(
+                session,
+                peer_id,
+                superseded_by=None,
+                reason="Superseded by equivalent correction on newer scan",
+            )
+            continue
+        peer_key = str(peer_id)
+        evidence.setdefault("conflicts_with", []).append(peer_key)
+        evidence["needs_review"] = True
+        await _append_conflict_evidence(session, peer_id, str(proposal_id))
+
+    evidence = normalize_for_jsonb(evidence)
     stmt = (
         insert(P)
         .values(
@@ -598,8 +602,8 @@ async def approve(
         action="POLLING_IDENTITY_APPROVE",
         entity_type="polling_identity_proposals",
         entity_id=str(ac_no),
-        previous_value={"proposal_ids": [str(p) for p in proposal_ids]},
-        updated_value={"approved": approved},
+        previous_value=normalize_for_jsonb({"proposal_ids": [str(p) for p in proposal_ids]}),
+        updated_value=normalize_for_jsonb({"approved": approved}),
         reason=reason,
     )
     return {"ac_no": ac_no, "approved": approved, "expires_in_minutes": APPROVAL_TTL_MINUTES}
@@ -644,8 +648,8 @@ async def reject(
         action="POLLING_IDENTITY_REJECT",
         entity_type="polling_identity_proposals",
         entity_id=str(ac_no),
-        previous_value={"proposal_ids": [str(p) for p in proposal_ids]},
-        updated_value={"rejected": rejected},
+        previous_value=normalize_for_jsonb({"proposal_ids": [str(p) for p in proposal_ids]}),
+        updated_value=normalize_for_jsonb({"rejected": rejected}),
         reason=reason,
     )
     return {"ac_no": ac_no, "rejected": rejected}
@@ -662,7 +666,7 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not row:
             raise HTTPException(404, f"Station {proposal['ps_id']} not found")
-        snap["station"] = serialize(row)
+        snap["station"] = normalize_row_mapping(row)
     elif kind in ("link_booth_locality", "investigate_village_conflict") and proposal.get("booth_id"):
         row = await one(
             session,
@@ -674,14 +678,14 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not row:
             raise HTTPException(404, f"Booth {proposal['booth_id']} not found")
-        snap["booth"] = serialize(row)
+        snap["booth"] = normalize_row_mapping(row)
     elif kind == "unresolved_encoding" and proposal.get("ps_id"):
         row = await one(
             session,
             "SELECT ps_id, ac_no, name, village_id FROM public.polling_stations WHERE ps_id=:id",
             id=proposal["ps_id"],
         )
-        snap["station"] = serialize(row) if row else {}
+        snap["station"] = normalize_row_mapping(row) if row else {}
     elif kind == "set_booth_name" and proposal.get("booth_id"):
         row = await one(
             session,
@@ -693,7 +697,7 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not row:
             raise HTTPException(404, f"Booth {proposal['booth_id']} not found")
-        snap["booth"] = serialize(row)
+        snap["booth"] = normalize_row_mapping(row)
     elif kind == "link_station_locality" and proposal.get("ps_id"):
         row = await one(
             session,
@@ -702,7 +706,7 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not row:
             raise HTTPException(404, f"Station {proposal['ps_id']} not found")
-        snap["station"] = serialize(row)
+        snap["station"] = normalize_row_mapping(row)
     elif kind == "set_locality_type" and proposal.get("village_id"):
         row = await one(
             session,
@@ -711,8 +715,8 @@ async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not row:
             raise HTTPException(404, f"Locality {proposal['village_id']} not found")
-        snap["village"] = serialize(row)
-    return snap
+        snap["village"] = normalize_row_mapping(row)
+    return normalize_for_jsonb(snap)
 
 
 async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
@@ -779,11 +783,19 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
         # Hard rule: never touch booth_no
         cur = await one(
             session,
-            "SELECT booth_id, booth_no FROM public.election_booths WHERE booth_id=:id",
+            "SELECT booth_id, ac_no, ps_id, booth_no FROM public.election_booths WHERE booth_id=:id",
             id=booth_id,
         )
         if not cur:
             raise HTTPException(404, f"Booth {booth_id} not found")
+        if cur.get("ac_no") is not None and int(cur["ac_no"]) != int(proposal["ac_no"]):
+            raise HTTPException(400, "booth ac_no must match proposal ac_no")
+        if (
+            proposal.get("ps_id") is not None
+            and cur.get("ps_id") is not None
+            and int(cur["ps_id"]) != int(proposal["ps_id"])
+        ):
+            raise HTTPException(409, f"Booth {booth_id} no longer belongs to station {proposal['ps_id']}")
         if preview.get("booth_no") is not None and str(preview["booth_no"]) != str(cur["booth_no"]):
             raise HTTPException(400, "booth_no mutation is forbidden")
         await session.execute(
@@ -805,6 +817,8 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
         )
         if not station:
             raise HTTPException(404, f"Station {ps_id} not found")
+        if station.get("ac_no") is not None and int(station["ac_no"]) != int(proposal["ac_no"]):
+            raise HTTPException(400, "station ac_no must match proposal ac_no")
         if station["village_id"] is not None:
             raise HTTPException(
                 409,
@@ -819,6 +833,23 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(404, f"Locality {village_id} not found")
         if int(village["ac_no"]) != int(proposal["ac_no"]):
             raise HTTPException(400, "locality ac_no must match proposal ac_no")
+        booth_villages = await rows(
+            session,
+            """
+            SELECT DISTINCT village_id
+            FROM public.election_booths
+            WHERE ps_id = :pid AND ac_no = :ac AND village_id IS NOT NULL
+            """,
+            pid=ps_id,
+            ac=int(proposal["ac_no"]),
+        )
+        conflicting_bvids = [int(b["village_id"]) for b in booth_villages if int(b["village_id"]) != village_id]
+        if conflicting_bvids:
+            raise HTTPException(
+                409,
+                f"Station {ps_id} has booths linked to village_id={conflicting_bvids}; "
+                f"village association is ambiguous — manual investigation required.",
+            )
         await session.execute(
             text("UPDATE public.polling_stations SET village_id = :vid WHERE ps_id = :pid"),
             {"vid": village_id, "pid": ps_id},
@@ -843,6 +874,12 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(404, f"Booth {booth_id} not found")
         if int(booth["ac_no"]) != int(proposal["ac_no"]):
             raise HTTPException(400, "booth ac_no must match proposal ac_no")
+        if (
+            proposal.get("ps_id") is not None
+            and booth.get("ps_id") is not None
+            and int(booth["ps_id"]) != int(proposal["ps_id"])
+        ):
+            raise HTTPException(409, f"Booth {booth_id} no longer belongs to station {proposal['ps_id']}")
         if booth["village_id"] is not None:
             raise HTTPException(
                 409,
@@ -873,6 +910,15 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
         locality_type = (preview.get("after_locality_type") or "").strip()
         if locality_type not in LOCALITY_TYPES:
             raise HTTPException(400, f"invalid locality_type {locality_type!r}")
+        village = await one(
+            session,
+            "SELECT village_id, ac_no FROM public.villages WHERE village_id=:id FOR UPDATE",
+            id=village_id,
+        )
+        if not village:
+            raise HTTPException(404, f"Locality {village_id} not found")
+        if int(village["ac_no"]) != int(proposal["ac_no"]):
+            raise HTTPException(400, "locality ac_no must match proposal ac_no")
         await session.execute(
             text("UPDATE public.villages SET locality_type = :lt WHERE village_id = :id"),
             {"lt": locality_type, "id": village_id},
@@ -1009,7 +1055,7 @@ async def apply(
             if utcnow() - approved_at > timedelta(minutes=APPROVAL_TTL_MINUTES):
                 raise HTTPException(409, f"Proposal {pid} approval expired; re-approve")
 
-        snap = await _snapshot_before(session, prop)
+        snap = normalize_for_jsonb(await _snapshot_before(session, prop))
         applied = await _apply_one(session, prop)
         await session.execute(
             update(P)
@@ -1028,8 +1074,8 @@ async def apply(
         action="POLLING_IDENTITY_APPLY",
         entity_type="polling_identity_proposals",
         entity_id=str(ac_no),
-        previous_value={"proposal_ids": [str(p) for p in proposal_ids]},
-        updated_value={"results": results},
+        previous_value=normalize_for_jsonb({"proposal_ids": [str(p) for p in proposal_ids]}),
+        updated_value=normalize_for_jsonb({"results": results}),
         reason=reason,
     )
     return {"ac_no": ac_no, "results": results}
@@ -1244,8 +1290,8 @@ async def _flag_apply_for_investigation(
             status="draft",
             approved_by=None,
             approved_at=None,
-            evidence=ev,
-            preview=prev,
+            evidence=normalize_for_jsonb(ev),
+            preview=normalize_for_jsonb(prev),
             reason=note,
         )
     )
@@ -1316,7 +1362,7 @@ async def apply_one_approved_proposal(
             if utcnow() - approved_at > timedelta(minutes=APPROVAL_TTL_MINUTES):
                 raise HTTPException(409, f"Proposal {pid} approval expired; re-approve")
 
-        snap = await _snapshot_before(session, prop)
+        snap = normalize_for_jsonb(await _snapshot_before(session, prop))
         applied = await _apply_one(session, prop)
         await session.execute(
             update(P)
@@ -1465,8 +1511,8 @@ async def rollback(
         action="POLLING_IDENTITY_ROLLBACK",
         entity_type="polling_identity_proposals",
         entity_id=str(ac_no),
-        previous_value={"proposal_ids": [str(p) for p in proposal_ids]},
-        updated_value={"results": results},
+        previous_value=normalize_for_jsonb({"proposal_ids": [str(p) for p in proposal_ids]}),
+        updated_value=normalize_for_jsonb({"results": results}),
         reason=reason,
     )
     return {"ac_no": ac_no, "results": results}

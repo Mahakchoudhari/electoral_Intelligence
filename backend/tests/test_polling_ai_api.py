@@ -44,10 +44,12 @@ class ApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(submitted["ai_provider"], "openai")
         self.assertEqual(submitted["ai_model"], "gpt-6-luna")
         self.assertEqual(submitted["payload"]["processing_mode"], "adaptive_ai")
-        self.assertEqual(submitted["payload"]["batch_size"], 10)
+        self.assertEqual(submitted["payload"]["batch_size"], 30)
         self.assertEqual(submitted["payload"]["max_cost_usd"], 0.5)
         config = await self.client.get("/polling-identity/config")
         self.assertEqual(config.json()["correction_defaults"]["max_cost_usd"], 0.5)
+        self.assertEqual(config.json()["default_batch_size"], 30)
+        self.assertEqual(config.json()["correction_defaults"]["max_batch_size"], 30)
 
     async def test_budget_paused_job_requires_increased_limit_to_resume(self):
         job_id = uuid4()
@@ -67,6 +69,19 @@ class ApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 422)
 
     def test_checkpoint_payloads_not_exposed_to_browser(self):
-        output = routes.public_identity_job({"payload": {"ai_checkpoints": {"11:1": {"raw": "source"}}, "processing_mode": "ai_first"}})
-        self.assertNotIn("ai_checkpoints", output["payload"])
-        self.assertEqual(output["checkpoint_records"], 1)
+        from app.root_admin.services.gis_integrity.job_maintenance import _public_active_identity
+        row = {"result": {"provider_diagnostics": {"internal": "private"}, "processed_records": 3},
+               "payload": {"ai_checkpoints": {"11:1": {"raw": "v1 source"}},
+                           "ai_v2_checkpoints": {"11:2": {"raw": "v2 source"}},
+                           "ai_v2_failures": {"11:3": {"reason": "failure"}},
+                           "ai_v2_cursor": {"11": 3}, "processing_mode": "adaptive_ai"}}
+        output = routes.public_identity_job(row)
+        worker_output = _public_active_identity(row)
+        for result in (output, worker_output):
+            self.assertNotIn("ai_checkpoints", result["payload"])
+            self.assertNotIn("ai_v2_checkpoints", result["payload"])
+            self.assertNotIn("ai_v2_failures", result["payload"])
+            self.assertNotIn("ai_v2_cursor", result["payload"])
+            self.assertEqual(result["checkpoint_records"], 2)
+            self.assertEqual(result["failed_station_count"], 1)
+            self.assertNotIn("provider_diagnostics", result["result"])
