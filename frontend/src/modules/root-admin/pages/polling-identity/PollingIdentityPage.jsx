@@ -749,15 +749,21 @@ export default function PollingIdentityPage() {
   const runBatch = async (action) => {
     const ids = [...selected];
     if (!ac || ids.length === 0) {
-      setError("Select at least one correction");
+      const msg = "Select at least one correction";
+      setError(msg);
+      pushToast(msg);
       return;
     }
     if ((action === "approve" || action === "apply") && confirmation.trim() !== expectedApply) {
-      setError(`Type exactly: ${expectedApply}`);
+      const msg = `Type ${expectedApply} in the Confirmation box first.`;
+      setError(msg);
+      pushToast(msg);
       return;
     }
     if (action === "rollback" && confirmation.trim() !== expectedRollback) {
-      setError(`Type exactly: ${expectedRollback}`);
+      const msg = `Type ${expectedRollback} in the Confirmation box first.`;
+      setError(msg);
+      pushToast(msg);
       return;
     }
     setBusy(true);
@@ -1281,6 +1287,7 @@ export default function PollingIdentityPage() {
               return next;
             })
           }
+          onClearSelected={() => setSelected(new Set())}
           onRetryAi={retryProposalAi}
           onEdit={editProposal}
           aiEnabled={Boolean(identityConfig?.ai?.enabled)}
@@ -1730,6 +1737,7 @@ function ReviewWorkspace({
   onBatch,
   onAcknowledgeGroup,
   onSelectGroup,
+  onClearSelected,
   onRetryAi,
   onEdit,
   aiEnabled,
@@ -1757,18 +1765,23 @@ function ReviewWorkspace({
       </h2>
       {isNeedsReview ? (
         <p className="ra-scope-callout" role="status">
-          <strong>Manual review queue ({total})</strong> — Showing only flagged proposals (conflicts, low confidence,
-          unresolved village, or same-village station name collisions). Edit manually, retry with AI, or inspect peer
-          station IDs before approving.
+          <strong>Manual review queue ({total})</strong> — Step 1: <strong>Link station</strong> (select &amp;
+          Approve → Apply) · Step 2: <strong>Rename station</strong> collisions (click{" "}
+          <em>Allow shared school name</em>, then Approve → Apply) · Step 3: <strong>Village conflict</strong> (warning
+          only — Reject to clear).
         </p>
       ) : null}
       {!isHistory && !isNeedsReview && scopeSummary ? (
         <p className="ra-scope-callout" role="status">
-          <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
+          <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} clear draft(s) ready ·{" "}
           {scopeSummary.unique_polling_stations ?? "—"} stations · {scopeSummary.unique_booths ?? "—"} booths
           {(scopeSummary.blocked_by_cross_proposal_review ?? 0) > 0
-            ? ` · ${scopeSummary.blocked_by_cross_proposal_review} blocked by collision/village review`
+            ? ` · ${scopeSummary.blocked_by_cross_proposal_review} in Needs review`
             : ""}
+          {" · "}
+          <span className="ra-muted">
+            Flow: Approve clear drafts → switch Status to “approved” → Queue apply job.
+          </span>
         </p>
       ) : null}
       {jobScopedEmpty ? (
@@ -1858,7 +1871,7 @@ function ReviewWorkspace({
               <span className="ra-form-label">Confirmation</span>
               <input
                 className="ra-input"
-                placeholder={expectedApply}
+                placeholder={`Type ${expectedApply} to confirm`}
                 value={confirmation}
                 onChange={(e) => setConfirmation(e.target.value)}
                 autoComplete="off"
@@ -1875,7 +1888,30 @@ function ReviewWorkspace({
           ) : proposals.length === 0 ? (
             <p className="ra-muted">No corrections for this filter.</p>
           ) : (
-            <ul className="pi-correction-list">
+            <>
+              {!isHistory ? (
+                <div className="ra-action-row" style={{ marginBottom: 8, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="ra-btn ra-btn-sm"
+                    disabled={busy}
+                    onClick={() => onSelectGroup(proposals.map((r) => r.proposal_id))}
+                  >
+                    Select all on page ({proposals.length})
+                  </button>
+                  {selectedCount > 0 ? (
+                    <button
+                      type="button"
+                      className="ra-btn ra-btn-sm"
+                      disabled={busy}
+                      onClick={onClearSelected}
+                    >
+                      Clear selection ({selectedCount})
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <ul className="pi-correction-list">
               {proposals.map((row) => {
                 const review = proposalReviewFields(row);
                 return (
@@ -1923,7 +1959,8 @@ function ReviewWorkspace({
                 </li>
               );
               })}
-            </ul>
+              </ul>
+            </>
           )}
           <Pagination
             page={page}
@@ -2071,25 +2108,33 @@ function ReviewWorkspace({
                 </button>
               ) : null}
               {!isHistory ? (
-                <div className="pi-actions-sticky">
-                  <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
-                    {batchBusyLabel("approve", busyAction)}
-                  </button>
-                  <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
-                    {batchBusyLabel("apply", busyAction)}
-                  </button>
-                  <button
-                    type="button"
-                    className="ra-btn"
-                    disabled={busy || !selectedCount}
-                    onClick={() => onBatch("acknowledge_collision")}
-                  >
-                    Allow shared name
-                  </button>
-                  <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
-                    Reject selected
-                  </button>
-                </div>
+                <>
+                  <div className="pi-actions-sticky">
+                    <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
+                      {busyAction === "batch_approve" ? batchBusyLabel("approve", busyAction) : `Approve${selectedCount ? ` (${selectedCount})` : ""}`}
+                    </button>
+                    <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
+                      {busyAction === "batch_apply" ? batchBusyLabel("apply", busyAction) : `Apply${selectedCount ? ` (${selectedCount})` : ""}`}
+                    </button>
+                    <button
+                      type="button"
+                      className="ra-btn"
+                      disabled={busy || !selectedCount}
+                      title="Confirm selected stations are distinct rooms sharing a school name"
+                      onClick={() => onBatch("acknowledge_collision")}
+                    >
+                      Allow shared name{selectedCount ? ` (${selectedCount})` : ""}
+                    </button>
+                    <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
+                      Reject{selectedCount ? ` (${selectedCount})` : ""}
+                    </button>
+                  </div>
+                  {selectedCount > 0 && confirmation.trim() !== expectedApply ? (
+                    <p className="ra-form-hint" style={{ marginTop: 6 }}>
+                      Type <span className="ra-code">{expectedApply}</span> in the Confirmation box above before clicking Approve or Apply.
+                    </p>
+                  ) : null}
+                </>
               ) : (
                 <div className="pi-actions-sticky">
                   <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("rollback")}>
