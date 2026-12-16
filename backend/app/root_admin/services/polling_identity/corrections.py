@@ -33,6 +33,43 @@ from .common import (
 
 APPROVAL_TTL_MINUTES = 15
 LOCALITY_TYPES = frozenset({"village", "city_town", "ward", "area", "unknown"})
+
+
+async def edit_draft(session, *, proposal_id, value, reason, actor):
+    row = await one(session, "SELECT * FROM public.polling_identity_proposals WHERE proposal_id=:pid FOR UPDATE", pid=proposal_id)
+    if not row:
+        raise HTTPException(404, "Proposal not found")
+    if row["status"] != "draft" or row["kind"] not in ("normalize_station_name", "set_booth_name"):
+        raise HTTPException(409, "Only draft station or room names can be edited")
+    value = value.strip()
+    if not value:
+        raise HTTPException(400, "A nonempty name is required")
+    preview = dict(row.get("preview") or {})
+    if not await _source_state_matches_preview(session, kind=row["kind"], ps_id=row.get("ps_id"),
+        booth_id=row.get("booth_id"), village_id=row.get("village_id"), preview=preview):
+        raise HTTPException(409, "Source changed; rescan before editing")
+    if row["kind"] == "normalize_station_name":
+        clash = await one(session, "SELECT ps_id FROM public.polling_stations WHERE ac_no=:ac AND lower(trim(name))=lower(trim(:value)) AND ps_id<>:ps LIMIT 1", ac=row["ac_no"], value=value, ps=row["ps_id"])
+        if clash:
+            raise HTTPException(409, "Another station already uses this name")
+        preview.update(after_station_name=value, conflict=False, collision_ps_id=None)
+    else:
+        booth = await one(session, "SELECT booth_no FROM public.election_booths WHERE booth_id=:bid AND ac_no=:ac", bid=row["booth_id"], ac=row["ac_no"])
+        if not booth or value == str(booth["booth_no"]):
+            raise HTTPException(409, "Room label must differ from the official ECI booth number")
+        preview["after_booth_name"] = value
+    ident = correction_identity(ac_no=row["ac_no"], kind=row["kind"], ps_id=row.get("ps_id"), booth_id=row.get("booth_id"), village_id=row.get("village_id"), preview=preview)
+    peer = await one(session, "SELECT proposal_id FROM public.polling_identity_proposals WHERE correction_identity=:ident AND status IN ('draft','approved') AND proposal_id<>:pid LIMIT 1", ident=ident, pid=proposal_id)
+    if peer:
+        raise HTTPException(409, "This correction already exists; review the existing proposal")
+    evidence = dict(row.get("evidence") or {})
+    evidence.update(needs_review=False, manually_reviewed=True)
+    await session.execute(update(P).where(P.c.proposal_id == proposal_id).values(preview=preview,
+        evidence=evidence, correction_identity=ident, confidence=1.0, reason=reason))
+    await record_admin_audit(session, acting_root_admin=actor, action="POLLING_IDENTITY_MANUAL_EDIT",
+        entity_type="polling_identity_proposals", entity_id=str(proposal_id), previous_value={"preview": row.get("preview")},
+        updated_value={"preview": preview}, reason=reason)
+    return await get_proposal(session, proposal_id)
 PROPOSAL_KINDS = frozenset(
     {
         "normalize_station_name",
@@ -201,15 +238,27 @@ async def _source_state_matches_preview(
     from .proposal_identity import _norm
 
     before_expected = proposed_before_value(kind, preview)
-    if not before_expected:
+    before_keys = {
+        "normalize_station_name": "before_station_name", "set_booth_name": "before_booth_name",
+        "link_station_locality": "before_village_id", "link_booth_locality": "before_village_id",
+        "set_locality_type": "before_locality_type",
+    }
+    if not before_expected and before_keys.get(kind) not in preview:
         return True
+    # Serialize competing corrections before checking source state, including null room labels.
+    if kind in ("normalize_station_name", "link_station_locality"):
+        target = await one(session, "SELECT ps_id FROM public.polling_stations WHERE ps_id=:id FOR UPDATE", id=ps_id)
+    elif kind in ("set_booth_name", "link_booth_locality"):
+        target = await one(session, "SELECT booth_id FROM public.election_booths WHERE booth_id=:id FOR UPDATE", id=booth_id)
+    elif kind == "set_locality_type":
+        target = await one(session, "SELECT village_id FROM public.villages WHERE village_id=:id FOR UPDATE", id=village_id)
+    else:
+        return True
+    if not target:
+        return False
     current = await _current_field_value(
         session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id
     )
-    if current is None and kind == "set_booth_name":
-        return before_expected == ""
-    if current is None:
-        return False
     return _norm(current) == before_expected
 
 

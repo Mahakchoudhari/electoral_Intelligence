@@ -146,7 +146,9 @@ logs/
 /STATE.json
 /TASKS.json
 /TEST_RESULTS.json
-/docs/
+/docs/*
+!/docs/polling-ai-upgrade/
+!/docs/polling-ai-upgrade/**
 
 # Ensure canonical Alembic config, active migrations, CI workflow, and reusable scripts stay tracked
 !packages/electoral_db/alembic.ini

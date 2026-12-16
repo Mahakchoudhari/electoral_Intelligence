@@ -18,6 +18,8 @@ export const scanPollingIdentityAc = (acNo) =>
 export const submitIdentityJob = (body) => post("/jobs", body);
 export const listIdentityJobs = (params) => rootAdminRequest(`${base}/jobs?${query(params)}`);
 export const getIdentityJob = (id) => rootAdminRequest(`${base}/jobs/${encodeURIComponent(id)}`);
+export const resumeIdentityJob = (id) => post(`/jobs/${encodeURIComponent(id)}/resume`, {});
+export const editIdentityProposal = (id, body) => rootAdminRequest(`${base}/proposals/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
 export const cancelIdentityJob = (id) => post(`/jobs/${encodeURIComponent(id)}/cancel`, {});
 
 export const listIdentityProposals = (params) =>

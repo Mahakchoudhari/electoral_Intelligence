@@ -218,7 +218,7 @@ class GisAiAsyncAdapterTests(unittest.IsolatedAsyncioTestCase):
             ):
                 res = await factory.invoke_with_retry("sys", "usr", provider="gemini", max_retries=1)
                 self.assertFalse(res.ok)
-                self.assertEqual(gm.await_count, 2)
+                self.assertEqual(gm.await_count, 1)
                 om.assert_not_called()
 
         with patch.dict(
@@ -246,7 +246,7 @@ class GisAiAsyncAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(res.ok)
                 self.assertEqual(res.provider, "openai")
 
-    async def test_multi_api_keys_shuffled_on_quota_exhaustion(self):
+    async def test_shared_quota_stops_key_rotation(self):
         from app.root_admin.services.gis_integrity.ai_providers import (
             AiCallResult,
             AiConfig,
@@ -301,13 +301,11 @@ class GisAiAsyncAdapterTests(unittest.IsolatedAsyncioTestCase):
                     total_tokens=42,
                 )
 
-            with patch.object(GeminiProviderAdapter, "generate_structured", fake_generate):
+            with patch.object(GeminiProviderAdapter, "generate_structured", fake_generate), patch("random.shuffle", lambda keys: None):
                 res = await factory.invoke_with_retry("sys", "usr", provider="gemini", max_retries=1)
-                self.assertTrue(res.ok)
-                self.assertIn(key2, seen_keys)
-
-                # Subsequent call should not reuse exhausted key1
+                self.assertFalse(res.ok)
+                self.assertEqual(seen_keys, [key1])
                 seen_keys.clear()
                 res2 = await factory.invoke_with_retry("sys", "usr", provider="gemini", max_retries=1)
-                self.assertTrue(res2.ok)
-                self.assertEqual(seen_keys, [key2])
+                self.assertFalse(res2.ok)
+                self.assertEqual(seen_keys, [])

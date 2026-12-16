@@ -33,12 +33,25 @@ _queue = get_identity_queue()
 logger = logging.getLogger("electoral_intelligence.polling_identity_routes")
 
 
+def public_identity_job(row):
+    data = serialize(dict(row))
+    payload = dict(data.get("payload") or {})
+    checkpoints = payload.pop("ai_checkpoints", {})
+    data["payload"] = payload
+    data["checkpoint_records"] = len(checkpoints)
+    return data
+
+
 class JobCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope_type: Literal["ac", "district"] = "ac"
     ac_no: int | None = Field(default=None, gt=0, le=2147483647)
     district_code: int | None = Field(default=None, gt=0, le=2147483647)
-    ai_mode: Literal["deterministic", "hybrid", "full_ai"] = "hybrid"
+    ai_mode: Literal["deterministic", "hybrid", "full_ai", "ai_first", "deep_ai"] = "hybrid"
+    batch_size: int = Field(default=20, ge=1, le=50)
+    max_tokens: int = Field(default=1000000, ge=1000, le=10000000)
+    max_cost_usd: float = Field(default=5.0, gt=0, le=100)
+    deadline_seconds: int = Field(default=3600, ge=30, le=86400)
     ai_provider: Literal["gemini", "openai"] | None = None
     ai_model: str | None = Field(default=None, max_length=120)
     priority: int = Field(default=100, ge=1, le=1000)
@@ -65,6 +78,21 @@ class ProposalAiRetryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ai_provider: Literal["gemini", "openai"] | None = None
     ai_model: str | None = Field(default=None, max_length=120)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ProposalEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    value: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=10, max_length=2000)
+
+
+@router.patch("/proposals/{proposal_id}")
+async def edit_proposal(proposal_id: UUID, body: ProposalEditRequest, actor=Depends(require_root_admin), session: AsyncSession = Depends(get_database_session)):
+    await ensure_schema(session)
+    result = await corrections.edit_draft(session, proposal_id=proposal_id, value=body.value, reason=body.reason, actor=actor)
+    await session.commit()
+    return result
 
 
 class RejectRequest(BaseModel):
@@ -89,6 +117,9 @@ class ApplyAcRequest(BaseModel):
 async def get_config(actor=Depends(require_root_admin)) -> dict[str, Any]:
     return {
         "ai": ai_public_config(),
+        "processing_modes": ["deterministic", "ai_first", "deep_ai", "hybrid", "full_ai"],
+        "recommended_mode": "ai_first",
+        "default_batch_size": 20,
         "confirmation": {
             "apply": "APPLY AC {ac_no}",
             "rollback": "ROLLBACK AC {ac_no}",
@@ -135,10 +166,11 @@ async def create_job(
         district_code=body.district_code,
         idempotency_key=body.idempotency_key,
         priority=body.priority,
-        ai_mode=body.ai_mode,
+        ai_mode="full_ai" if body.ai_mode in ("ai_first", "deep_ai") else body.ai_mode,
         ai_provider=body.ai_provider,
         ai_model=body.ai_model,
-        payload={"source": "root_admin_ui"},
+        payload={"source": "root_admin_ui", "processing_mode": body.ai_mode, "batch_size": body.batch_size,
+                 "max_tokens": body.max_tokens, "max_cost_usd": body.max_cost_usd, "deadline_seconds": body.deadline_seconds},
     )
     await session.commit()
     notify_outbox_relay()
@@ -179,7 +211,7 @@ async def list_jobs(
         clauses.append("status = :st")
         params["st"] = status_filter
     columns = _JOB_LIST_SUMMARY_SELECT if summary else "*"
-    to_json = serialize_job_summary if summary else serialize
+    to_json = serialize_job_summary if summary else public_identity_job
     found = await rows(
         session,
         f"""
@@ -203,7 +235,31 @@ async def get_job(
     row = await one(session, "SELECT * FROM public.polling_identity_jobs WHERE job_id=:jid", jid=job_id)
     if not row:
         raise HTTPException(404, "Job not found")
-    return serialize(dict(row))
+    return public_identity_job(dict(row))
+
+
+@router.post("/jobs/{job_id}/resume", status_code=202)
+async def resume_job(job_id: UUID, actor=Depends(require_root_admin), session: AsyncSession = Depends(get_database_session)):
+    await ensure_schema(session)
+    current = await one(session, "SELECT * FROM public.polling_identity_jobs WHERE job_id=:jid FOR UPDATE", jid=job_id)
+    if not current:
+        raise HTTPException(404, "Job not found")
+    if current["status"] not in ("failed", "cancelled", "queued"):
+        raise HTTPException(409, "Only stopped or waiting jobs can resume")
+    payload = current.get("payload") or {}
+    if payload.get("processing_mode") not in ("ai_first", "deep_ai"):
+        raise HTTPException(409, "Resume is supported for checkpointed AI scans")
+    updated = await one(session, "UPDATE public.polling_identity_jobs SET status='queued', cancel_requested=false, attempt=0, next_run_at=now(), started_at=now(), finished_at=NULL, error=NULL, phase='Resume requested', dispatch_generation=dispatch_generation+1 WHERE job_id=:jid RETURNING *", jid=job_id)
+    from ...job_infra.queue_hooks import on_job_enqueued
+    await on_job_enqueued(session, domain="polling_identity", job_id=job_id,
+        dispatch_generation=int(updated["dispatch_generation"]), ac_no=updated.get("ac_no"))
+    from ..services.audit import record_admin_audit
+    await record_admin_audit(session, acting_root_admin=actor, action="POLLING_IDENTITY_RESUME",
+        entity_type="polling_identity_jobs", entity_id=str(job_id), previous_value={"status": current["status"]},
+        updated_value={"status": "queued"}, reason="Admin resumed checkpointed AI scan")
+    await session.commit()
+    notify_outbox_relay()
+    return public_identity_job(updated)
 
 
 @router.post("/jobs/{job_id}/cancel")
@@ -330,6 +386,7 @@ async def retry_proposal_ai(
         ai_model=body.ai_model,
         payload={
             "op": "retry_ai",
+            "admin_notes": body.notes,
             "proposal_id": str(proposal_id),
             "requested_by_username": str(actor.get("username") or ""),
             "source": "root_admin_ui",

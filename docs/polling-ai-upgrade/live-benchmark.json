@@ -1,0 +1,33 @@
+{
+  "dataset": "synthetic multilingual fixtures; not an expert-labelled AC benchmark",
+  "measurements": [],
+  "blocked": "Provider quota/rate limit; probe stopped without rotating to bypass quota",
+  "diagnostics": {
+    "metrics": {
+      "request_count": 1,
+      "tokens": 0,
+      "estimated_cost_usd": 0,
+      "http_429": 1
+    },
+    "providers": {
+      "gemini": {
+        "available_credentials": 1,
+        "credentials_in_cooldown": 1,
+        "active_requests": 0,
+        "authentication_failures": 0,
+        "consecutive_failures": 1,
+        "last_successful_request": 0,
+        "next_eligible_retry_seconds": 5404.417092452999
+      },
+      "openai": {
+        "available_credentials": 0,
+        "credentials_in_cooldown": 0,
+        "active_requests": 0,
+        "authentication_failures": 0,
+        "consecutive_failures": 0,
+        "last_successful_request": 0,
+        "next_eligible_retry_seconds": 0
+      }
+    }
+  }
+}

@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import json
+import time
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
@@ -11,6 +14,10 @@ from uuid import UUID
 from sqlalchemy import text as sa_text
 
 from .ai import parse_with_ai
+from ..gis_integrity.ai_providers import AiProviderFactory
+from .ai_batch import BatchInterpreter, ProviderPaused, BudgetExceeded
+from .ai_contract import PROMPT_VERSION
+from .ai_proposals import draft_ai_proposals
 from .audit import scan_ac
 from .common import (
     _IDENTITY_SCAN_OPS,
@@ -33,10 +40,6 @@ from .text_keys import match_key
 from app.job_infra.live_events import publish_job_event
 from app.job_infra.settings import get_job_infra_settings
 
-from .dependency_manifest import (
-    compute_ac_dependency_manifest,
-    find_reusable_completed_job,
-)
 from .queue import PostgresIdentityQueue, get_identity_queue
 
 logger = logging.getLogger("electoral_intelligence.polling_identity_jobs")
@@ -100,6 +103,7 @@ async def resolve_finding_with_ai(
     ai_mode: str,
     ai_provider: str | None,
     ai_model: str | None,
+    factory=None,
 ) -> Any | None:
     """Call Gemini/OpenAI outside any DB transaction (Neon idle-in-txn timeout is 5min)."""
     if not _finding_needs_ai(finding, ai_mode):
@@ -109,6 +113,7 @@ async def resolve_finding_with_ai(
         return None
     station_blob = repair.get("repaired_for_parse") or finding["station_name"]
     return await parse_with_ai(
+        factory=factory,
         station_name=station_blob,
         booth_no=str(finding["sample_booth_no"]) if finding.get("sample_booth_no") is not None else None,
         village_name=finding.get("village_name"),
@@ -736,10 +741,23 @@ async def run_identity_job(
     return result
 
 
-async def execute_claimed_job(
+async def execute_claimed_job(runtime, job, *, ai_factory=None, **kwargs):
+    """Worker injects its process manager; compatibility callers own a bounded lifecycle."""
+    if ai_factory is not None:
+        return await _execute_claimed_job(runtime, job, ai_factory=ai_factory, **kwargs)
+    factory = AiProviderFactory()
+    try:
+        return await _execute_claimed_job(runtime, job, ai_factory=factory, **kwargs)
+    finally:
+        await factory.close()
+
+
+async def _execute_claimed_job(
     runtime,
     job: dict[str, Any],
     *,
+    ai_factory: AiProviderFactory | None = None,
+    ai_cache=None,
     queue: PostgresIdentityQueue | None = None,
     lease_seconds: int = 90,
     heartbeat_seconds: float = 15.0,
@@ -755,6 +773,7 @@ async def execute_claimed_job(
     job = {**job, "payload": identity_job_payload(job)}
     payload = job["payload"]
     op = identity_job_op(job)
+    ai_factory = ai_factory or AiProviderFactory()
     if op == "apply_ac":
         await _execute_apply_ac_job(
             runtime,
@@ -769,6 +788,7 @@ async def execute_claimed_job(
         await _execute_retry_ai_job(
             runtime,
             job,
+            ai_factory=ai_factory,
             queue=queue,
             lease_seconds=lease_seconds,
             heartbeat_seconds=heartbeat_seconds,
@@ -827,6 +847,7 @@ async def execute_claimed_job(
                 cancel_ev.set()
                 return
             except LeaseLostError:
+                cancel_ev.set()
                 return
             except Exception:
                 logger.warning("Identity job heartbeat failed for %s", job_id, exc_info=True)
@@ -861,102 +882,139 @@ async def execute_claimed_job(
                     dc=int(district_code),
                 )
                 ac_targets = [int(r["ac_no"]) for r in ac_rows]
-        force_full = bool(payload.get("force_full_scan"))
-        reuse_enabled = get_job_infra_settings().change_aware_reuse_enabled
-        if reuse_enabled and not force_full and len(ac_targets) == 1:
-            ac_one = int(ac_targets[0])
+        # Retain drafts and durable per-record checkpoints after a lease recovery.
+        ai_first = payload.get("processing_mode") in ("ai_first", "deep_ai")
+        interpreter = BatchInterpreter(ai_factory, provider=ai_provider, model=ai_model, cache=ai_cache,
+            batch_size=int(payload.get("batch_size", 20)),
+            max_tokens=int(payload.get("max_tokens", 1000000)),
+            max_cost_usd=float(payload.get("max_cost_usd", 5)),
+            deadline_seconds=int(payload.get("deadline_seconds", 3600)))
+        interpreter.metrics.update(payload.get("ai_metrics") or {})
+        if job.get("started_at"):
+            started = job["started_at"]
+            if isinstance(started, str):
+                started = datetime.fromisoformat(started)
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            remaining = int(payload.get("deadline_seconds", 3600)) - (datetime.now(timezone.utc)-started).total_seconds()
+            interpreter.deadline = time.monotonic() + max(0, remaining)
+        async def persist_usage(metrics):
             async with _identity_db_session(runtime, db_sem) as session:
-                manifest = await compute_ac_dependency_manifest(session, ac_one)
-                prior = await find_reusable_completed_job(session, ac_one, manifest)
-                if prior:
-                    await session.execute(
-                        sa_text(
-                            """
-                            INSERT INTO public.polling_identity_proposals (
-                              proposal_id, job_id, ac_no, kind, status, ps_id, booth_id, village_id,
-                              confidence, source, evidence, preview, snapshot, reason, created_by
-                            )
-                            SELECT gen_random_uuid(), :jid, ac_no, kind, status, ps_id, booth_id, village_id,
-                                   confidence, source, evidence, preview, snapshot, reason, created_by
-                            FROM public.polling_identity_proposals
-                            WHERE job_id = :prior
-                            """
-                        ),
-                        {"jid": job_id, "prior": str(prior["job_id"])},
-                    )
-                    cnt = await session.scalar(
-                        sa_text("SELECT count(*) FROM public.polling_identity_proposals WHERE job_id = :jid"),
-                        {"jid": job_id},
-                    )
-                    await queue.complete(
-                        session,
-                        job_id=job_id,
-                        lease_id=lease_id,
-                        fencing_token=fencing,
-                        result={
-                            "execution_mode": "reused",
-                            "proposals": int(cnt or 0),
-                            "dependency_manifest": manifest,
-                            "reused_from_job_id": str(prior["job_id"]),
-                        },
-                    )
-                    await session.execute(
-                        sa_text(
-                            "UPDATE public.polling_identity_jobs SET payload = payload "
-                            "|| jsonb_build_object('dependency_manifest', CAST(:m AS jsonb), 'execution_mode', 'reused')"
-                        ),
-                        {"m": __import__("json").dumps(manifest)},
-                    )
-                    return
-
+                changed = await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND cancel_requested=false"),
+                    {"jid": job_id, "lease": lease_id, "fence": fencing, "state": json.dumps({"ai_metrics": metrics})})
+                if changed.rowcount != 1:
+                    raise LeaseLostError("Lost ownership while reserving AI budget")
+        interpreter.persist_usage = persist_usage
+        checkpoints = dict(payload.get("ai_checkpoints") or {})
+        async def persist_results(records, correlated, provenance):
+            for record in records:
+                rid = record["record_id"]
+                checkpoints[rid] = {"key": interpreter.cache_key(record), "result": correlated[rid].model_dump(), "provenance": provenance}
+            async with _identity_db_session(runtime, db_sem) as session:
+                changed = await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND cancel_requested=false"),
+                    {"jid": job_id, "lease": lease_id, "fence": fencing, "state": json.dumps({"ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "prompt_version": PROMPT_VERSION})})
+                if changed.rowcount != 1:
+                    raise LeaseLostError("Lost ownership saving AI results")
+        interpreter.persist_results = persist_results
+        cursors = dict(payload.get("ai_cursor") or {})
+        processed = int(payload.get("processed_records", 0))
+        if payload.get("prompt_version") not in (None, PROMPT_VERSION):
+            checkpoints, cursors, processed = {}, {}, 0
         async with _identity_db_session(runtime, db_sem) as session:
-            cleared = await session.execute(
-                sa_text(
-                    """
-                    DELETE FROM public.polling_identity_proposals
-                    WHERE job_id = :jid AND status = 'draft'
-                    """
-                ),
-                {"jid": job_id},
-            )
-            cleared_n = cleared.rowcount or 0
-        findings_by_ac: dict[int, list[dict[str, Any]]] = {}
-        for ac_no in ac_targets:
-            _check_cancel()
-            async with _identity_db_session(runtime, db_sem) as session:
-                findings_by_ac[ac_no] = await scan_ac(session, ac_no=ac_no)
-            await progress_cb(
-                5,
-                f"Scanned AC {ac_no} ({len(findings_by_ac[ac_no])} findings)",
-            )
-        phase0 = f"Scanning {len(ac_targets)} AC(s)"
-        if cleared_n:
-            phase0 = f"Cleared {cleared_n} draft(s); {phase0}"
-        await progress_cb(5, phase0)
-
+            findings_total = int(await session.scalar(sa_text("SELECT count(*) FROM public.polling_stations WHERE ac_no=ANY(:acs)"), {"acs": ac_targets}) or 0)
+        async def finding_pages():
+            for ac in ac_targets:
+                after = int(cursors.get(str(ac), 0)) if ai_first else 0
+                while True:
+                    _check_cancel()
+                    async with _identity_db_session(runtime, db_sem) as session:
+                        # Page raw identities first: filtered legacy findings can be empty mid-AC.
+                        ids = await rows(session, "SELECT ps_id FROM public.polling_stations WHERE ac_no=:ac AND ps_id>:after ORDER BY ps_id LIMIT 100", ac=ac, after=after)
+                        if not ids:
+                            break
+                        page = await scan_ac(session, ac_no=ac, include_all=ai_first, after_ps_id=after, page_size=100)
+                        catalog = await rows(session, "SELECT village_id,name FROM public.villages WHERE ac_no=:ac ORDER BY village_id", ac=ac) if ai_first else None
+                    after = int(ids[-1]["ps_id"])
+                    yield ac, page, catalog
         all_proposals: list[str] = []
-        findings_total = sum(len(v) for v in findings_by_ac.values())
-        processed = 0
-        for ac_no in ac_targets:
-            findings = findings_by_ac[ac_no]
+        async for ac_no, findings, village_catalog in finding_pages():
+            batch_results = {}
+            if ai_first:
+                from .ai_contract import IdentityResult, context_for
+                for batch in interpreter.batches(findings):
+                    _check_cancel()
+                    missing = []
+                    for f in batch:
+                        rid = context_for(f)["record_id"]
+                        key = interpreter.cache_key(context_for(f))
+                        prior = checkpoints.get(rid)
+                        if prior and prior.get("key") == key:
+                            batch_results[rid] = IdentityResult.model_validate(prior["result"]) if prior.get("result") else None
+                        else:
+                            missing.append(f)
+                    resolved = {context_for(f)["record_id"]: batch_results.get(context_for(f)["record_id"]) for f in batch if f not in missing}
+                    if missing:
+                        await progress_cb(5 + int(40 * processed/max(1, findings_total)), "Interpreting AI batch")
+                        resolved.update(await interpreter.interpret(missing, cancel_check=_check_cancel))
+                    if payload.get("processing_mode") == "deep_ai":
+                        verify = [f for f in batch if (r := resolved.get(context_for(f)["record_id"])) and not (checkpoints.get(context_for(f)["record_id"]) or {}).get("verified") and (r.requires_review or r.overall_confidence < .85 or r.encoding_status in ("uncertain", "unresolved"))]
+                        try:
+                            for f in verify:
+                                f["previous_interpretation"] = resolved[context_for(f)["record_id"]].model_dump()
+                            for small in interpreter.batches(verify):
+                                verified = await interpreter.interpret(small, cancel_check=_check_cancel, verification=True)
+                                for f in small:
+                                    rid = context_for(f)["record_id"]
+                                    initial = resolved[rid]
+                                    value = verified.get(rid)
+                                    if value is None:
+                                        initial.requires_review = True
+                                        initial.issues_detected.append("VERIFICATION_FAILED")
+                                        continue
+                                    if any((getattr(initial, field).action, getattr(initial, field).value) != (getattr(value, field).action, getattr(value, field).value) for field in ("station_name", "booth_name", "locality_name")):
+                                        value.requires_review = True
+                                        value.issues_detected.append("VERIFICATION_DISAGREEMENT")
+                                    resolved[rid] = value
+                        finally:
+                            for f in verify:
+                                f.pop("previous_interpretation", None)
+                    for f in batch:
+                        rid = context_for(f)["record_id"]
+                        value = resolved.get(rid)
+                        batch_results[rid] = value
+                        prior = checkpoints.get(rid) or {}
+                        checkpoints[rid] = {"key": interpreter.cache_key(context_for(f)), "result": value.model_dump() if value else None,
+                            "provenance": interpreter.provenance.get(rid) or prior.get("provenance", {}), "verified": payload.get("processing_mode") == "deep_ai"}
+                    async with _identity_db_session(runtime, db_sem) as session:
+                        changed = await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload = payload || CAST(:state AS jsonb) WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND cancel_requested=false"),
+                            {"jid": job_id, "lease": lease_id, "fence": fencing, "state": json.dumps({"ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "prompt_version": PROMPT_VERSION})})
+                        if changed.rowcount != 1:
+                            raise LeaseLostError("Lost ownership persisting batch")
             for finding in findings:
                 _check_cancel()
-                ai_out = await resolve_finding_with_ai(
-                    finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model
-                )
-                async with _identity_db_session(runtime, db_sem) as session:
-                    props = await draft_proposals_for_finding(
-                        session,
-                        job_id=job_id,
-                        finding=finding,
-                        created_by=created_by,
-                        ai_mode=ai_mode,
-                        ai_provider=ai_provider,
-                        ai_model=ai_model,
-                        ai_out=ai_out,
-                        skip_ai=True,
-                    )
-                    all_proposals.extend(str(p["proposal_id"]) for p in props if p)
+                if ai_first:
+                    value = batch_results.get(f"{finding['ac_no']}:{finding['ps_id']}")
+                    async with _identity_db_session(runtime, db_sem) as session:
+                        owned = await one(session, "SELECT job_id FROM public.polling_identity_jobs WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND status='running' AND cancel_requested=false FOR UPDATE", jid=job_id, lease=lease_id, fence=fencing)
+                        if not owned:
+                            raise LeaseLostError("Lost job ownership before proposal persistence")
+                        provenance = (checkpoints.get(f"{ac_no}:{finding['ps_id']}") or {}).get("provenance") or {}
+                        props = await draft_ai_proposals(session, job_id=job_id, finding=finding,
+                            output=value, created_by=created_by, village_catalog=village_catalog, provider=provenance.get("provider") or ai_provider or ai_factory.config.default_provider,
+                            model=provenance.get("model") or ai_model or (ai_factory.config.gemini_model if (ai_provider or ai_factory.config.default_provider) == "gemini" else ai_factory.config.openai_model))
+                        cursors[str(ac_no)] = finding["ps_id"]
+                        checkpoints.pop(f"{ac_no}:{finding['ps_id']}", None)
+                        await session.execute(sa_text("UPDATE public.polling_identity_jobs SET payload=payload || CAST(:state AS jsonb) WHERE job_id=:jid"),
+                            {"jid": job_id, "state": json.dumps({"ai_cursor": cursors, "ai_checkpoints": checkpoints, "ai_metrics": interpreter.metrics, "processed_records": processed+1})})
+                else:
+                    ai_out = await resolve_finding_with_ai(
+                        finding, ai_mode=ai_mode, ai_provider=ai_provider, ai_model=ai_model, factory=ai_factory)
+                    async with _identity_db_session(runtime, db_sem) as session:
+                        props = await draft_proposals_for_finding(session, job_id=job_id, finding=finding,
+                            created_by=created_by, ai_mode=ai_mode, ai_provider=ai_provider,
+                            ai_model=ai_model, ai_out=ai_out, skip_ai=True)
+                all_proposals.extend(str(p["proposal_id"]) for p in props if p)
+                all_proposals = all_proposals[-500:]
                 processed += 1
                 if (
                     props
@@ -981,10 +1039,20 @@ async def execute_claimed_job(
                     ),
                 )
 
-        proposals_n = len(all_proposals)
+        async with _identity_db_session(runtime, db_sem) as session:
+            proposals_n = int(await session.scalar(sa_text("SELECT count(*) FROM public.polling_identity_proposals WHERE job_id=:jid OR evidence->'seen_on_job_ids' @> CAST(:seen AS jsonb)"), {"jid": job_id, "seen": json.dumps([str(job_id)])}) or 0)
         per_station = round(proposals_n / max(1, findings_total), 2)
         result = {
+            "ai_metrics": interpreter.metrics,
+            "provider_diagnostics": ai_factory.diagnostics(),
+            "processing_mode": payload.get("processing_mode", ai_mode),
+            "prompt_version": PROMPT_VERSION if ai_first else "legacy",
             "ac_nos": ac_targets,
+            "total_records": findings_total,
+            "processed_records": processed,
+            "failed_records": interpreter.metrics["failed_records"],
+            "successful_records": max(0, processed-interpreter.metrics["failed_records"]),
+            "remaining_records": max(0, findings_total-processed),
             "findings": findings_total,
             "proposals_drafted": proposals_n,
             "stations_with_issues": findings_total,
@@ -1005,6 +1073,13 @@ async def execute_claimed_job(
             )
             if not ok:
                 raise LeaseLostError(f"Could not complete identity job {job_id}")
+    except ProviderPaused as exc:
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.defer(session, job_id=job_id, lease_id=lease_id, fencing_token=fencing,
+                delay=exc.delay, result={"ai_metrics": interpreter.metrics, "provider_diagnostics": ai_factory.diagnostics(), "rate_limited": True})
+    except BudgetExceeded as exc:
+        async with _identity_db_session(runtime, db_sem) as session:
+            await queue.fail_or_retry(session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, error=str(exc), retryable=False)
     except JobCancelledError as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.mark_cancelled(
@@ -1032,6 +1107,7 @@ async def _execute_retry_ai_job(
     runtime,
     job: dict[str, Any],
     *,
+    ai_factory=None,
     queue: PostgresIdentityQueue | None = None,
     lease_seconds: int = 90,
     heartbeat_seconds: float = 15.0,
@@ -1081,6 +1157,7 @@ async def _execute_retry_ai_job(
                 cancel_ev.set()
                 return
             except LeaseLostError:
+                cancel_ev.set()
                 return
             except Exception:
                 logger.warning("Identity AI-retry heartbeat failed for %s", job_id, exc_info=True)
@@ -1108,6 +1185,8 @@ async def _execute_retry_ai_job(
         await progress_cb(20, "Calling AI provider")
         outcome = await invoke_retry_ai_outcome(
             ctx,
+            factory=ai_factory,
+            notes=payload.get("admin_notes"),
             ai_provider=job.get("ai_provider"),
             ai_model=job.get("ai_model"),
         )
@@ -1126,6 +1205,7 @@ async def _execute_retry_ai_job(
                 ctx=ctx,
                 ai_out=ai_out,
                 actor=actor,
+                metadata=outcome.metadata,
             )
         result = {
             "op": "retry_ai",
@@ -1251,6 +1331,7 @@ async def _execute_apply_ac_job(
                 cancel_ev.set()
                 return
             except LeaseLostError:
+                cancel_ev.set()
                 return
             except Exception:
                 logger.warning("Identity apply job heartbeat failed for %s", job_id, exc_info=True)

@@ -8,6 +8,10 @@ import os
 import random
 import re
 import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from collections import defaultdict, deque
+from email.utils import parsedate_to_datetime
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -50,10 +54,13 @@ ALLOWED_EXCEPTION_TYPES = EXCEPTION_TYPES
 
 # Transparent per-1M-token USD estimates (advisory only; null if model unknown).
 _PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.0-flash": (0.10, 0.40),
     "gemini-1.5-flash": (0.075, 0.30),
+    # Standard text pricing; cached input is conservatively charged at full input rate.
+    "gpt-6-luna": (0.10, 0.50),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
     "gpt-4.1-mini": (0.40, 1.60),
@@ -93,10 +100,17 @@ class ClusterAiReasoningOutput(AiReasoningOutput):
 
 def _openai_strict_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
     schema = model_cls.model_json_schema()
-    schema["additionalProperties"] = False
-    props = schema.get("properties")
-    if isinstance(props, dict):
-        schema["required"] = list(props.keys())
+    def strict(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("properties"), dict):
+                node["additionalProperties"] = False
+                node["required"] = list(node["properties"])
+            for value in node.values():
+                strict(value)
+        elif isinstance(node, list):
+            for value in node:
+                strict(value)
+    strict(schema)
     return schema
 
 
@@ -243,7 +257,7 @@ class AiCallResult:
     model: str
     ok: bool
     raw_text: str | None = None
-    parsed: AiReasoningOutput | None = None
+    parsed: BaseModel | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
@@ -251,6 +265,29 @@ class AiCallResult:
     latency_ms: int = 0
     error: str | None = None
     retryable: bool = False
+    status_code: int | None = None
+    retry_after_seconds: float | None = None
+
+
+def exception_metadata(exc: Exception) -> dict:
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or getattr(exc, "headers", {}) or {}
+    value = headers.get("retry-after")
+    delay = None
+    if value:
+        try:
+            delay = max(0.0, float(value))
+        except (ValueError, TypeError):
+            try:
+                delay = max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+            except (ValueError, TypeError, OverflowError):
+                pass
+    if delay is None:
+        match = re.search(r"retry (?:in|after)\s+([0-9.]+)s", str(exc), re.I)
+        if match:
+            delay = float(match.group(1))
+    return {"status_code": int(status) if str(status).isdigit() else None, "retry_after_seconds": delay}
 
 
 class BaseAiProvider(ABC):
@@ -260,6 +297,19 @@ class BaseAiProvider(ABC):
         self.model = model
         self.timeout_seconds = timeout_seconds
         self._explicit_api_key = api_key.strip() if api_key else None
+        self._client = None
+        self._pooled = False
+
+    async def close(self):
+        if self._client is not None:
+            if self.provider_name == "gemini":
+                await self._client.aio.aclose()
+                closer = getattr(self._client, "close", None)
+                if closer:
+                    closer()
+            else:
+                await self._client.close()
+            self._client = None
 
     @abstractmethod
     def is_configured(self) -> bool:
@@ -271,7 +321,7 @@ class BaseAiProvider(ABC):
         system_prompt: str,
         user_prompt: str,
         *,
-        response_model: type[AiReasoningOutput] = AiReasoningOutput,
+        response_model: type[BaseModel] = AiReasoningOutput,
         max_output_tokens: int | None = None,
     ) -> AiCallResult:
         ...
@@ -326,7 +376,7 @@ class GeminiProviderAdapter(BaseAiProvider):
         system_prompt: str,
         user_prompt: str,
         *,
-        response_model: type[AiReasoningOutput] = AiReasoningOutput,
+        response_model: type[BaseModel] = AiReasoningOutput,
         max_output_tokens: int | None = None,
     ) -> AiCallResult:
         api_key = self._api_key()
@@ -336,7 +386,9 @@ class GeminiProviderAdapter(BaseAiProvider):
         from google.genai import types
 
         t0 = time.monotonic()
-        client = genai.Client(api_key=api_key)
+        client = self._client or genai.Client(api_key=api_key)
+        if self._pooled:
+            self._client = client
         try:
             cfg_kwargs: dict[str, Any] = dict(
                 system_instruction=system_prompt,
@@ -397,12 +449,11 @@ class GeminiProviderAdapter(BaseAiProvider):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 error=redact_secrets(f"{type(exc).__name__}: {exc}"),
                 retryable=_is_retryable_exception(exc),
+                **exception_metadata(exc),
             )
         finally:
-            try:
+            if not self._pooled:
                 await client.aio.aclose()
-            except Exception:
-                pass
 
     async def test_connection(self) -> dict[str, Any]:
         api_key = self._api_key()
@@ -461,7 +512,7 @@ class OpenAIProviderAdapter(BaseAiProvider):
         system_prompt: str,
         user_prompt: str,
         *,
-        response_model: type[AiReasoningOutput] = AiReasoningOutput,
+        response_model: type[BaseModel] = AiReasoningOutput,
         max_output_tokens: int | None = None,
     ) -> AiCallResult:
         api_key = self._api_key()
@@ -470,12 +521,13 @@ class OpenAIProviderAdapter(BaseAiProvider):
         from openai import AsyncOpenAI
 
         t0 = time.monotonic()
-        client = AsyncOpenAI(api_key=api_key, timeout=self.timeout_seconds, max_retries=0)
+        client = self._client or AsyncOpenAI(api_key=api_key, timeout=self.timeout_seconds, max_retries=0)
+        if self._pooled:
+            self._client = client
         try:
             schema = _openai_strict_schema(response_model)
             create_kwargs: dict[str, Any] = dict(
                 model=self.model,
-                temperature=0.1,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {"name": "gis_reasoning_output", "strict": True, "schema": schema},
@@ -485,8 +537,14 @@ class OpenAIProviderAdapter(BaseAiProvider):
                     {"role": "user", "content": user_prompt},
                 ],
             )
-            if max_output_tokens is not None:
-                create_kwargs["max_tokens"] = int(max_output_tokens)
+            if self.model.startswith("gpt-6-luna"):
+                # Luna supports reasoning; temperature is not needed for structured output.
+                if max_output_tokens is not None:
+                    create_kwargs["max_completion_tokens"] = int(max_output_tokens)
+            else:
+                create_kwargs["temperature"] = 0.1
+                if max_output_tokens is not None:
+                    create_kwargs["max_tokens"] = int(max_output_tokens)
             resp = await asyncio.wait_for(
                 client.chat.completions.create(**create_kwargs),
                 timeout=self.timeout_seconds,
@@ -528,9 +586,11 @@ class OpenAIProviderAdapter(BaseAiProvider):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 error=redact_secrets(f"{type(exc).__name__}: {exc}"),
                 retryable=_is_retryable_exception(exc),
+                **exception_metadata(exc),
             )
         finally:
-            await client.close()
+            if not self._pooled:
+                await client.close()
 
     async def test_connection(self) -> dict[str, Any]:
         api_key = self._api_key()
@@ -578,6 +638,53 @@ class AiProviderFactory:
         self.config = config or AiConfig.from_env()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrency)
         self._exhausted_keys: set[tuple[str, str]] = set()
+        self._health: dict[tuple[str, str], dict] = {}
+        self._provider_until: dict[tuple[str, str], float] = {}
+        self._adapters: dict[tuple, BaseAiProvider] = {}
+        self._schedule_lock = asyncio.Lock()
+        self._windows = defaultdict(deque)
+        self.metrics = defaultdict(int)
+        self._closed = False
+        self._owner_loop = None
+
+    def diagnostics(self) -> dict:
+        now = time.monotonic()
+        return {"metrics": dict(self.metrics), "providers": {
+            name: {"available_credentials": sum(
+                1 for k in _get_provider_keys(name) if (name, k) not in self._exhausted_keys
+                and self._health.get((name, k), {}).get("until", 0) <= now),
+                "credentials_in_cooldown": sum(1 for (p, _), h in self._health.items() if p == name and h.get("until", 0) > now),
+                "active_requests": sum(h.get("active", 0) for (p, _), h in self._health.items() if p == name),
+                "authentication_failures": sum(bool(h.get("authentication_failed")) for (p, _), h in self._health.items() if p == name),
+                "consecutive_failures": sum(h.get("failures", 0) for (p, _), h in self._health.items() if p == name),
+                "last_successful_request": max([0] + [h.get("last_success", 0) for (p, _), h in self._health.items() if p == name]),
+                "next_eligible_retry_seconds": max([0] + [until-now for (p, _), until in self._provider_until.items() if p == name])}
+            for name in ("gemini", "openai")}}
+
+    async def close(self):
+        self._closed = True
+        await asyncio.gather(*(a.close() for a in self._adapters.values()), return_exceptions=True)
+        self._adapters.clear()
+
+    async def _pace(self, provider: str, model: str, tokens: int):
+        # Conservative provider/model scope: keys are NOT assumed to have independent quotas.
+        rpm = max(1, int(os.getenv(f"{provider.upper()}_RPM", "60")))
+        tpm = max(1, int(os.getenv(f"{provider.upper()}_TPM", "100000")))
+        if tokens > tpm:
+            raise ValueError("Request token reservation exceeds configured provider TPM")
+        while True:
+            async with self._schedule_lock:
+                now = time.monotonic()
+                window = self._windows[(provider, model)]
+                while window and window[0][0] <= now - 60:
+                    window.popleft()
+                if len(window) < rpm and sum(t for _, t in window) + tokens <= tpm:
+                    window.append((now, tokens))
+                    return
+                delay = max(.05, 60 - (now - window[0][0]))
+            self.metrics["rate_limit_waits"] += 1
+            await asyncio.sleep(delay)
+
 
     def create(
         self,
@@ -594,7 +701,8 @@ class AiProviderFactory:
 
     def _ordered_keys(self, provider: AiProviderName) -> list[str]:
         all_keys = _get_provider_keys(provider)
-        available = [k for k in all_keys if (provider, k) not in self._exhausted_keys]
+        now = time.monotonic()
+        available = [k for k in all_keys if (provider, k) not in self._exhausted_keys and self._health.get((provider, k), {}).get("until", 0) <= now]
         random.shuffle(available)
         return available
 
@@ -606,9 +714,11 @@ class AiProviderFactory:
         provider: AiProviderName | None = None,
         model: str | None = None,
         max_retries: int = 2,
-        response_model: type[AiReasoningOutput] = AiReasoningOutput,
+        response_model: type[BaseModel] = AiReasoningOutput,
         max_output_tokens: int | None = None,
         timeout_seconds: float | None = None,
+        allow_fallback: bool = True,
+        request_guard=None,
     ) -> AiCallResult:
         if not self.config.enabled:
             chosen = provider or self.config.default_provider
@@ -621,64 +731,111 @@ class AiProviderFactory:
 
         primary_name: AiProviderName = (provider or self.config.default_provider).lower()  # type: ignore[assignment]
         provider_specs: list[tuple[AiProviderName, str | None]] = [(primary_name, model)]
-        if self.config.fallback_enabled:
+        if self.config.fallback_enabled and allow_fallback:
             alt_name: AiProviderName = "openai" if primary_name == "gemini" else "gemini"
             if _get_provider_keys(alt_name):
                 provider_specs.append((alt_name, None))
 
         bounded_prompt = user_prompt[: self.config.max_prompt_chars] if self.config.max_prompt_chars else user_prompt
         last_result: AiCallResult | None = None
+        if self._closed:
+            raise RuntimeError("AI provider manager is closed")
+        loop = asyncio.get_running_loop()
+        if self._owner_loop is not None and self._owner_loop is not loop:
+            raise RuntimeError("Provider manager must run on its worker event loop")
+        self._owner_loop = loop
         async with self._semaphore:
-            for prov_name, prov_model in provider_specs:
+            for prov_index, (prov_name, prov_model) in enumerate(provider_specs):
+                selected_model = prov_model or (self.config.gemini_model if prov_name == "gemini" else self.config.openai_model)
+                scope = (prov_name, selected_model)
+                until = self._provider_until.get(scope, 0)
+                if until > time.monotonic():
+                    last_result = AiCallResult(provider=prov_name, model=selected_model, ok=False,
+                        error="Provider/model quota cooldown active", retryable=True, status_code=429,
+                        retry_after_seconds=until-time.monotonic())
+                    continue
                 keys = self._ordered_keys(prov_name)
                 if not keys:
-                    # Either no keys configured at all, or all keys were exhausted.
-                    adapter = self.create(prov_name, prov_model)
-                    if timeout_seconds is not None:
-                        adapter.timeout_seconds = max(1.0, float(timeout_seconds))
-                    if not adapter.is_configured():
-                        last_result = await adapter.generate_structured(system_prompt, bounded_prompt)
-                    else:
-                        last_result = AiCallResult(
-                            provider=prov_name,
-                            model=adapter.model,
-                            ok=False,
-                            error=f"All configured API keys for {prov_name} have exhausted their quota/rate limit",
-                            retryable=False,
-                        )
+                    last_result = AiCallResult(provider=prov_name, model=selected_model, ok=False,
+                        error="No available configured credentials", retryable=bool(_get_provider_keys(prov_name)),
+                        retry_after_seconds=max([1.0] + [h.get("until", 0)-time.monotonic() for (p, _), h in self._health.items() if p == prov_name]))
                     continue
-
+                if prov_index:
+                    self.metrics["fallback_count"] += 1
                 for key in keys:
-                    adapter = self.create(prov_name, prov_model, api_key=key)
-                    if timeout_seconds is not None:
-                        adapter.timeout_seconds = max(1.0, float(timeout_seconds))
-                    abort_provider = False
+                    adapter_key = (prov_name, selected_model, key, timeout_seconds)
+                    adapter = self._adapters.get(adapter_key)
+                    if adapter is None:
+                        if len(self._adapters) >= 32:
+                            for old_key, old_adapter in list(self._adapters.items()):
+                                if not self._health.get((old_key[0], old_key[2]), {}).get("active", 0):
+                                    await old_adapter.close()
+                                    del self._adapters[old_key]
+                                    break
+                        adapter = self.create(prov_name, selected_model, api_key=key)
+                        adapter._pooled = True
+                        if timeout_seconds is not None:
+                            adapter.timeout_seconds = max(1.0, float(timeout_seconds))
+                        self._adapters[adapter_key] = adapter
+                    health = self._health.setdefault((prov_name, key), {"active": 0, "failures": 0})
                     for attempt in range(max_retries + 1):
-                        if response_model is AiReasoningOutput and max_output_tokens is None:
-                            result = await adapter.generate_structured(system_prompt, bounded_prompt)
-                        else:
-                            result = await adapter.generate_structured(
-                                system_prompt,
-                                bounded_prompt,
-                                response_model=response_model,
-                                max_output_tokens=max_output_tokens,
-                            )
+                        # Re-check shared cooldown after waiting; other tasks may have hit 429.
+                        if self._provider_until.get(scope, 0) > time.monotonic():
+                            break
+                        await self._pace(prov_name, selected_model, (len(system_prompt)+len(bounded_prompt)+1)//2 + (max_output_tokens or self.config.max_output_tokens))
+                        if self._provider_until.get(scope, 0) > time.monotonic():
+                            break
+                        if (prov_name, key) in self._exhausted_keys or health.get("until", 0) > time.monotonic():
+                            break
+                        if request_guard is not None:
+                            await request_guard(prov_name, selected_model,
+                                (len(system_prompt)+len(bounded_prompt)+1)//2,
+                                max_output_tokens or self.config.max_output_tokens)
+                        health["active"] += 1
+                        self.metrics["request_count"] += 1
+                        try:
+                            if response_model is AiReasoningOutput and max_output_tokens is None:
+                                result = await adapter.generate_structured(system_prompt, bounded_prompt)
+                            else:
+                                result = await adapter.generate_structured(system_prompt, bounded_prompt,
+                                    response_model=response_model, max_output_tokens=max_output_tokens)
+                        finally:
+                            health["active"] -= 1
                         last_result = result
+                        self.metrics["tokens"] += result.total_tokens
+                        self.metrics["estimated_cost_usd"] += result.estimated_cost_usd or 0
                         if result.ok:
+                            health.update(failures=0, last_success=time.time(), until=0)
                             return result
-                        if _is_quota_exhausted_message(result.error or ""):
+                        health["failures"] += 1
+                        msg = (result.error or "").lower()
+                        if result.status_code in (401, 403) or any(x in msg for x in ("api key not valid", "invalid api key", "authentication", "permission_denied")):
+                            health["authentication_failed"] = True
                             self._exhausted_keys.add((prov_name, key))
-                            logger.warning("API key for %s hit quota limit; shuffling to next key", prov_name)
+                            break  # Credential failure: another credential may be valid.
+                        quota = _is_quota_exhausted_message(msg)
+                        if quota or result.status_code == 429 or "429" in msg or "rate limit" in msg:
+                            pacific = datetime.now(ZoneInfo("America/Los_Angeles"))
+                            midnight = (pacific + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                            delay = result.retry_after_seconds or ((midnight-pacific).total_seconds() if quota else 60)
+                            result.status_code = 429
+                            result.retryable = True
+                            result.retry_after_seconds = delay
+                            self._provider_until[scope] = time.monotonic() + delay
+                            health.update(until=time.monotonic()+delay, quota_exhausted=quota)
+                            self.metrics["http_429"] += 1
+                            # Stop this provider/model; do not rotate keys to bypass shared quotas.
                             break
-                        if not result.retryable:
-                            abort_provider = True
-                            break
+                        if not result.retryable and not any(x in msg for x in ("503", "502", "504", "temporarily unavailable")):
+                            return result  # Schema/request errors must not trigger paid fallback.
                         if attempt >= max_retries:
-                            self._exhausted_keys.add((prov_name, key))
-                            logger.warning("API key for %s failed after retries; shuffling to next key", prov_name)
+                            health["until"] = time.monotonic() + 30
                             break
-                        await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
-                    if abort_provider:
+                        self.metrics["retry_count"] += 1
+                        await asyncio.sleep(min(8.0, .5 * 2**attempt) + random.uniform(0, .3))
+                    if self._provider_until.get(scope, 0) > time.monotonic():
                         break
-        assert last_result is not None
+        if last_result is None:
+            return AiCallResult(provider=primary_name, model=model or self.config.gemini_model, ok=False,
+                error="Provider temporarily unavailable", retryable=True, retry_after_seconds=60)
         return last_result

@@ -99,6 +99,8 @@ class GisWorkerOrchestrator:
         self.queue = queue or get_queue_adapter()
         self.identity_queue = get_identity_queue()
         self.ai_factory = ai_factory or AiProviderFactory(AiConfig.from_env())
+        from collections import OrderedDict
+        self.identity_ai_cache = OrderedDict()
         self.process_pool = SpatialProcessPool(max_workers=self.config.process_pool_workers)
         self.spatial_sem = asyncio.Semaphore(self.config.spatial_concurrency)
         self.db_sem = asyncio.Semaphore(self.config.db_concurrency)
@@ -162,6 +164,8 @@ class GisWorkerOrchestrator:
                 self.runtime,
                 job,
                 queue=self.identity_queue,
+                ai_factory=self.ai_factory,
+                ai_cache=self.identity_ai_cache,
                 lease_seconds=self.config.lease_seconds,
                 heartbeat_seconds=self.config.heartbeat_seconds,
                 db_sem=self.db_sem,
@@ -944,5 +948,6 @@ class GisWorkerOrchestrator:
                     await extra
         with contextlib.suppress(Exception):
             await self.upsert_heartbeat("stopped")
+        await self.ai_factory.close()
         self.process_pool.stop()
         self._log.log(logging.INFO, "Dedicated GIS worker stopped")

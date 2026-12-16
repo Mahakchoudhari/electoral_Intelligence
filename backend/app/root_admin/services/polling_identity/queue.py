@@ -304,6 +304,23 @@ class PostgresIdentityQueue:
             seq=prog,
         )
 
+    async def defer(self, session, *, job_id, lease_id, fencing_token, delay, result):
+        """Pause a rate-limited job with durable delayed redispatch and bounded attempts."""
+        import json
+        changed = await one(session, """
+            UPDATE public.polling_identity_jobs SET
+              status=CASE WHEN attempt < max_attempts THEN 'queued' ELSE 'failed' END,
+              phase=CASE WHEN attempt < max_attempts THEN 'Rate limited — waiting to resume' ELSE 'Rate limited — manual resume required' END,
+              next_run_at=now()+make_interval(secs => :delay), lease_id=NULL, lease_expires_at=NULL,
+              dispatch_generation=dispatch_generation+1, result=CAST(:result AS jsonb)
+            WHERE job_id=:jid AND lease_id=:lease AND fencing_token=:fence AND status='running'
+            RETURNING dispatch_generation,ac_no,status
+            """, jid=job_id, lease=lease_id, fence=fencing_token, delay=float(delay), result=json.dumps(result))
+        if changed and changed["status"] == "queued":
+            await on_job_enqueued(session, domain="polling_identity", job_id=job_id,
+                dispatch_generation=int(changed["dispatch_generation"]), ac_no=changed.get("ac_no"))
+        return changed
+
     async def complete(
         self, session, *, job_id: UUID, lease_id: UUID, fencing_token: int, result: dict[str, Any]
     ) -> bool:

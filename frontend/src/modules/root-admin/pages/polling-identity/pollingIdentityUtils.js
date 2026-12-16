@@ -43,8 +43,10 @@ export function jobDisplayTitle(job) {
   if (op === "retry_ai") {
     return "Polling Identity — AI retry (1 correction)";
   }
-  const mode = job.ai_mode || "hybrid";
+  const mode = job.payload?.processing_mode || job.ai_mode || "hybrid";
   const labels = {
+    ai_first: "AI-first scan",
+    deep_ai: "Deep AI verification",
     deterministic: "Deterministic scan",
     hybrid: "Hybrid scan",
     full_ai: "Full AI investigation",

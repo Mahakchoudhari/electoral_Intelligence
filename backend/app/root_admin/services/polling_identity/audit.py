@@ -52,7 +52,7 @@ def _finding_needed(
     return False
 
 
-async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
+async def scan_ac(session, *, ac_no: int, include_all: bool = False, after_ps_id: int = 0, page_size: int | None = None) -> list[dict[str, Any]]:
     """Return stations needing script repair, parsing, and/or village resolution."""
     stations = await rows(
         session,
@@ -67,10 +67,11 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
             (ps.location IS NOT NULL) AS has_station_coords
         FROM public.polling_stations ps
         LEFT JOIN public.villages v ON v.village_id = ps.village_id
-        WHERE ps.ac_no = :ac
+        WHERE ps.ac_no = :ac AND ps.ps_id > :after
         ORDER BY ps.ps_id
+        LIMIT :page_size
         """,
-        ac=ac_no,
+        ac=ac_no, after=after_ps_id, page_size=page_size,
     )
 
     booth_by_ps: dict[int, list[dict[str, Any]]] = {}
@@ -87,10 +88,10 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
         FROM public.election_booths eb
         LEFT JOIN public.villages v ON v.village_id = eb.village_id
         WHERE eb.ac_no = :ac
-          AND eb.ps_id IS NOT NULL
+          AND eb.ps_id = ANY(:station_ids)
         ORDER BY eb.ps_id, eb.booth_id, eb.election_id DESC
         """,
-        ac=ac_no,
+        ac=ac_no, station_ids=[int(r["ps_id"]) for r in stations],
     )
     for row in booth_rows:
         ps_id = int(row["ps_id"])
@@ -98,7 +99,7 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
 
     findings: list[dict[str, Any]] = []
     for row in stations:
-        name = (row["station_name"] or "").strip()
+        name = row["station_name"] or ""
         village_name = row["village_name"]
         ps_id = int(row["ps_id"])
         booths = booth_by_ps.get(ps_id, [])
@@ -114,7 +115,7 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
                 village_in_name = bool(tail and keys_align(tail, village_name))
 
         station_village_id = int(row["village_id"]) if row["village_id"] is not None else None
-        if not _finding_needed(
+        if not include_all and not _finding_needed(
             name=name,
             repair=repair,
             has_room=has_room,
@@ -126,7 +127,7 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
 
         parsed = parse_compound_name(station_name=parse_blob, village_name=village_name)
         locality_token = locality_tail_hint(repair.get("decoded_unicode"), parsed.locality_name)
-        village_resolution = await resolve_locality(
+        village_resolution = None if include_all else await resolve_locality(
             session,
             ac_no=int(row["ac_no"]),
             locality_token=locality_token,
@@ -181,7 +182,7 @@ async def scan_ac(session, *, ac_no: int) -> list[dict[str, Any]]:
                 )
                 and repair.get("altered"),
                 "script_repair": repair,
-                "village_resolution": resolution_as_dict(village_resolution),
+                "village_resolution": resolution_as_dict(village_resolution) if village_resolution else {},
                 "parse": {
                     "station_name": parsed.station_name,
                     "booth_name": parsed.booth_name,
@@ -203,7 +204,7 @@ async def _finding_for_station_row(
     booths: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Build one scan finding (always, for AI retry — does not apply ``_finding_needed``)."""
-    name = (row["station_name"] or "").strip()
+    name = row["station_name"] or ""
     village_name = row.get("village_name")
     ps_id = int(row["ps_id"])
     repair = repair_as_dict(name)

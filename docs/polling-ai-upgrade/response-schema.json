@@ -1,0 +1,188 @@
+{
+  "$defs": {
+    "FieldDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "keep",
+            "unknown",
+            "set",
+            "remove"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "required": [
+        "action",
+        "value",
+        "confidence"
+      ],
+      "title": "FieldDecision",
+      "type": "object"
+    },
+    "IdentityResult": {
+      "additionalProperties": false,
+      "properties": {
+        "record_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "detected_language": {
+          "enum": [
+            "english",
+            "hindi",
+            "romanised_hindi",
+            "mixed",
+            "unknown"
+          ],
+          "title": "Detected Language",
+          "type": "string"
+        },
+        "detected_encoding": {
+          "maxLength": 80,
+          "title": "Detected Encoding",
+          "type": "string"
+        },
+        "encoding_status": {
+          "enum": [
+            "valid",
+            "repaired",
+            "uncertain",
+            "unresolved"
+          ],
+          "title": "Encoding Status",
+          "type": "string"
+        },
+        "corrected_hindi": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Corrected Hindi"
+        },
+        "roman_transliteration": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Roman Transliteration"
+        },
+        "station_name": {
+          "$ref": "#/$defs/FieldDecision"
+        },
+        "booth_name": {
+          "$ref": "#/$defs/FieldDecision"
+        },
+        "locality_name": {
+          "$ref": "#/$defs/FieldDecision"
+        },
+        "locality_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "village",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Locality Type"
+        },
+        "overall_confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Overall Confidence",
+          "type": "number"
+        },
+        "issues_detected": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Issues Detected",
+          "type": "array"
+        },
+        "requires_review": {
+          "title": "Requires Review",
+          "type": "boolean"
+        },
+        "rationale": {
+          "maxLength": 2000,
+          "minLength": 5,
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_id",
+        "detected_language",
+        "detected_encoding",
+        "encoding_status",
+        "corrected_hindi",
+        "roman_transliteration",
+        "station_name",
+        "booth_name",
+        "locality_name",
+        "locality_type",
+        "overall_confidence",
+        "issues_detected",
+        "requires_review",
+        "rationale"
+      ],
+      "title": "IdentityResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "results": {
+      "items": {
+        "$ref": "#/$defs/IdentityResult"
+      },
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Results",
+      "type": "array"
+    }
+  },
+  "required": [
+    "results"
+  ],
+  "title": "IdentityBatchOutput",
+  "type": "object"
+}

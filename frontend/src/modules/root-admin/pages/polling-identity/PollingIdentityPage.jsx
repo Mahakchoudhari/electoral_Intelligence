@@ -66,7 +66,11 @@ export default function PollingIdentityPage() {
   const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
 
-  const [aiMode, setAiMode] = useState("hybrid");
+  const [aiMode, setAiMode] = useState("ai_first");
+  const [batchSize, setBatchSize] = useState(20);
+  const [provider, setProvider] = useState("gemini");
+  const [model, setModel] = useState("");
+  const [costLimit, setCostLimit] = useState(5);
   const [encodingFilter, setEncodingFilter] = useState("all");
   const [jobFilter, setJobFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -99,7 +103,10 @@ export default function PollingIdentityPage() {
   useEffect(() => {
     let stopped = false;
     api.getPollingIdentityConfig().then((cfg) => {
-      if (!stopped) setIdentityConfig(cfg);
+      if (!stopped) {
+        setIdentityConfig(cfg);
+        if (cfg?.ai?.default_provider) setProvider(cfg.ai.default_provider);
+      }
     }).catch(() => {});
     return () => {
       stopped = true;
@@ -495,6 +502,10 @@ export default function PollingIdentityPage() {
         scope_type: "ac",
         ac_no: Number(ac),
         ai_mode: aiMode,
+        batch_size: Number(batchSize),
+        ai_provider: provider,
+        ai_model: model.trim() || null,
+        max_cost_usd: Number(costLimit),
         idempotency_key: `ac-${ac}-${Date.now()}`,
       });
       pushToast(job.deduplicated ? `Job already queued (${shortJobId(job.job_id)})` : `Scan queued (${shortJobId(job.job_id)})`);
@@ -523,13 +534,25 @@ export default function PollingIdentityPage() {
     }
   };
 
-  const retryProposalAi = async (proposalId) => {
+  const resumeJob = async (jobId) => {
+    setBusy(true);
+    try { await api.resumeIdentityJob(jobId); await loadJobs({ fullDetail: true }); }
+    catch (err) { setError(err?.message || "Resume failed"); }
+    finally { setBusy(false); }
+  };
+  const editProposal = async (proposalId, value) => {
+    setBusy(true);
+    try { await api.editIdentityProposal(proposalId, { value, reason }); await loadProposals(); pushToast("Manual correction saved for approval"); }
+    catch (err) { setError(err?.message || "Edit failed"); }
+    finally { setBusy(false); }
+  };
+  const retryProposalAi = async (proposalId, notes = "") => {
     if (!proposalId) return;
     setBusy(true);
     setBusyAction("retry_ai");
     setError("");
     try {
-      const res = await api.retryIdentityProposalAi(proposalId, {});
+      const res = await api.retryIdentityProposalAi(proposalId, { notes: notes || null });
       pushToast(
         res.deduplicated
           ? `AI retry already queued (${shortJobId(res.job_id)})`
@@ -793,9 +816,16 @@ export default function PollingIdentityPage() {
           <h2 style={{ marginTop: 0 }}>Scan constituency</h2>
           <p className="ra-muted">Detect identity, encoding, and village association issues for {acLabel}.</p>
           <CardScanModes aiMode={aiMode} setAiMode={setAiMode} />
+          {aiMode !== "deterministic" ? <div className="ra-action-row" style={{ marginTop: 12 }}>
+            <label>Provider <select value={provider} onChange={(e) => setProvider(e.target.value)}><option value="gemini">Gemini</option><option value="openai">OpenAI</option></select></label>
+            <label>Model <input value={model} list="polling-identity-models" maxLength={120} placeholder={identityConfig?.ai?.providers?.[provider]?.model || "Configured default"} onChange={(e) => setModel(e.target.value)} /></label>
+            <datalist id="polling-identity-models">{provider === "openai" ? <option value="gpt-6-luna" /> : null}</datalist>
+            <label>Batch size <input type="number" min={1} max={50} value={batchSize} onChange={(e) => setBatchSize(e.target.value)} /></label>
+            <label>Cost limit (USD) <input type="number" min={0.01} max={100} step={0.01} value={costLimit} onChange={(e) => setCostLimit(e.target.value)} /></label>
+          </div> : null}
           <div className="ra-action-row" style={{ marginTop: 16 }}>
             <button type="button" className="ra-btn ra-btn-primary" disabled={busy} onClick={submitJob}>
-              {busyAction === "submit" ? "Starting…" : `Start ${aiMode === "deterministic" ? "deterministic" : aiMode === "full_ai" ? "full AI" : "hybrid"} scan`}
+              {busyAction === "submit" ? "Starting…" : `Start ${aiMode === "deterministic" ? "deterministic" : aiMode === "ai_first" ? "AI-first" : aiMode === "deep_ai" ? "deep AI" : aiMode === "full_ai" ? "full AI" : "hybrid"} scan`}
             </button>
             <button
               type="button"
@@ -849,6 +879,7 @@ export default function PollingIdentityPage() {
                     job={j}
                     busy={busy}
                     onCancel={() => cancelJob(j.job_id)}
+                    onResume={() => resumeJob(j.job_id)}
                     onReview={() => goReviewForJob(j.job_id)}
                     onRequeueApply={() => {
                       setActiveTab("review");
@@ -911,6 +942,7 @@ export default function PollingIdentityPage() {
           onApplyScoped={triggerAcApplyJob}
           onBatch={runBatch}
           onRetryAi={retryProposalAi}
+          onEdit={editProposal}
           aiEnabled={Boolean(identityConfig?.ai?.enabled)}
           aiRetryKinds={AI_RETRY_KINDS}
           selectedCount={selected.size}
@@ -984,6 +1016,8 @@ export default function PollingIdentityPage() {
 function CardScanModes({ aiMode, setAiMode }) {
   const modes = [
     { id: "deterministic", title: "Deterministic scan", hint: "Fast, rule-based" },
+    { id: "ai_first", title: "AI first (recommended)", hint: "Interpret every selected station in batches" },
+    { id: "deep_ai", title: "Deep AI", hint: "AI first with verification of uncertain results" },
     { id: "hybrid", title: "Hybrid scan", hint: "AI for ambiguous cases" },
     { id: "full_ai", title: "Full AI investigation", hint: "Comprehensive (slower)" },
   ];
@@ -1004,7 +1038,7 @@ function CardScanModes({ aiMode, setAiMode }) {
   );
 }
 
-function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory }) {
+function JobCard({ job, busy, onResume, onCancel, onReview, onRequeueApply, onOpenHistory }) {
   const progress = Math.min(100, Math.max(0, Number(job.progress) || 0));
   const cancellable = (job.status === "queued" || job.status === "running") && !job.cancel_requested;
   const isApply = job.payload?.op === "apply_ac";
@@ -1056,6 +1090,9 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
           <dd>{formatWhen(job.finished_at || job.created_at)}</dd>
         </div>
       </dl>
+      {job.result?.ai_metrics || job.payload?.ai_metrics ? <dl className="pi-job-meta-grid">
+        {Object.entries(job.result?.ai_metrics || job.payload?.ai_metrics || {}).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{typeof value === "number" ? Number(value.toFixed(6)) : String(value)}</dd></div>)}
+      </dl> : null}
       <div className="ra-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
         <div className="ra-progress-fill" style={{ width: `${progress}%` }} />
       </div>
@@ -1093,6 +1130,7 @@ function JobCard({ job, busy, onCancel, onReview, onRequeueApply, onOpenHistory 
         </div>
       ) : null}
       <div className="ra-action-row">
+        {["failed", "cancelled"].includes(job.status) && ["ai_first", "deep_ai"].includes(job.payload?.processing_mode) ? <button type="button" className="ra-btn ra-btn-sm" disabled={busy} onClick={onResume}>Resume saved scan</button> : null}
         {job.status === "completed" && !isApply ? (
           <button type="button" className="ra-btn ra-btn-primary ra-btn-sm" onClick={onReview}>
             Review results
@@ -1156,6 +1194,7 @@ function ReviewWorkspace({
   onApplyScoped,
   onBatch,
   onRetryAi,
+  onEdit,
   aiEnabled,
   aiRetryKinds,
   selectedCount,
@@ -1167,6 +1206,8 @@ function ReviewWorkspace({
   approvalTtlMinutes,
   acWideDraftCount,
 }) {
+  const [editValue, setEditValue] = useState("");
+  const [retryNotes, setRetryNotes] = useState("");
   const isHistory = mode === "history";
   const ttl = approvalTtlMinutes ?? 15;
   const jobScopedEmpty =
@@ -1341,7 +1382,18 @@ function ReviewWorkspace({
             <>
               <h3>{kindLabel(focused.kind)}</h3>
               <StatusBadge tone={focused.has_conflict ? "warning" : "info"}>{focused.status}</StatusBadge>
-              <p style={{ fontSize: 13, margin: "12px 0" }}>{previewCell(focused)}</p>
+              <div className="pi-job-meta-grid" style={{ margin: "12px 0" }}>
+                <div><strong>Current value</strong><p>{focused.preview?.before_station_name ?? focused.preview?.before_booth_name ?? focused.preview?.original_value ?? "—"}</p></div>
+                <div><strong>Proposed value</strong><p>{focused.preview?.after_station_name ?? focused.preview?.after_booth_name ?? focused.preview?.proposed_value ?? focused.preview?.village_name ?? "—"}</p></div>
+              </div>
+              {focused.evidence?.original_raw_value ? <p>Original source: {focused.evidence.original_raw_value}</p> : null}
+              {focused.evidence?.script_repair?.decoded_unicode ? <p>Decoded: {focused.evidence.script_repair.decoded_unicode}</p> : null}
+              <p>{focused.reason}</p>
+              {!isHistory && focused.status === "draft" && ["normalize_station_name", "set_booth_name"].includes(focused.kind) ? <div>
+                <label>Manual corrected value <input value={editValue} onChange={(e) => setEditValue(e.target.value)} maxLength={200} /></label>
+                <button type="button" className="ra-btn" disabled={busy || !editValue.trim()} onClick={() => { onEdit(focused.proposal_id, editValue); setEditValue(""); }}>Save for approval</button>
+                <label>AI retry notes <textarea value={retryNotes} maxLength={2000} onChange={(e) => setRetryNotes(e.target.value)} /></label>
+              </div> : null}
               <dl className="pi-job-meta-grid">
                 <div>
                   <dt>Confidence</dt>
@@ -1374,7 +1426,7 @@ function ReviewWorkspace({
                   className="ra-btn"
                   style={{ marginBottom: 8, width: "100%" }}
                   disabled={busy}
-                  onClick={() => onRetryAi(focused.proposal_id)}
+                  onClick={() => onRetryAi(focused.proposal_id, retryNotes)}
                 >
                   {busyAction === "retry_ai" ? "Queueing…" : "Retry with AI (worker)"}
                 </button>

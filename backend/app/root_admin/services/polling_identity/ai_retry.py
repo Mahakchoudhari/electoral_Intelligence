@@ -136,9 +136,41 @@ async def invoke_retry_ai_outcome(
     *,
     ai_provider: str | None = None,
     ai_model: str | None = None,
+    factory=None,
+    notes=None,
 ) -> AiParseOutcome:
     f = ctx.finding
+    if (ctx.prop.get("evidence") or {}).get("prompt_version"):
+        from .ai_batch import BatchInterpreter, ProviderPaused, BudgetExceeded
+        from .ai_contract import context_for, PROMPT_VERSION
+        if factory is None:
+            return AiParseOutcome(parsed=None, error="Worker provider manager required for versioned AI retry")
+        record = {**(f or {}), "ac_no": ctx.ac_no, "ps_id": ctx.ps_id,
+            "station_name": ctx.original_station_name, "previous_proposal": ctx.prior_preview,
+            "admin_notes": notes}
+        engine = BatchInterpreter(factory, provider=ai_provider, model=ai_model,
+            batch_size=1, max_tokens=100000, max_cost_usd=1, deadline_seconds=90)
+        try:
+            values = await engine.interpret([record])
+        except ProviderPaused as exc:
+            return AiParseOutcome(parsed=None, error=str(exc), retryable=True, status_code=429)
+        except BudgetExceeded as exc:
+            return AiParseOutcome(parsed=None, error=str(exc), retryable=False)
+        rid = context_for(record)["record_id"]
+        value = values.get(rid)
+        if value is None:
+            return AiParseOutcome(parsed=None, error="AI retry returned no valid correlated result", status_code=502)
+        selected = value.booth_name if ctx.kind == "set_booth_name" else value.station_name
+        def proposed(field):
+            return field.value if field.action == "set" else None
+        parsed = IdentityParseOutput(station_name=proposed(value.station_name), booth_name=proposed(value.booth_name),
+            locality_name=proposed(value.locality_name), locality_type=value.locality_type,
+            confidence=min(value.overall_confidence, selected.confidence), rationale=value.rationale)
+        return AiParseOutcome(parsed=parsed, metadata={"prompt_version": PROMPT_VERSION,
+            **engine.provenance.get(rid, {}), "result": value.model_dump(), "metrics": engine.metrics})
     return await parse_with_ai_outcome(
+        factory=factory,
+        notes=notes,
         station_name=ctx.parse_blob,
         booth_no=str(f["sample_booth_no"]) if f and f.get("sample_booth_no") is not None else None,
         village_name=f.get("village_name") if f else None,
@@ -267,6 +299,7 @@ async def persist_retry_ai(
     ctx: RetryContext,
     ai_out: IdentityParseOutput,
     actor: dict[str, Any],
+    metadata: dict | None = None,
 ) -> dict[str, Any]:
     from .corrections import public_proposal
 
@@ -335,6 +368,10 @@ async def persist_retry_ai(
     evidence["ai_retries"] = retries[-10:]
     evidence.pop("needs_review", None)
     evidence.pop("conflicts_with", None)
+    if metadata:
+        evidence["versioned_ai_retry"] = metadata
+        evidence["needs_review"] = bool(metadata["result"]["requires_review"] or
+            metadata["result"]["encoding_status"] in ("uncertain", "unresolved") or ai_out.confidence < .75)
 
     ident: str | None = None
     has_ident_col = await proposals_has_correction_identity(session)

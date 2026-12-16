@@ -47,6 +47,7 @@ async def _run_daemon(*, once: bool = False) -> int:
         else:
             await orchestrator.run()
     finally:
+        await orchestrator.ai_factory.close()
         await runtime.dispose()
     return 0
 
