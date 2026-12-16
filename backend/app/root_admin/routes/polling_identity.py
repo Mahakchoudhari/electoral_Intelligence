@@ -36,6 +36,31 @@ _queue = get_identity_queue()
 logger = logging.getLogger("electoral_intelligence.polling_identity_routes")
 
 
+def _resolve_provider_model(
+    ai_mode: str,
+    ai_provider: str | None,
+    ai_model: str | None,
+) -> tuple[str | None, str | None]:
+    selected_provider = ai_provider or (correction_defaults.PROVIDER if ai_mode == "adaptive_ai" else None)
+    cleaned_model = ai_model.strip() if isinstance(ai_model, str) and ai_model.strip() else None
+    if cleaned_model is not None:
+        return selected_provider, cleaned_model
+    if selected_provider is None:
+        return None, None
+    providers_cfg = (ai_public_config().get("providers") or {})
+    if selected_provider == "openai":
+        default_model = (
+            correction_defaults.MODEL
+            if ai_mode == "adaptive_ai"
+            else providers_cfg.get("openai", {}).get("model") or correction_defaults.MODEL
+        )
+        return selected_provider, default_model
+    if selected_provider == "gemini":
+        default_model = providers_cfg.get("gemini", {}).get("model") or "gemini-2.5-flash"
+        return selected_provider, default_model
+    return selected_provider, None
+
+
 def public_identity_job(row):
     data = serialize(dict(row))
     payload = dict(data.get("payload") or {})
@@ -189,8 +214,7 @@ async def create_job(
     session: AsyncSession = Depends(get_database_session),
 ) -> dict[str, Any]:
     await ensure_schema(session)
-    selected_provider = body.ai_provider or (correction_defaults.PROVIDER if body.ai_mode == "adaptive_ai" else None)
-    selected_model = body.ai_model or (correction_defaults.MODEL if body.ai_mode == "adaptive_ai" and selected_provider == "openai" else None)
+    selected_provider, selected_model = _resolve_provider_model(body.ai_mode, body.ai_provider, body.ai_model)
     requested_batch_size = (correction_defaults.LEGACY_MAX_BATCH_SIZE
                             if body.ai_mode != "adaptive_ai" and "batch_size" not in body.model_fields_set
                             else body.batch_size)
@@ -281,6 +305,8 @@ async def get_job(
 class ResumeJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_cost_usd: float | None = Field(default=None, gt=0, le=100)
+    ai_provider: Literal["gemini", "openai"] | None = None
+    ai_model: str | None = Field(default=None, max_length=120)
 
 
 @router.post("/jobs/{job_id}/resume", status_code=202)
@@ -292,7 +318,8 @@ async def resume_job(job_id: UUID, body: ResumeJobRequest | None = None, actor=D
     if current["status"] not in ("failed", "cancelled", "queued"):
         raise HTTPException(409, "Only stopped or waiting jobs can resume")
     payload = current.get("payload") or {}
-    if payload.get("processing_mode") not in ("ai_first", "deep_ai", "adaptive_ai"):
+    processing_mode = payload.get("processing_mode")
+    if processing_mode not in ("ai_first", "deep_ai", "adaptive_ai"):
         raise HTTPException(409, "Resume is supported for checkpointed AI scans")
     if body and body.max_cost_usd is not None:
         if current["status"] != "failed" or "budget limit reached" not in (current.get("phase") or "").lower():
@@ -302,14 +329,27 @@ async def resume_job(job_id: UUID, body: ResumeJobRequest | None = None, actor=D
         payload["max_cost_usd"] = body.max_cost_usd
     elif "budget limit reached" in (current.get("phase") or "").lower():
         raise HTTPException(409, "Increase the cost limit to resume this job")
-    updated = await one(session, "UPDATE public.polling_identity_jobs SET payload=CAST(:payload AS jsonb), status='queued', cancel_requested=false, attempt=0, next_run_at=now(), started_at=now(), finished_at=NULL, error=NULL, phase='Resume requested', dispatch_generation=dispatch_generation+1 WHERE job_id=:jid RETURNING *", jid=job_id, payload=json.dumps(payload))
+    next_provider = current.get("ai_provider")
+    next_model = current.get("ai_model")
+    if body and (body.ai_provider is not None or body.ai_model is not None):
+        target_provider = body.ai_provider or next_provider or correction_defaults.PROVIDER
+        cleaned_model = body.ai_model.strip() if isinstance(body.ai_model, str) and body.ai_model.strip() else None
+        if cleaned_model is not None:
+            next_provider, next_model = target_provider, cleaned_model
+        elif body.ai_provider is not None and body.ai_provider != next_provider:
+            next_provider, next_model = _resolve_provider_model(processing_mode, target_provider, None)
+        else:
+            next_provider, next_model = _resolve_provider_model(processing_mode, target_provider, next_model)
+    updated = await one(session, "UPDATE public.polling_identity_jobs SET ai_provider=:provider, ai_model=:model, payload=CAST(:payload AS jsonb), status='queued', cancel_requested=false, attempt=0, next_run_at=now(), started_at=now(), finished_at=NULL, error=NULL, phase='Resume requested', dispatch_generation=dispatch_generation+1 WHERE job_id=:jid RETURNING *", jid=job_id, provider=next_provider, model=next_model, payload=json.dumps(payload))
     from ...job_infra.queue_hooks import on_job_enqueued
     await on_job_enqueued(session, domain="polling_identity", job_id=job_id,
         dispatch_generation=int(updated["dispatch_generation"]), ac_no=updated.get("ac_no"))
     from ..services.audit import record_admin_audit
     await record_admin_audit(session, acting_root_admin=actor, action="POLLING_IDENTITY_RESUME",
-        entity_type="polling_identity_jobs", entity_id=str(job_id), previous_value={"status": current["status"]},
-        updated_value={"status": "queued"}, reason="Admin resumed checkpointed AI scan")
+        entity_type="polling_identity_jobs", entity_id=str(job_id),
+        previous_value={"status": current["status"], "ai_provider": current.get("ai_provider"), "ai_model": current.get("ai_model")},
+        updated_value={"status": "queued", "ai_provider": next_provider, "ai_model": next_model},
+        reason="Admin resumed checkpointed AI scan")
     await session.commit()
     notify_outbox_relay()
     return public_identity_job(updated)
@@ -427,6 +467,7 @@ async def retry_proposal_ai(
     if not cfg.get("enabled"):
         raise HTTPException(503, "AI is not enabled for this environment")
     prop = await assert_retryable_proposal(session, proposal_id=proposal_id)
+    retry_provider, retry_model = _resolve_provider_model("full_ai", body.ai_provider, body.ai_model)
     job = await _queue.enqueue(
         session,
         requested_by=actor_id(actor),
@@ -435,8 +476,8 @@ async def retry_proposal_ai(
         idempotency_key=f"retry-ai-{proposal_id}",
         priority=25,
         ai_mode="full_ai",
-        ai_provider=body.ai_provider,
-        ai_model=body.ai_model,
+        ai_provider=retry_provider,
+        ai_model=retry_model,
         payload={
             "op": "retry_ai",
             "admin_notes": body.notes,

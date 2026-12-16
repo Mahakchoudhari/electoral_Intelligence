@@ -85,3 +85,24 @@ class ApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["checkpoint_records"], 2)
             self.assertEqual(result["failed_station_count"], 1)
             self.assertNotIn("provider_diagnostics", result["result"])
+
+    async def test_switching_to_gemini_resolves_model_and_resume_can_switch_provider(self):
+        enqueue = AsyncMock(return_value={"job_id": str(uuid4()), "status": "queued"})
+        with patch.object(routes, "ensure_schema", AsyncMock()), patch.object(routes._queue, "enqueue", enqueue), patch.object(routes, "notify_outbox_relay"):
+            response = await self.client.post("/polling-identity/jobs", json={"ac_no": 11, "ai_provider": "gemini"})
+        self.assertEqual(response.status_code, 202, response.text)
+        submitted = enqueue.call_args.kwargs
+        self.assertEqual(submitted["ai_provider"], "gemini")
+        self.assertTrue(submitted["ai_model"] and submitted["ai_model"].startswith("gemini-"))
+
+        job_id = uuid4()
+        current = {"job_id": job_id, "status": "cancelled", "phase": "Cancelled", "ai_provider": "gemini",
+                   "ai_model": "gemini-2.5-flash", "payload": {"processing_mode": "adaptive_ai", "max_cost_usd": 0.5}, "ac_no": 11}
+        updated = {**current, "status": "queued", "ai_provider": "openai", "ai_model": "gpt-6-luna", "dispatch_generation": 2}
+        one_mock = AsyncMock(side_effect=[current, updated])
+        with patch.object(routes, "ensure_schema", AsyncMock()), patch.object(routes, "one", one_mock), patch.object(routes, "notify_outbox_relay"), patch("app.job_infra.queue_hooks.on_job_enqueued", AsyncMock()), patch("app.root_admin.services.audit.record_admin_audit", AsyncMock()):
+            resumed = await self.client.post(f"/polling-identity/jobs/{job_id}/resume", json={"ai_provider": "openai"})
+        self.assertEqual(resumed.status_code, 202, resumed.text)
+        update_kwargs = one_mock.await_args_list[1].kwargs
+        self.assertEqual(update_kwargs["provider"], "openai")
+        self.assertEqual(update_kwargs["model"], "gpt-6-luna")

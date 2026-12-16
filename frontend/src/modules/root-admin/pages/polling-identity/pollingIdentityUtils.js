@@ -54,6 +54,33 @@ export function getEffectiveBatchTarget(identityConfig) {
   return Math.min(DEFAULT_BATCH_TARGET, serverCap);
 }
 
+export function defaultModelForProvider(identityConfig, provider) {
+  if (provider === "gemini") {
+    return identityConfig?.ai?.providers?.gemini?.model || "gemini-2.5-flash";
+  }
+  if (provider === "openai") {
+    return (
+      identityConfig?.correction_defaults?.model ||
+      identityConfig?.ai?.providers?.openai?.model ||
+      "gpt-6-luna"
+    );
+  }
+  return "";
+}
+
+export function modelOptionsForProvider(identityConfig, provider) {
+  const base =
+    provider === "gemini"
+      ? ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+      : ["gpt-6-luna", "gpt-4o-mini", "gpt-4.1-mini"];
+  const configured =
+    provider === "gemini"
+      ? identityConfig?.ai?.providers?.gemini?.model
+      : identityConfig?.correction_defaults?.model ||
+        identityConfig?.ai?.providers?.openai?.model;
+  return [...new Set([configured, ...base].filter(Boolean))];
+}
+
 export function formatUsd(value, { digits = 4 } = {}) {
   if (value == null || Number.isNaN(Number(value))) return "—";
   return `$${Number(value).toFixed(digits)}`;

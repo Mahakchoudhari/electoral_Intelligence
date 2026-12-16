@@ -18,9 +18,11 @@ from .ai import parse_with_ai
 from ..gis_integrity.ai_providers import AiProviderFactory
 from .ai_batch import BatchInterpreter, V2BatchInterpreter, ProviderPaused, BudgetExceeded
 from . import defaults as correction_defaults
-from .ai_contract import PROMPT_VERSION, V2_PROMPT_VERSION, V2IdentityResult
+from .ai_contract import (PROMPT_VERSION, V2_PROMPT_VERSION,
+                          V2_SUPPORTED_PROMPT_VERSIONS, V2IdentityResult)
 from .ai_context import build_context
-from .ai_proposals import draft_ai_proposals
+from .ai_peer_context import build_source_peer_hints
+from .ai_proposals import draft_ai_proposals, draft_v2_ai_proposals
 from .audit import scan_ac
 from .common import (
     _IDENTITY_SCAN_OPS,
@@ -781,9 +783,10 @@ async def execute_claimed_job(runtime, job, *, ai_factory=None, **kwargs):
         await factory.close()
 
 
-def _v2_source_key(context: dict, station: dict, provider: str, model: str) -> str:
+def _v2_source_key(context: dict, station: dict, provider: str, model: str,
+                   prompt_version: str = V2_PROMPT_VERSION) -> str:
     """Bind a checkpoint to source identity, catalogue, prompt and provider."""
-    source = {"prompt_version": V2_PROMPT_VERSION, "provider": provider, "model": model,
+    source = {"prompt_version": prompt_version, "provider": provider, "model": model,
               "ac": context["ac"], "station": station,
               "village_catalogue": context["village_catalogue"]}
     return hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
@@ -800,6 +803,7 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
     """V2 branch inside the existing claimed-job lease, queue and heartbeat."""
     from ..gis_integrity.queue import JobCancelledError, LeaseLostError
 
+    prompt_version = interpreter.prompt_version
     lock = asyncio.Lock()
     checkpoints = dict(payload.get("ai_v2_checkpoints") or {})
     failures = dict(payload.get("ai_v2_failures") or {})
@@ -808,6 +812,7 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
     drafted = int(payload.get("proposals_drafted") or 0)
     unresolved = int(payload.get("unresolved_records") or 0)
     proposal_ids: list[str] = []
+    unlinked_booth_count = 0
 
     async def save_state(state):
         async with lock:
@@ -837,6 +842,19 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
             village_catalog = await rows(session,
                 "SELECT village_id,ac_no,name,locality_type FROM public.villages WHERE ac_no=:ac ORDER BY village_id",
                 ac=ac_no)
+            unlinked_booth_count += int(await session.scalar(sa_text(
+                "SELECT count(*) FROM public.election_booths WHERE ac_no=:ac AND ps_id IS NULL"),
+                {"ac": ac_no}) or 0)
+            source_peers = {}
+            if prompt_version == V2_PROMPT_VERSION:
+                source_stations = await rows(session,
+                    "SELECT ps_id,name,village_id FROM public.polling_stations WHERE ac_no=:ac ORDER BY ps_id",
+                    ac=ac_no)
+                source_booths = await rows(session,
+                    "SELECT ps_id,booth_id,booth_no,booth_name FROM public.election_booths "
+                    "WHERE ac_no=:ac AND ps_id IS NOT NULL ORDER BY ps_id,booth_id",
+                    ac=ac_no)
+                source_peers = build_source_peer_hints(source_stations, source_booths)
         after = int(cursors.get(str(ac_no), 0))
         while True:
             check_cancel()
@@ -850,18 +868,21 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
                          "booths": [{"booth_id": b["booth_id"], "booth_no": b.get("booth_no"),
                                      "original_name": b.get("booth_name"),
                                      "village_id": b.get("village_id"), "village_name": b.get("village_name")}
-                                    for b in f.get("booths", [])]}
+                                    for b in f.get("booths", [])],
+                         **({"related_stations": source_peers[f["ps_id"]]}
+                            if f["ps_id"] in source_peers else {})}
                         for f in findings]
             context = build_context(ac_no=ac_no, ac_name=ac_row["name"],
                                     stations=stations, village_catalogue=village_catalog)
-            source_keys = {s["ps_id"]: _v2_source_key(context, s, interpreter.provider, interpreter.model)
+            source_keys = {s["ps_id"]: _v2_source_key(context, s, interpreter.provider, interpreter.model,
+                                                       prompt_version=prompt_version)
                            for s in context["stations"]}
             resolved: dict[int, V2IdentityResult] = {}
             pending = []
             for station in context["stations"]:
                 ps_id = station["ps_id"]
                 prior = checkpoints.get(f"{ac_no}:{ps_id}") or {}
-                if (prior.get("contract") == "v2" and prior.get("prompt_version") == V2_PROMPT_VERSION
+                if (prior.get("contract") == "v2" and prior.get("prompt_version") == prompt_version
                         and prior.get("key") == source_keys[ps_id] and prior.get("status") == "resolved"):
                     try:
                         resolved[ps_id] = V2IdentityResult.model_validate(prior["result"])
@@ -873,7 +894,7 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
             async def save_results(accepted):
                 for ps_id, value in accepted.items():
                     checkpoints[f"{ac_no}:{ps_id}"] = {
-                        "contract": "v2", "prompt_version": V2_PROMPT_VERSION,
+                        "contract": "v2", "prompt_version": prompt_version,
                         "ac_no": ac_no, "ps_id": ps_id, "key": source_keys[ps_id],
                         "provider": interpreter.provider, "model": interpreter.model,
                         "status": "resolved", "result": value.model_dump(),
@@ -907,12 +928,13 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
                         value = resolved.get(ps_id)
                         if value is None:
                             failures[f"{ac_no}:{ps_id}"] = {"status": "failed", "reason": interpreter.failure_reasons.get(ps_id, "AI result correlation invalid"),
-                                                             "prompt_version": V2_PROMPT_VERSION}
+                                                             "prompt_version": prompt_version}
                             unresolved += 1
                         else:
-                            props = await draft_ai_proposals(session, job_id=job_id, finding=finding,
+                            props = await draft_v2_ai_proposals(session, job_id=job_id, finding=finding,
                                 output=value, created_by=created_by, provider=interpreter.provider,
-                                model=interpreter.model, village_catalog=village_catalog)
+                                model=interpreter.model, village_catalog=village_catalog,
+                                prompt_version=prompt_version)
                             drafted += len(props)
                             proposal_ids.extend(str(p["proposal_id"]) for p in props if p)
                             if (value.station_name is None and value.locality_name is None
@@ -931,7 +953,7 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
                              "ai_v2_failures": dict(failures), "ai_metrics": dict(interpreter.metrics),
                              "processed_records": processed, "proposals_drafted": drafted,
                              "unresolved_records": unresolved, "total_records": total,
-                             "prompt_version": V2_PROMPT_VERSION}
+                             "prompt_version": prompt_version}
                     await session.execute(sa_text(
                         "UPDATE public.polling_identity_jobs SET progress=:pct, phase=:phase, "
                         "heartbeat_at=now(), lease_expires_at=now()+make_interval(secs => :lease_secs), "
@@ -949,11 +971,12 @@ async def _run_v2_scan(runtime, *, job, payload, ac_targets, interpreter, ai_fac
             "SELECT count(*) FROM public.polling_identity_proposals WHERE job_id=:jid "
             "OR evidence->'seen_on_job_ids' @> CAST(:seen AS jsonb)"),
             {"jid": job_id, "seen": json.dumps([str(job_id)])}) or 0)
-        result = {"processing_mode": "adaptive_ai", "prompt_version": V2_PROMPT_VERSION,
+        result = {"processing_mode": "adaptive_ai", "prompt_version": prompt_version,
                   "ac_nos": ac_targets, "total_records": total, "processed_records": processed,
                   "successful_records": max(0, processed - unresolved),
                   "failed_records": len(failures), "unresolved_records": unresolved,
                   "remaining_records": max(0, total - processed),
+                  "unlinked_booth_count": unlinked_booth_count,
                   "proposals_drafted": proposals_n, "corrections_drafted": proposals_n,
                   "ai_metrics": dict(interpreter.metrics), "provider_diagnostics": ai_factory.diagnostics(),
                   "proposal_ids": proposal_ids[-500:]}
@@ -1104,10 +1127,11 @@ async def _execute_claimed_job(
                 ac_targets = [int(r["ac_no"]) for r in ac_rows]
         if _uses_v2_contract(payload):
             if (payload.get("processing_mode") != "adaptive_ai"
-                    or payload.get("prompt_version") != V2_PROMPT_VERSION):
+                    or payload.get("prompt_version") not in V2_SUPPORTED_PROMPT_VERSIONS):
                 raise ValueError("Unsupported V2 interpretation contract or prompt version")
             interpreter = V2BatchInterpreter(
                 ai_factory, provider=ai_provider, model=ai_model,
+                prompt_version=payload["prompt_version"],
                 max_tokens=int(payload.get("max_tokens", correction_defaults.MAX_TOKENS)),
                 max_cost_usd=float(payload.get("max_cost_usd", correction_defaults.MAX_COST_USD)),
                 deadline_seconds=int(payload.get("deadline_seconds", correction_defaults.DEADLINE_SECONDS)),

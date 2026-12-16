@@ -1,0 +1,160 @@
+"""Offline same-AC proposal collision and approval-gate tests."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.root_admin.services.polling_identity import corrections
+from app.root_admin.services.polling_identity.duplicate_validation import _v2_proposal_review_map
+
+
+def proposal(ps_id, name, *, contract="v2", ac_no=11, status="draft"):
+    return {"proposal_id": uuid4(), "job_id": uuid4(), "ps_id": ps_id,
+            "ac_no": ac_no, "kind": "normalize_station_name", "status": status,
+            "confidence": .9, "preview": {"after_station_name": name},
+            "evidence": {"validation": {"contract": contract}}}
+
+
+class CollisionAnalysisTests(unittest.TestCase):
+    def test_same_village_proposals_and_current_name_are_reviewed(self):
+        stations = [
+            {"ps_id": 1, "name": "D A V COLLEGE ROOM 1", "village_id": 7, "village_ac_no": 11},
+            {"ps_id": 2, "name": "D A V COLLEGE ROOM 2", "village_id": 7, "village_ac_no": 11},
+            {"ps_id": 3, "name": "OTHER SCHOOL", "village_id": 8, "village_ac_no": 11},
+            {"ps_id": 4, "name": "Primary School Jaula", "village_id": 7, "village_ac_no": 11},
+        ]
+        booths = [{"ps_id": i, "booth_id": 100 + i, "booth_no": str(i),
+                   "village_id": stations[i - 1]["village_id"]} for i in range(1, 5)]
+        a, b, cross, current = (
+            proposal(1, "D.A.V. College"), proposal(2, "D A V College"),
+            proposal(3, "D.A.V. College"), proposal(4, "Primary School Jaula"),
+        )
+        reviewed = _v2_proposal_review_map(ac_no=11, proposals=[a, b, cross, current],
+                                            stations=stations, booths=booths)
+        self.assertEqual(reviewed[str(a["proposal_id"])]["peer_ps_ids"], [2])
+        self.assertEqual(reviewed[str(b["proposal_id"])]["peer_ps_ids"], [1])
+        self.assertNotIn(str(cross["proposal_id"]), reviewed)  # different verified village
+        self.assertNotIn(str(current["proposal_id"]), reviewed)  # own current name only
+
+    def test_missing_or_conflicting_village_is_unresolved_and_v1_is_untouched(self):
+        stations = [
+            {"ps_id": 1, "name": "School", "village_id": None, "village_ac_no": None},
+            {"ps_id": 2, "name": "School", "village_id": 7, "village_ac_no": 11},
+        ]
+        a, old = proposal(1, "Primary School"), proposal(2, "Primary School", contract="v1")
+        reviewed = _v2_proposal_review_map(ac_no=11, proposals=[a, old],
+                                            stations=stations, booths=[])
+        self.assertEqual(reviewed[str(a["proposal_id"])]["status"], "village_unresolved")
+        self.assertNotIn(str(old["proposal_id"]), reviewed)
+        stations[1]["village_id"] = 7
+        conflict = proposal(2, "Primary School")
+        reviewed = _v2_proposal_review_map(ac_no=11, proposals=[conflict], stations=stations,
+            booths=[{"ps_id": 2, "booth_id": 12, "village_id": 8}])
+        self.assertEqual(reviewed[str(conflict["proposal_id"])]["status"], "village_unresolved")
+
+    def test_existing_same_village_name_is_reviewed(self):
+        a = proposal(1, "Primary School Khijarpur")
+        stations = [
+            {"ps_id": 1, "name": "Encoded original", "village_id": 7, "village_ac_no": 11},
+            {"ps_id": 2, "name": "PRIMARY SCHOOL KHIJARPUR", "village_id": 7,
+             "village_ac_no": 11},
+        ]
+        reviewed = _v2_proposal_review_map(ac_no=11, proposals=[a], stations=stations, booths=[])
+        self.assertEqual(reviewed[str(a["proposal_id"])]["current_ps_ids"], [2])
+
+
+class ApprovalGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_individual_approve_and_apply_block_collision(self):
+        p = proposal(1, "D.A.V. College")
+        collision = {str(p["proposal_id"]): {"status": "same_village_proposal_collision",
+            "village_id": 7, "peer_ps_ids": [2], "peer_proposal_ids": [str(uuid4())],
+            "current_ps_ids": []}}
+        session = SimpleNamespace(execute=AsyncMock())
+        with patch.object(corrections, "one", AsyncMock(return_value=p)), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=collision)):
+            with self.assertRaises(HTTPException) as caught:
+                await corrections.approve(session, actor={"root_admin_id": 1},
+                    proposal_ids=[p["proposal_id"]], ac_no=11,
+                    confirmation="APPLY AC 11", reason="Reviewed source records")
+        self.assertEqual(caught.exception.status_code, 409)
+        session.execute.assert_not_awaited()
+
+        approved = {**p, "status": "approved"}
+        with patch.object(corrections, "one", AsyncMock(return_value=approved)), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=collision)):
+            with self.assertRaises(HTTPException) as caught:
+                await corrections.apply(session, actor={"root_admin_id": 1},
+                    proposal_ids=[p["proposal_id"]], ac_no=11,
+                    confirmation="APPLY AC 11", reason="Reviewed source records")
+        self.assertEqual(caught.exception.status_code, 409)
+        session.execute.assert_not_awaited()
+
+    async def test_bulk_approval_skips_collision_and_public_response_shows_review(self):
+        p = proposal(1, "D.A.V. College")
+        collision = {str(p["proposal_id"]): {"status": "same_village_proposal_collision",
+            "village_id": 7, "peer_ps_ids": [2], "peer_proposal_ids": [str(uuid4())],
+            "current_ps_ids": []}}
+        session = SimpleNamespace(execute=AsyncMock())
+        with patch.object(corrections, "rows", AsyncMock(return_value=[p])), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=collision)):
+            count = await corrections.approve_all_drafts_for_ac(session,
+                actor={"root_admin_id": 1}, ac_no=11, confirmation="APPLY AC 11",
+                reason="Reviewed source records")
+        self.assertEqual(count, 0)
+        session.execute.assert_not_awaited()
+        public = corrections.public_proposal(p, collision[str(p["proposal_id"])])
+        self.assertTrue(public["needs_review"])
+        self.assertEqual(public["cross_proposal_review"]["peer_ps_ids"], [2])
+
+    async def test_worker_apply_flags_v2_collision_and_unresolved_for_investigation(self):
+        for status_name, review_entry in (
+            (
+                "same_village_proposal_collision",
+                {"status": "same_village_proposal_collision", "village_id": 7,
+                 "peer_ps_ids": [2], "peer_proposal_ids": [str(uuid4())], "current_ps_ids": []},
+            ),
+            (
+                "village_unresolved",
+                {"status": "village_unresolved", "village_id": None,
+                 "peer_ps_ids": [], "peer_proposal_ids": [], "current_ps_ids": []},
+            ),
+        ):
+            with self.subTest(status=status_name):
+                approved = {**proposal(1, "D.A.V. College", status="approved"), "approved_at": None}
+                review_map = {str(approved["proposal_id"]): review_entry}
+                flag_mock = AsyncMock()
+                reject_mock = AsyncMock()
+                apply_one_mock = AsyncMock()
+                with patch.object(corrections, "one", AsyncMock(return_value=approved)), \
+                     patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=review_map)), \
+                     patch.object(corrections, "_apply_one", apply_one_mock), \
+                     patch.object(corrections, "_flag_apply_for_investigation", flag_mock), \
+                     patch.object(corrections, "_reject_apply_conflict", reject_mock):
+                    res = await corrections.apply_one_approved_proposal(
+                        AsyncMock(),
+                        actor={"root_admin_id": 1, "username": "admin"},
+                        ac_no=11,
+                        conflict_policy="reject_and_continue",
+                        enforce_approval_ttl=False,
+                    )
+                self.assertEqual(res["status"], "draft")
+                self.assertTrue(res["needs_review"])
+                self.assertTrue(res["skipped"])
+                self.assertIn(status_name, res["detail"])
+                flag_mock.assert_awaited_once()
+                reject_mock.assert_not_awaited()
+                apply_one_mock.assert_not_awaited()
+
+    async def test_get_proposal_skips_v2_review_for_non_active_status(self):
+        for status_name in ("applied", "rejected"):
+            with self.subTest(status=status_name):
+                prop = proposal(1, "D.A.V. College", status=status_name)
+                loader = AsyncMock()
+                with patch.object(corrections, "one", AsyncMock(return_value=prop)), \
+                     patch.object(corrections, "load_v2_proposal_review", loader):
+                    out = await corrections.get_proposal(AsyncMock(), prop["proposal_id"])
+                loader.assert_not_awaited()
+                self.assertNotIn("cross_proposal_review", out)
+                self.assertFalse(out["needs_review"])

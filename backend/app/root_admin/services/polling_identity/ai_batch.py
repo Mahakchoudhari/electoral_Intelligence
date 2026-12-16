@@ -10,8 +10,8 @@ from collections import OrderedDict
 from uuid import UUID
 
 from .ai_contract import (IdentityBatchOutput, IdentityResult, PROMPT_VERSION, SYSTEM_PROMPT,
-                          V2BatchOutput, V2IdentityResult, V2_SYSTEM_PROMPT,
-                          context_for, user_prompt, v2_user_prompt)
+                          V2BatchOutput, V2IdentityResult, V2_PROMPT_VERSION,
+                          context_for, user_prompt, v2_system_prompt, v2_user_prompt)
 from ..gis_integrity.ai_providers import estimate_cost_usd
 from . import defaults as correction_defaults
 
@@ -359,9 +359,11 @@ class V2BatchInterpreter:
     V2_CONTEXT_RESERVATION_CEILING = 128_000
 
     def _prompt_char_limit(self):
-        # The documented default-model context is substantially larger than
-        # this conservative V2 envelope. Unknown models keep the configured cap.
-        if self.provider == "openai" and self.model.startswith("gpt-6-luna"):
+        # Supported OpenAI (>=128k) and Gemini (1M+) models use the 48k V2 envelope;
+        # unknown models keep the configured cap.
+        if self.provider == "openai" and self.model.startswith(("gpt-6-luna", "gpt-4o", "gpt-4.1")):
+            return self.V2_PROMPT_CHAR_CEILING
+        if self.provider == "gemini" and self.model.startswith("gemini-"):
             return self.V2_PROMPT_CHAR_CEILING
         return self.factory.config.max_prompt_chars
 
@@ -391,6 +393,7 @@ class V2BatchInterpreter:
             return None
 
     def __init__(self, factory, *, provider: str | None = None, model: str | None = None,
+                 prompt_version: str = V2_PROMPT_VERSION,
                  max_tokens: int = correction_defaults.MAX_TOKENS,
                  max_cost_usd: float = correction_defaults.MAX_COST_USD,
                  deadline_seconds: float = correction_defaults.DEADLINE_SECONDS,
@@ -398,6 +401,8 @@ class V2BatchInterpreter:
         self.factory = factory
         self.provider = provider or factory.config.default_provider
         self.model = model or (factory.config.gemini_model if self.provider == "gemini" else factory.config.openai_model)
+        self.prompt_version = prompt_version
+        self.system_prompt = v2_system_prompt(prompt_version)
         self.max_tokens = max_tokens
         self.max_cost_usd = max_cost_usd
         self.deadline = time.monotonic() + deadline_seconds
@@ -484,12 +489,12 @@ class V2BatchInterpreter:
                 combined.update(await self._attempt(context, stations[start:start + size], level, cancel_check))
             return combined
         subset = {**context, "stations": stations}
-        prompt = v2_user_prompt(subset)
+        prompt = v2_user_prompt(subset, version=self.prompt_version)
         parsed = None
         output_tokens = min(8192, 180 * len(stations) + 300)
         # UTF-8 byte count is a conservative upper bound for text tokens;
         # reserve schema/protocol overhead as well as the full output cap.
-        approximate_input = len((V2_SYSTEM_PROMPT + prompt).encode("utf-8")) + 1024
+        approximate_input = len((self.system_prompt + prompt).encode("utf-8")) + 1024
         prompt_too_large = (len(prompt) > self._prompt_char_limit() or
                             approximate_input + output_tokens > self.V2_CONTEXT_RESERVATION_CEILING)
         if not prompt_too_large:
@@ -503,7 +508,7 @@ class V2BatchInterpreter:
             self.metrics["api_requests"] += 1
             usage_before = self.metrics["total_tokens"]
             call = asyncio.create_task(self.factory.invoke_with_retry(
-                V2_SYSTEM_PROMPT, prompt, provider=self.provider, model=self.model,
+                self.system_prompt, prompt, provider=self.provider, model=self.model,
                 response_model=V2BatchOutput, max_output_tokens=output_tokens,
                 max_retries=correction_defaults.MAX_TRANSIENT_RETRIES,
                 allow_fallback=False, request_guard=self._reserve, release_guard=self._release,

@@ -8,7 +8,9 @@ from uuid import uuid4
 from app.root_admin.services.polling_identity import job_runner
 from app.root_admin.services.polling_identity.ai_batch import V2BatchInterpreter
 from app.root_admin.services.polling_identity.ai_context import build_context
-from app.root_admin.services.polling_identity.ai_contract import V2IdentityResult, V2_PROMPT_VERSION
+from app.root_admin.services.polling_identity.ai_contract import (
+    V2IdentityResult, V2_PROMPT_VERSION, V2_LEGACY_PROMPT_VERSION,
+)
 from app.root_admin.routes import polling_identity as identity_routes
 
 
@@ -119,6 +121,13 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
             yield session
 
         async def rows(_session, sql, **kwargs):
+            if "FROM public.polling_stations WHERE ac_no" in sql:
+                return [{"ps_id": f["ps_id"], "name": f["station_name"],
+                         "village_id": f["village_id"]} for f in records]
+            if "FROM public.election_booths" in sql:
+                return [{"ps_id": f["ps_id"], "booth_id": b["booth_id"],
+                         "booth_no": b["booth_no"], "booth_name": b["booth_name"]}
+                        for f in records for b in f["booths"]]
             return villages
 
         async def one(_session, sql, **kwargs):
@@ -128,9 +137,11 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
             return records if after_ps_id == 0 else []
 
         drafted = []
+        draft_versions = []
 
         async def draft(_session, **kwargs):
             drafted.append((kwargs["finding"]["ps_id"], [b.booth_id for b in kwargs["output"].booths]))
+            draft_versions.append(kwargs["prompt_version"])
             return [{"proposal_id": uuid4()}]
 
         queue = _Queue()
@@ -139,7 +150,7 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
         engine = V2BatchInterpreter(factory)
         with patch.object(job_runner, "_identity_db_session", db_session), \
              patch.object(job_runner, "rows", rows), patch.object(job_runner, "one", one), \
-             patch.object(job_runner, "scan_ac", scan), patch.object(job_runner, "draft_ai_proposals", draft), \
+             patch.object(job_runner, "scan_ac", scan), patch.object(job_runner, "draft_v2_ai_proposals", draft), \
              patch.object(V2BatchInterpreter, "interpret", interpret), \
              patch.object(job_runner, "get_job_infra_settings", lambda: SimpleNamespace(redis_enabled=False)):
             await job_runner._run_v2_scan(None, job={}, payload=payload, ac_targets=[10],
@@ -150,6 +161,7 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
         self.assertEqual(drafted, [(1, [101, 102]), (2, [201]), (3, [301])])
         self.assertEqual(queue.result["processed_records"], 3)
         self.assertEqual(queue.result["failed_records"], 0)
+        self.assertEqual(queue.result["unlinked_booth_count"], 3)
         self.assertTrue(all("polling_identity_jobs" in sql for sql in session.sql))
         self.assertTrue(any("heartbeat_at=now()" in sql and "lease_expires_at=" in sql
                             for sql in session.sql))
@@ -165,7 +177,7 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
         queue2 = _Queue()
         with patch.object(job_runner, "_identity_db_session", db_session), \
              patch.object(job_runner, "rows", rows), patch.object(job_runner, "one", one), \
-             patch.object(job_runner, "scan_ac", scan), patch.object(job_runner, "draft_ai_proposals", draft), \
+             patch.object(job_runner, "scan_ac", scan), patch.object(job_runner, "draft_v2_ai_proposals", draft), \
              patch.object(V2BatchInterpreter, "interpret", partial_interpret), \
              patch.object(job_runner, "get_job_infra_settings", lambda: SimpleNamespace(redis_enabled=False)):
             await job_runner._run_v2_scan(None, job={}, payload=payload, ac_targets=[10],
@@ -179,3 +191,27 @@ class V2WorkerTests(IsolatedAsyncioTestCase):
         self.assertTrue(any('"10:3"' in str(params.get("state", "")) and
                             '"status": "failed"' in str(params.get("state", ""))
                             for params in session.params))
+
+        old_checkpoint = {**checkpoint, "prompt_version": V2_LEGACY_PROMPT_VERSION,
+                          "key": job_runner._v2_source_key(
+                              context, station, "openai", "gpt-6-luna",
+                              prompt_version=V2_LEGACY_PROMPT_VERSION)}
+        old_payload = {**payload, "prompt_version": V2_LEGACY_PROMPT_VERSION,
+                       "ai_v2_checkpoints": {"10:1": old_checkpoint}}
+        drafted.clear()
+        draft_versions.clear()
+        calls.clear()
+        queue3 = _Queue()
+        with patch.object(job_runner, "_identity_db_session", db_session), \
+             patch.object(job_runner, "rows", rows), patch.object(job_runner, "one", one), \
+             patch.object(job_runner, "scan_ac", scan), patch.object(job_runner, "draft_v2_ai_proposals", draft), \
+             patch.object(V2BatchInterpreter, "interpret", interpret), \
+             patch.object(job_runner, "get_job_infra_settings", lambda: SimpleNamespace(redis_enabled=False)):
+            await job_runner._run_v2_scan(None, job={}, payload=old_payload, ac_targets=[10],
+                interpreter=V2BatchInterpreter(factory, prompt_version=V2_LEGACY_PROMPT_VERSION),
+                ai_factory=factory, queue=queue3, job_id=uuid4(), lease_id=uuid4(),
+                fencing=1, lease_seconds=90, created_by=1, db_sem=None,
+                check_cancel=lambda: None, progress_cb=lambda *_: None)
+        self.assertEqual(calls, [[2, 3]])
+        self.assertEqual(draft_versions, [V2_LEGACY_PROMPT_VERSION] * 3)
+        self.assertEqual(queue3.result["prompt_version"], V2_LEGACY_PROMPT_VERSION)

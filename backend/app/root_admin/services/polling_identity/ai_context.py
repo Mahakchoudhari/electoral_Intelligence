@@ -70,12 +70,40 @@ def build_context(
                 "existing_village_id": booth.get("village_id", booth.get("existing_village_id")),
                 "existing_village_name": booth.get("village_name", booth.get("existing_village_name")),
             })
-        station_rows.append({
+        related = station.get("related_stations")
+        related_rows = None
+        if related is not None:
+            if not isinstance(related, (list, tuple)):
+                raise ValueError(f"Station {ps_id} related_stations must be a list")
+            peer_ids: set[int] = set()
+            related_rows = []
+            for peer in related:
+                peer_id = _id(peer.get("ps_id"), "related ps_id")
+                peer_name = peer.get("original_name")
+                if peer_id == ps_id or peer_id in peer_ids or not isinstance(peer_name, str):
+                    raise ValueError(f"Invalid related station for ps_id {ps_id}")
+                peer_ids.add(peer_id)
+                peer_booths = peer.get("booths", [])
+                if not isinstance(peer_booths, (list, tuple)):
+                    raise ValueError("Related station booths must be a list")
+                related_rows.append({
+                    "ps_id": peer_id,
+                    "original_name": peer_name,
+                    "existing_village_id": peer.get("existing_village_id"),
+                    "booths": [{"booth_id": _id(b.get("booth_id"), "related booth_id"),
+                                "eci_booth_number": b.get("eci_booth_number"),
+                                "original_name": b.get("original_name")}
+                               for b in peer_booths],
+                })
+        station_row = {
             "ps_id": ps_id, "original_name": original,
             "existing_village_id": station.get("village_id", station.get("existing_village_id")),
             "existing_village_name": station.get("village_name", station.get("existing_village_name")),
             "booths": booths,
-        })
+        }
+        if related_rows is not None:
+            station_row["related_stations"] = related_rows
+        station_rows.append(station_row)
     return {
         "ac": {"ac_no": ac_no, "ac_name": ac_name},
         "stations": station_rows,

@@ -319,3 +319,52 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         engine = V2BatchInterpreter(factory)
         self.assertEqual(set(await engine.interpret(context(2))), {1, 2})
         self.assertEqual(calls, [[1, 2], [2]])
+
+    async def test_gemini_schema_compatibility_and_v2_ceiling(self):
+        from google.genai._transformers import t_schema
+        from app.root_admin.services.gis_integrity.ai_providers import _gemini_compatible_schema
+
+        gemini_schema = _gemini_compatible_schema(V2BatchOutput)
+        compiled = t_schema(None, gemini_schema)
+        self.assertIsNotNone(compiled)
+
+        villages = [{"village_id": i, "name": f"VILLAGE {i:04d}", "locality_type": "village"} for i in range(1, 501)]
+        stations = [{"ps_id": i, "original_name": f"School {i}", "village_id": i,
+                     "village_name": f"VILLAGE {i:04d}", "booths": []} for i in range(1, 31)]
+        data = build_context(ac_no=10, ac_name="Shamli", village_catalogue=villages, stations=stations)
+        seen = []
+
+        async def invoke(system, user, **kwargs):
+            seen.append((kwargs["provider"], kwargs["model"], kwargs["prompt_char_limit"]))
+            return AiCallResult(provider="gemini", model="gemini-2.5-flash", ok=True,
+                parsed=V2BatchOutput.model_validate({"results": [{**result(i), "booths": []} for i in range(1, 31)]}))
+
+        factory = SimpleNamespace(config=SimpleNamespace(default_provider="openai", openai_model="gpt-6-luna",
+                                  gemini_model="gemini-2.5-flash", max_prompt_chars=18000), invoke_with_retry=invoke)
+        engine = V2BatchInterpreter(factory, provider="gemini")
+        self.assertEqual(set(await engine.interpret(data)), set(range(1, 31)))
+        self.assertEqual(seen, [("gemini", "gemini-2.5-flash", 48000)])
+
+    async def test_gemini_validation_error_preserves_usage_and_raw_text(self):
+        from app.root_admin.services.gis_integrity.ai_providers import GeminiProviderAdapter
+
+        fake_resp = SimpleNamespace(
+            text=json.dumps({"results": [result(1), {"ps_id": 2}]}),
+            parsed=None,
+            usage_metadata=SimpleNamespace(prompt_token_count=200, candidates_token_count=40, total_token_count=240),
+        )
+        fake_client = SimpleNamespace(
+            aio=SimpleNamespace(
+                models=SimpleNamespace(generate_content=AsyncMock(return_value=fake_resp)),
+                aclose=AsyncMock(),
+            )
+        )
+        adapter = GeminiProviderAdapter("gemini-2.5-flash", timeout_seconds=10.0, api_key="offline-key")
+        adapter._client = fake_client
+        adapter._pooled = True
+        outcome = await adapter.generate_structured("sys", "user", response_model=V2BatchOutput)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.failure_kind, "schema_error")
+        self.assertEqual(outcome.total_tokens, 240)
+        self.assertIsNotNone(outcome.estimated_cost_usd)
+        self.assertEqual(outcome.raw_text, fake_resp.text)

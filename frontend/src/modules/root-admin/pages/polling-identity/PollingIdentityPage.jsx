@@ -18,6 +18,8 @@ import {
   CORRECTION_STRATEGY,
   CORRECTION_STRATEGY_LABEL,
   DEFAULT_SPEND_LIMIT_USD,
+  defaultModelForProvider,
+  modelOptionsForProvider,
   TABS,
   TERMINAL_JOB_STATUSES,
   encodingLabel,
@@ -114,6 +116,7 @@ export default function PollingIdentityPage() {
   const liveJobPollInFlightRef = useRef(false);
   const activeAcRef = useRef(ac);
   const initializedJobFilterAcRef = useRef(null);
+  const providerTouchedRef = useRef(false);
 
   useEffect(() => {
     activeAcRef.current = ac;
@@ -174,9 +177,11 @@ export default function PollingIdentityPage() {
     api.getPollingIdentityConfig().then((cfg) => {
       if (!stopped) {
         setIdentityConfig(cfg);
-        if (cfg?.correction_defaults?.provider) setProvider(cfg.correction_defaults.provider);
-        if (cfg?.correction_defaults?.model) {
-          setModel((prev) => prev || cfg.correction_defaults.model);
+        if (!providerTouchedRef.current) {
+          const defaultProv = cfg?.correction_defaults?.provider || cfg?.ai?.default_provider;
+          if (defaultProv) setProvider(defaultProv);
+          const defaultMod = defaultModelForProvider(cfg, defaultProv || "openai");
+          if (defaultMod) setModel((prev) => prev || defaultMod);
         }
         if (cfg?.correction_defaults?.max_cost_usd != null) {
           setCostLimit(cfg.correction_defaults.max_cost_usd);
@@ -692,7 +697,16 @@ export default function PollingIdentityPage() {
 
   const resumeJob = async (jobId, maxCostUsd = null) => {
     setBusy(true);
-    try { await api.resumeIdentityJob(jobId, maxCostUsd == null ? {} : { max_cost_usd: Number(maxCostUsd) }); await loadJobs({ fullDetail: true }); }
+    try {
+      const body = {};
+      if (maxCostUsd != null) body.max_cost_usd = Number(maxCostUsd);
+      if (providerTouchedRef.current) {
+        body.ai_provider = provider;
+        body.ai_model = model.trim() || defaultModelForProvider(identityConfig, provider) || null;
+      }
+      await api.resumeIdentityJob(jobId, body);
+      await loadJobs({ fullDetail: true });
+    }
     catch (err) { setError(err?.message || "Resume failed"); }
     finally { setBusy(false); }
   };
@@ -708,7 +722,11 @@ export default function PollingIdentityPage() {
     setBusyAction("retry_ai");
     setError("");
     try {
-      const res = await api.retryIdentityProposalAi(proposalId, { notes: notes || null });
+      const res = await api.retryIdentityProposalAi(proposalId, {
+        notes: notes || null,
+        ai_provider: provider,
+        ai_model: model.trim() || defaultModelForProvider(identityConfig, provider) || null,
+      });
       pushToast(
         res.deduplicated
           ? `AI retry already queued (${shortJobId(res.job_id)})`
@@ -1026,8 +1044,10 @@ export default function PollingIdentityPage() {
                   className="ra-input"
                   value={provider}
                   onChange={(e) => {
-                    setProvider(e.target.value);
-                    setModel("");
+                    const nextProvider = e.target.value;
+                    providerTouchedRef.current = true;
+                    setProvider(nextProvider);
+                    setModel(defaultModelForProvider(identityConfig, nextProvider));
                   }}
                 >
                   <option value="openai">OpenAI</option>
@@ -1042,21 +1062,27 @@ export default function PollingIdentityPage() {
                   list="polling-identity-models"
                   maxLength={120}
                   placeholder={
-                    identityConfig?.correction_defaults?.model ||
-                    identityConfig?.ai?.providers?.[provider]?.model ||
-                    "Server default"
+                    defaultModelForProvider(identityConfig, provider) || "Server default"
                   }
-                  onChange={(e) => setModel(e.target.value)}
+                  onChange={(e) => {
+                    providerTouchedRef.current = true;
+                    setModel(e.target.value);
+                  }}
                 />
               </label>
               <datalist id="polling-identity-models">
-                {provider === "openai" ? <option value="gpt-6-luna" /> : null}
+                {modelOptionsForProvider(identityConfig, provider).map((m) => (
+                  <option key={m} value={m} />
+                ))}
               </datalist>
             </div>
             <p className="ra-form-hint">
               Server batch target: {getEffectiveBatchTarget(identityConfig)} record(s) per request (adaptive
-              reduction on the worker). Concurrency: {identityConfig?.ai?.max_concurrency ?? 3} · Prompt limit:{" "}
-              {identityConfig?.ai?.max_prompt_chars ?? 18000} characters.
+              reduction on the worker). Concurrency: {identityConfig?.ai?.max_concurrency ?? 3} · V2 prompt envelope:{" "}
+              48,000 characters (server legacy cap: {identityConfig?.ai?.max_prompt_chars ?? 18000}).
+              {identityConfig?.ai?.providers?.[provider]?.configured === false
+                ? ` Selected provider (${provider}) has no API keys configured on the server.`
+                : ""}
             </p>
           </details>
           <div className="ra-action-row" style={{ marginTop: 16 }}>
@@ -1898,9 +1924,22 @@ function ReviewWorkspace({
               {focused.has_conflict || focused.evidence?.needs_review ? (
                 <div className="ra-alert ra-alert-warning">Needs investigation before apply.</div>
               ) : null}
+              {focused.cross_proposal_review ? (
+                <div className="ra-alert ra-alert-warning">
+                  {focused.cross_proposal_review.status === "village_unresolved"
+                    ? "Village relationship is unresolved. Verify the source village before approving this station name."
+                    : `Proposed station name also matches station ID(s) ${[
+                        ...new Set([
+                          ...(focused.cross_proposal_review.peer_ps_ids || []),
+                          ...(focused.cross_proposal_review.current_ps_ids || []),
+                        ]),
+                      ].join(", ")}. Check original rooms and site evidence; stations stay separate.`}
+                </div>
+              ) : null}
               <details className="pi-tech-details">
                 <summary>Evidence and preview (JSON)</summary>
-                <pre>{JSON.stringify({ preview: focused.preview, evidence: focused.evidence }, null, 2)}</pre>
+                <pre>{JSON.stringify({ preview: focused.preview, evidence: focused.evidence,
+                  cross_proposal_review: focused.cross_proposal_review }, null, 2)}</pre>
               </details>
               {!isHistory &&
               aiEnabled &&

@@ -14,6 +14,7 @@ from electoral_db.models import POLLING_IDENTITY_PROPOSALS_TABLE as P
 from ..audit import record_admin_audit
 from .duplicate_validation import (
     evaluate_station_name_duplicate,
+    load_v2_proposal_review,
     is_ac_name_unique_violation,
     is_investigation_conflict_detail,
 )
@@ -108,7 +109,35 @@ PROPOSAL_KINDS = frozenset(
 )
 
 
-def public_proposal(row: dict[str, Any] | None) -> dict[str, Any] | None:
+def _is_v2_station_name(row: dict[str, Any]) -> bool:
+    evidence = row.get("evidence") or {}
+    validation = evidence.get("validation") if isinstance(evidence, dict) else None
+    return (row.get("kind") == "normalize_station_name"
+            and isinstance(validation, dict) and validation.get("contract") == "v2")
+
+
+async def _v2_review_for_proposal(session, row: dict[str, Any]) -> dict[str, Any] | None:
+    if not _is_v2_station_name(row):
+        return None
+    if row.get("status") not in ("draft", "approved"):
+        return None
+    review = await load_v2_proposal_review(session, ac_no=int(row["ac_no"]), target=row)
+    return review.get(str(row["proposal_id"]))
+
+
+async def _assert_v2_review_clear(session, row: dict[str, Any]) -> None:
+    review = await _v2_review_for_proposal(session, row)
+    if review:
+        raise HTTPException(
+            409,
+            f"Proposal {row['proposal_id']} requires manual investigation: "
+            f"{review['status']} (village_id={review['village_id']}, "
+            f"peer_ps_ids={review['peer_ps_ids']}, current_ps_ids={review['current_ps_ids']})",
+        )
+
+
+def public_proposal(row: dict[str, Any] | None,
+                    review: dict[str, Any] | None = None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = serialize(row)
@@ -128,7 +157,10 @@ def public_proposal(row: dict[str, Any] | None) -> dict[str, Any] | None:
     )
     out["needs_review"] = bool(
         isinstance(evidence, dict) and evidence.get("needs_review")
-    )
+    ) or bool(review)
+    if review:
+        out["cross_proposal_review"] = review
+        out["has_conflict"] = True
     return out
 
 
@@ -180,8 +212,12 @@ async def list_proposals(
         off=offset,
         **filters,
     )
+    reviews: dict[str, dict[str, Any]] = {}
+    review_acs = {int(r["ac_no"]) for r in found if _is_v2_station_name(dict(r))}
+    for review_ac in review_acs:
+        reviews.update(await load_v2_proposal_review(session, ac_no=review_ac))
     return {
-        "items": [public_proposal(dict(r)) for r in found],
+        "items": [public_proposal(dict(r), reviews.get(str(r["proposal_id"]))) for r in found],
         "total": total,
         "page": safe_page,
         "page_size": safe_size,
@@ -196,7 +232,7 @@ async def get_proposal(session, proposal_id: UUID) -> dict[str, Any]:
     )
     if not row:
         raise HTTPException(404, "Proposal not found")
-    return public_proposal(dict(row))
+    return public_proposal(dict(row), await _v2_review_for_proposal(session, dict(row)))
 
 
 async def _current_field_value(
@@ -583,6 +619,7 @@ async def approve(
                 409,
                 f"Proposal {pid} has conflicting values flagged for review",
             )
+        await _assert_v2_review_clear(session, prop)
         await session.execute(
             update(P)
             .where(P.c.proposal_id == pid)
@@ -1033,6 +1070,7 @@ async def apply(
                 409,
                 f"Proposal {pid} is flagged for conflict review; resolve before apply",
             )
+        await _assert_v2_review_clear(session, prop)
         if not await _source_state_matches_preview(
             session,
             kind=prop["kind"],
@@ -1173,6 +1211,8 @@ async def approve_all_drafts_for_ac(
         """,
         **params,
     )
+    review_map = (await load_v2_proposal_review(session, ac_no=ac_no)
+                  if any(_is_v2_station_name(dict(row)) for row in drafts) else {})
     approved_ids: list[str] = []
     for row in drafts:
         prop = dict(row)
@@ -1184,6 +1224,8 @@ async def approve_all_drafts_for_ac(
             continue
         ev = prop.get("evidence") or {}
         if isinstance(ev, dict) and ev.get("needs_review"):
+            continue
+        if str(prop["proposal_id"]) in review_map:
             continue
         await session.execute(
             update(P)
@@ -1344,6 +1386,7 @@ async def apply_one_approved_proposal(
         ev = prop.get("evidence") or {}
         if isinstance(ev, dict) and ev.get("needs_review"):
             raise HTTPException(409, f"Proposal {pid} is flagged for conflict review")
+        await _assert_v2_review_clear(session, prop)
         if not await _source_state_matches_preview(
             session,
             kind=prop["kind"],

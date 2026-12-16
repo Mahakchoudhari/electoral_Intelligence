@@ -16,6 +16,129 @@ from .json_normalize import normalize_for_jsonb
 from .text_keys import match_key, normalize_token
 
 
+def _v2_proposal_review_map(
+    *, ac_no: int, proposals: list[dict[str, Any]],
+    stations: list[dict[str, Any]], booths: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Review active V2 names together; a shared name never means shared identity."""
+    by_ps = {int(s["ps_id"]): s for s in stations}
+    booth_by_ps: dict[int, list[dict[str, Any]]] = {}
+    for booth in booths:
+        if booth.get("ps_id") is not None:
+            booth_by_ps.setdefault(int(booth["ps_id"]), []).append(booth)
+
+    def verified_village(ps_id: int) -> int | None:
+        station = by_ps.get(ps_id)
+        if not station or station.get("village_id") is None:
+            return None
+        vid = int(station["village_id"])
+        if station.get("village_ac_no") is None or int(station["village_ac_no"]) != ac_no:
+            return None
+        if any(b.get("village_id") is not None and int(b["village_id"]) != vid
+               for b in booth_by_ps.get(ps_id, [])):
+            return None
+        return vid
+
+    verified_by_ps = {ps_id: verified_village(ps_id) for ps_id in by_ps}
+    current_by_key: dict[tuple[int, str], set[int]] = {}
+    for ps_id, station in by_ps.items():
+        vid = verified_by_ps[ps_id]
+        if vid is not None:
+            key = match_key(station.get("name"))
+            if key:
+                current_by_key.setdefault((vid, key), set()).add(ps_id)
+
+    grouped: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    prepared = []
+    for prop in proposals:
+        if prop.get("kind") != "normalize_station_name":
+            continue
+        ev = prop.get("evidence") or {}
+        validation = ev.get("validation") if isinstance(ev, dict) else None
+        contract = prop.get("contract") or (
+            validation.get("contract") if isinstance(validation, dict) else None
+        )
+        if contract != "v2":
+            continue
+        preview = prop.get("preview") or {}
+        name = preview.get("after_station_name")
+        if not isinstance(name, str) or not name.strip() or prop.get("ps_id") is None:
+            continue
+        pid = int(prop["ps_id"])
+        vid = verified_by_ps.get(pid)
+        key = match_key(name)
+        prepared.append((prop, pid, vid, key))
+        if vid is not None and key:
+            grouped.setdefault((vid, key), []).append(prop)
+
+    result: dict[str, dict[str, Any]] = {}
+    for prop, ps_id, vid, key in prepared:
+        proposal_id = str(prop["proposal_id"])
+        if vid is None:
+            result[proposal_id] = {"status": "village_unresolved", "village_id": None,
+                                   "normalized_name": key, "peer_ps_ids": [],
+                                   "peer_proposal_ids": [], "current_ps_ids": []}
+            continue
+        peers = [peer for peer in grouped.get((vid, key), [])
+                 if int(peer["ps_id"]) != ps_id]
+        current_ids = sorted(current_by_key.get((vid, key), set()) - {ps_id})
+        if not peers and not current_ids:
+            continue
+        peer_ps_ids = sorted({int(peer["ps_id"]) for peer in peers})
+        result[proposal_id] = {
+            "status": "same_village_proposal_collision" if peers else "same_village_current_name_collision",
+            "village_id": vid, "normalized_name": key,
+            "peer_ps_ids": peer_ps_ids,
+            "peer_proposal_ids": sorted(str(peer["proposal_id"]) for peer in peers),
+            "current_ps_ids": current_ids,
+        }
+    return result
+
+
+async def load_v2_proposal_review(
+    session, *, ac_no: int, target: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Read active V2 proposals and current source identity in one AC/village scope."""
+    scope = ""
+    params: dict[str, Any] = {"ac": int(ac_no)}
+    if target is not None:
+        ps_id = target.get("ps_id")
+        if ps_id is None:
+            return {}
+        target_rows = await rows(session,
+            "SELECT ps.ps_id,ps.village_id,v.ac_no AS village_ac_no "
+            "FROM public.polling_stations ps LEFT JOIN public.villages v ON v.village_id=ps.village_id "
+            "WHERE ps.ac_no=:ac AND ps.ps_id=:pid", ac=ac_no, pid=int(ps_id))
+        if not target_rows or target_rows[0]["village_id"] is None:
+            return {str(target["proposal_id"]): {"status": "village_unresolved",
+                    "village_id": None, "normalized_name": match_key((target.get("preview") or {}).get("after_station_name")),
+                    "peer_ps_ids": [], "peer_proposal_ids": [], "current_ps_ids": []}}
+        params["vid"] = int(target_rows[0]["village_id"])
+        scope = " AND ps.village_id=:vid"
+    stations = await rows(session,
+        "SELECT ps.ps_id,ps.name,ps.village_id,v.ac_no AS village_ac_no "
+        "FROM public.polling_stations ps LEFT JOIN public.villages v ON v.village_id=ps.village_id "
+        "WHERE ps.ac_no=:ac" + scope, **params)
+    proposals = await rows(session,
+        "SELECT p.proposal_id,p.ps_id,p.kind,p.preview, "
+        "p.evidence->'validation'->>'contract' AS contract "
+        "FROM public.polling_identity_proposals p "
+        "LEFT JOIN public.polling_stations ps ON ps.ps_id=p.ps_id AND ps.ac_no=p.ac_no "
+        "WHERE p.ac_no=:ac AND p.kind='normalize_station_name' "
+        "AND p.status IN ('draft','approved')" + scope, **params)
+    booth_scope = (" AND ps_id IN (SELECT ps_id FROM public.polling_stations "
+                   "WHERE ac_no=:ac AND village_id=:vid)" if scope else "")
+    booths = await rows(session,
+        "SELECT ps_id,booth_id,booth_no,village_id FROM public.election_booths "
+        "WHERE ac_no=:ac AND ps_id IS NOT NULL" + booth_scope, **params)
+    result = _v2_proposal_review_map(ac_no=int(ac_no), proposals=[dict(p) for p in proposals],
+                                     stations=[dict(s) for s in stations], booths=[dict(b) for b in booths])
+    if target is not None:
+        target_id = str(target["proposal_id"])
+        return {target_id: result[target_id]} if target_id in result else {}
+    return result
+
+
 def station_name_keys(name: str | None) -> tuple[str, str, str]:
     """Return (casefolded_raw, normalized_token, transliterated_match_key)."""
     raw = (name or "").strip()
@@ -54,10 +177,14 @@ def is_investigation_conflict_detail(detail: str | None) -> bool:
         marker in low
         for marker in (
             "manual investigation required",
+            "requires manual investigation",
             "potential duplicate",
             "uq_polling_station_ac_name",
             "village association is missing",
             "village association is ambiguous",
+            "same_village_proposal_collision",
+            "same_village_current_name_collision",
+            "village_unresolved",
         )
     )
 

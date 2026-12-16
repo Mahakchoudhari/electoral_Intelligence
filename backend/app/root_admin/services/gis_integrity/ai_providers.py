@@ -58,6 +58,7 @@ ALLOWED_EXCEPTION_TYPES = EXCEPTION_TYPES
 _PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.0-flash": (0.10, 0.40),
     "gemini-1.5-flash": (0.075, 0.30),
@@ -117,7 +118,15 @@ def _openai_strict_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
 
 
 _GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset(
-    {"additionalProperties", "minLength", "maxLength", "minItems", "maxItems"}
+    {
+        "additionalProperties",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+    }
 )
 
 
@@ -440,6 +449,8 @@ class GeminiProviderAdapter(BaseAiProvider):
         from google.genai import types
 
         t0 = time.monotonic()
+        raw = ""
+        p_tok = c_tok = t_tok = 0
         client = self._client or genai.Client(api_key=api_key)
         if self._pooled:
             self._client = client
@@ -492,6 +503,11 @@ class GeminiProviderAdapter(BaseAiProvider):
                 provider="gemini",
                 model=self.model,
                 ok=False,
+                raw_text=raw or None,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                estimated_cost_usd=estimate_cost_usd(self.model, p_tok, c_tok) if (p_tok or c_tok) else None,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 error=f"Schema validation failed: {redact_secrets(str(exc))}",
                 retryable=False,
@@ -585,6 +601,8 @@ class OpenAIProviderAdapter(BaseAiProvider):
         from openai import AsyncOpenAI
 
         t0 = time.monotonic()
+        raw = ""
+        p_tok = c_tok = t_tok = 0
         client = self._client or AsyncOpenAI(
             api_key=api_key,
             timeout=_openai_http_timeout(self.timeout_seconds),
@@ -673,6 +691,11 @@ class OpenAIProviderAdapter(BaseAiProvider):
                 provider="openai",
                 model=self.model,
                 ok=False,
+                raw_text=raw or None,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                estimated_cost_usd=estimate_cost_usd(self.model, p_tok, c_tok) if (p_tok or c_tok) else None,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 error=f"Schema validation failed: {redact_secrets(str(exc))}",
                 retryable=False,
