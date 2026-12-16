@@ -119,9 +119,9 @@ async def agent_status(request: Request):
     """Status of the AI Agent and LLM integration."""
     pool = getattr(request.app.state, "pool", None)
     db_connected = pool is not None
-    gemini_configured = bool(os.getenv("GEMINI_API_KEY"))
-    groq_configured = bool(os.getenv("GROQ_API_KEY"))
-    openai_configured = bool(os.getenv("OPENAI_API_KEY"))
+    gemini_configured = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEYS"))
+    groq_configured = bool(os.getenv("GROQ_API_KEY") or os.getenv("GROQ_API_KEYS"))
+    openai_configured = bool(os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEYS"))
 
     active_provider = "gemini" if gemini_configured else ("groq" if groq_configured else ("openai" if openai_configured else "smart_database_agent"))
 

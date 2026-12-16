@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -2144,6 +2145,78 @@ def _generate_suggestions(user_message: str, tools_called: list[dict[str, Any]])
     ]
 
 
+def _parse_api_keys(*sources: str | None) -> list[str]:
+    """Parse comma-separated API keys from one or more sources, preserving order and deduplicating."""
+    keys: list[str] = []
+    seen: set[str] = set()
+    for src in sources:
+        if not src:
+            continue
+        for part in src.split(","):
+            k = part.strip()
+            if k and k not in seen:
+                seen.add(k)
+                keys.append(k)
+    return keys
+
+
+def _detect_provider_from_key(key: str) -> str | None:
+    """Infer LLM provider from an API key prefix."""
+    if key.startswith("AIza"):
+        return "gemini"
+    if key.startswith("gsk_"):
+        return "groq"
+    if key.startswith("sk-"):
+        return "openai"
+    return None
+
+
+def _build_api_candidates(
+    api_key: str | None = None,
+    provider: str | None = None,
+) -> list[tuple[str, str]]:
+    """Build a shuffled list of (provider, api_key) candidates for multi-API rotation."""
+    provider_keys: dict[str, list[str]] = {
+        "gemini": _parse_api_keys(os.getenv("GEMINI_API_KEY"), os.getenv("GEMINI_API_KEYS")),
+        "groq": _parse_api_keys(os.getenv("GROQ_API_KEY"), os.getenv("GROQ_API_KEYS")),
+        "openai": _parse_api_keys(os.getenv("OPENAI_API_KEY"), os.getenv("OPENAI_API_KEYS")),
+    }
+
+    # Include request-provided key(s) at the front of their respective provider
+    for req_key in reversed(_parse_api_keys(api_key)):
+        target_prov = provider or _detect_provider_from_key(req_key)
+        if target_prov in provider_keys:
+            if req_key in provider_keys[target_prov]:
+                provider_keys[target_prov].remove(req_key)
+            provider_keys[target_prov].insert(0, req_key)
+
+    # Shuffle keys within each provider so load is distributed
+    for keys in provider_keys.values():
+        if len(keys) > 1:
+            random.shuffle(keys)
+
+    candidates: list[tuple[str, str]] = []
+    if provider and provider in provider_keys:
+        # Put requested provider first, then other configured providers as fallback
+        for k in provider_keys[provider]:
+            candidates.append((provider, k))
+        other_candidates = [
+            (prov, k)
+            for prov, keys in provider_keys.items()
+            if prov != provider
+            for k in keys
+        ]
+        random.shuffle(other_candidates)
+        candidates.extend(other_candidates)
+    else:
+        for prov, keys in provider_keys.items():
+            for k in keys:
+                candidates.append((prov, k))
+        random.shuffle(candidates)
+
+    return candidates
+
+
 async def answer_question(
     pool: Any,
     user_message: str,
@@ -2155,69 +2228,55 @@ async def answer_question(
     """Main entrypoint for the AI Agent."""
     history = history or []
 
-    # Priority 1: request-provided key, Priority 2: environment keys
-    gemini_key = (api_key if provider == "gemini" else None) or os.getenv("GEMINI_API_KEY")
-    groq_key = (api_key if provider == "groq" else None) or os.getenv("GROQ_API_KEY")
-    openai_key = (api_key if provider == "openai" else None) or os.getenv("OPENAI_API_KEY")
-
-    # Auto-detect if key is passed without explicit provider
-    if api_key and not provider:
-        if api_key.startswith("AIza"):
-            gemini_key = api_key
-        elif api_key.startswith("gsk_"):
-            groq_key = api_key
-        elif api_key.startswith("sk-"):
-            openai_key = api_key
-
-    tools_called = []
+    candidates = _build_api_candidates(api_key=api_key, provider=provider)
+    tools_called: list[dict[str, Any]] = []
     mode = "smart_database_agent"
 
-    if gemini_key:
-        try:
-            reply, tools_called = await _run_gemini_agent(pool, gemini_key, user_message, history, context)
-            mode = "gemini_llm"
-        except Exception as exc:
-            logger.warning("Gemini Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
-            mode = "fallback_database_agent"
-            reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
-    elif groq_key:
-        try:
-            reply, tools_called = await _run_openai_compatible_agent(
-                pool, groq_key, user_message, history, context,
-                base_url="https://api.groq.com/openai/v1/chat/completions",
-                model="llama-3.3-70b-versatile",
-            )
-            mode = "groq_llm"
-        except Exception as exc:
-            logger.warning("Groq Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
-            mode = "fallback_database_agent"
-            reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
-    elif openai_key:
-        try:
-            base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions")
-            model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            reply, tools_called = await _run_openai_compatible_agent(
-                pool, openai_key, user_message, history, context,
-                base_url=base_url,
-                model=model,
-            )
-            mode = "openai_llm"
-        except Exception as exc:
-            logger.warning("OpenAI Agent failed: %s, falling back to rule agent", exc)
-            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
-            mode = "fallback_database_agent"
-            reply += f"\n\n> ⚠️ *LLM call failed ({exc}); showed direct DB response.*"
-    else:
+    if not candidates:
         reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
         mode = "smart_database_agent"
-        # Add a friendly badge indicating how to activate the neural LLM
         reply += (
             "\n\n---\n"
             "> ⚡ **Mode: Direct DB Engine (No LLM key configured)**\n"
             "> *To activate conversational AI reasoning, add a free **GEMINI_API_KEY** or **GROQ_API_KEY** in `backend/.env` or in the chat settings.*"
         )
+    else:
+        last_exc: Exception | None = None
+        succeeded = False
+        reply = ""
+        for prov, key in candidates:
+            try:
+                if prov == "gemini":
+                    reply, tools_called = await _run_gemini_agent(pool, key, user_message, history, context)
+                    mode = "gemini_llm"
+                elif prov == "groq":
+                    reply, tools_called = await _run_openai_compatible_agent(
+                        pool, key, user_message, history, context,
+                        base_url="https://api.groq.com/openai/v1/chat/completions",
+                        model="llama-3.3-70b-versatile",
+                    )
+                    mode = "groq_llm"
+                elif prov == "openai":
+                    base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions")
+                    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+                    reply, tools_called = await _run_openai_compatible_agent(
+                        pool, key, user_message, history, context,
+                        base_url=base_url,
+                        model=model,
+                    )
+                    mode = "openai_llm"
+                succeeded = True
+                break
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("%s API key failed (%s), rotating to next available API", prov, exc)
+                continue
+
+        if not succeeded:
+            logger.warning("All %d configured LLM API(s) failed (%s), falling back to rule agent", len(candidates), last_exc)
+            reply, tools_called = await _run_smart_intent_agent(pool, user_message, context)
+            mode = "fallback_database_agent"
+            reply += f"\n\n> ⚠️ *LLM call failed ({last_exc}); showed direct DB response.*"
 
     gis_target = _extract_gis_target(user_message, tools_called, context)
     clean_tools = [{"tool": t["tool"], "args": t.get("args", {})} for t in tools_called]
