@@ -253,12 +253,20 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
 
     def test_exception_classification_distinguishes_429_5xx_connect_and_read_timeout(self):
         import httpx
+        import openai
+        from app.root_admin.services.gis_integrity.ai_providers import _openai_http_timeout
 
         self.assertEqual(_classify_exception(RuntimeError("429 rate limit"), 429), ("rate_limit", True))
         self.assertEqual(_classify_exception(RuntimeError("503 service unavailable"), 503), ("server_error", True))
         self.assertEqual(_classify_exception(httpx.ConnectTimeout("connect timed out"), None), ("connect_timeout", True))
         self.assertEqual(_classify_exception(httpx.ReadTimeout("read timed out"), None), ("read_timeout", True))
         self.assertEqual(_classify_exception(TimeoutError(), None), ("read_timeout", True))
+        timeout_cfg = _openai_http_timeout(90.0)
+        self.assertIsInstance(timeout_cfg, openai.Timeout)
+        async def _build_and_close():
+            client = openai.AsyncOpenAI(api_key="test-only", timeout=timeout_cfg, max_retries=0)
+            await client.close()
+        asyncio.run(_build_and_close())
 
     async def test_openai_streaming_assembles_chunks_and_usage(self):
         output = json.dumps({"results": [result("1:1")]})

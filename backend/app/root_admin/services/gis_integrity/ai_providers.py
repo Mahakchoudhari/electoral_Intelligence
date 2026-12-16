@@ -400,9 +400,9 @@ def _openai_http_timeout(timeout_seconds: float):
     """Separate fast connect/pool timeouts from longer structured-output read timeout."""
     read_t = max(1.0, float(timeout_seconds))
     try:
-        import httpx
+        from openai import Timeout as OpenAITimeout
 
-        return httpx.Timeout(
+        return OpenAITimeout(
             timeout=read_t,
             connect=min(10.0, read_t),
             read=read_t,
