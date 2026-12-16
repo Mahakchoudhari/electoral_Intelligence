@@ -638,7 +638,7 @@ async def approve(
                 409,
                 f"Proposal {pid} ({prop['kind']}) is informational only and cannot be approved",
             )
-        if prev.get("conflict") or prev.get("requires_investigation"):
+        if prev.get("conflict"):
             raise HTTPException(
                 409,
                 f"Proposal {pid} ({prop['kind']}) requires individual investigation before approval",
@@ -663,6 +663,9 @@ async def approve(
             "rejected_by": None,
             "rejected_at": None,
         }
+        if prev.get("requires_investigation"):
+            prev["requires_investigation"] = False
+            values["preview"] = normalize_for_jsonb(prev)
         if ev.get("needs_review"):
             ev["needs_review"] = False
             ev["manually_reviewed"] = True
