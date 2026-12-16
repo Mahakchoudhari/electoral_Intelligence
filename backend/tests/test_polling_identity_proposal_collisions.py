@@ -182,6 +182,100 @@ class ApprovalGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(only_clear["items"][0]["proposal_id"], str(clear["proposal_id"]))
         self.assertFalse(only_clear["items"][0]["needs_review"])
 
+    async def test_acknowledge_collision_clears_verified_rooms_but_blocks_unresolved_village(self):
+        stations = [
+            {"ps_id": 1, "name": "SCHOOL ROOM 1", "village_id": 7, "village_ac_no": 11},
+            {"ps_id": 2, "name": "SCHOOL ROOM 2", "village_id": 7, "village_ac_no": 11},
+            {"ps_id": 3, "name": "SCHOOL ROOM 3", "village_id": None, "village_ac_no": None},
+        ]
+        a = proposal(1, "Upper Primary School")
+        b = proposal(2, "Upper Primary School")
+        unresolved = proposal(3, "Upper Primary School")
+        a_ack = {**a, "evidence": {**a["evidence"], "collision_acknowledged": True}}
+        u_ack = {**unresolved, "evidence": {**unresolved["evidence"], "collision_acknowledged": True}}
+
+        reviewed = _v2_proposal_review_map(
+            ac_no=11, proposals=[a_ack, b, u_ack], stations=stations, booths=[]
+        )
+        self.assertNotIn(str(a["proposal_id"]), reviewed)
+        self.assertEqual(reviewed[str(b["proposal_id"])]["peer_ps_ids"], [1])
+        self.assertEqual(reviewed[str(unresolved["proposal_id"])]["status"], "village_unresolved")
+
+        session = SimpleNamespace(execute=AsyncMock())
+        with patch.object(corrections, "one", AsyncMock(return_value=a)), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value={
+                 str(a["proposal_id"]): {"status": "same_village_proposal_collision", "village_id": 7,
+                                         "peer_ps_ids": [2], "peer_proposal_ids": [str(b["proposal_id"])],
+                                         "current_ps_ids": []}
+             })), \
+             patch.object(corrections, "record_admin_audit", AsyncMock()):
+            res = await corrections.acknowledge_collision(
+                session,
+                actor={"root_admin_id": 1, "username": "admin"},
+                proposal_ids=[a["proposal_id"]],
+                ac_no=11,
+                reason="Verified separate rooms in same school",
+            )
+        self.assertEqual(res["acknowledged"], [str(a["proposal_id"])])
+        session.execute.assert_awaited_once()
+
+        session_bad = SimpleNamespace(execute=AsyncMock())
+        with patch.object(corrections, "one", AsyncMock(return_value=unresolved)), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value={
+                 str(unresolved["proposal_id"]): {"status": "village_unresolved", "village_id": None,
+                                                  "peer_ps_ids": [], "peer_proposal_ids": [],
+                                                  "current_ps_ids": []}
+             })):
+            with self.assertRaises(HTTPException) as caught:
+                await corrections.acknowledge_collision(
+                    session_bad,
+                    actor={"root_admin_id": 1, "username": "admin"},
+                    proposal_ids=[unresolved["proposal_id"]],
+                    ac_no=11,
+                    reason="Verified separate rooms in same school",
+                )
+        self.assertEqual(caught.exception.status_code, 409)
+        session_bad.execute.assert_not_awaited()
+
+    async def test_apply_one_allows_acknowledged_same_village_collision(self):
+        from contextlib import asynccontextmanager
+
+        class _Sess:
+            def __init__(self):
+                self.execute = AsyncMock()
+
+            @asynccontextmanager
+            async def begin_nested(self):
+                yield
+
+        prop = {
+            **proposal(1, "Upper Primary School", status="approved"),
+            "evidence": {"validation": {"contract": "v2"}, "collision_acknowledged": True},
+        }
+        dup_same = SimpleNamespace(
+            needs_investigation=True,
+            status="same_village_potential_duplicate",
+            blocking_message="Potential duplicate in same village",
+        )
+        sess = _Sess()
+        with patch.object(corrections, "one", AsyncMock(return_value={"ps_id": 1, "name": "SCHOOL ROOM 1"})), \
+             patch.object(corrections, "evaluate_station_name_duplicate", AsyncMock(return_value=dup_same)):
+            out = await corrections._apply_one(sess, prop)
+        self.assertTrue(out["renamed"])
+        self.assertEqual(out["name"], "Upper Primary School")
+        sess.execute.assert_awaited_once()
+
+        dup_missing = SimpleNamespace(
+            needs_investigation=True,
+            status="missing_village_association",
+            blocking_message="Village association is missing",
+        )
+        with patch.object(corrections, "one", AsyncMock(return_value={"ps_id": 1, "name": "SCHOOL ROOM 1"})), \
+             patch.object(corrections, "evaluate_station_name_duplicate", AsyncMock(return_value=dup_missing)):
+            with self.assertRaises(HTTPException) as caught:
+                await corrections._apply_one(sess, prop)
+        self.assertEqual(caught.exception.status_code, 409)
+
     async def test_list_proposals_filters_by_needs_review_including_cross_proposal_review(self):
         flagged = proposal(1, "D.A.V. College")
         clean = proposal(2, "Primary School Unique")

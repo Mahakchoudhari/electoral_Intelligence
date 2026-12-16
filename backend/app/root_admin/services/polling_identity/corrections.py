@@ -720,6 +720,77 @@ async def reject(
     return {"ac_no": ac_no, "rejected": rejected}
 
 
+async def acknowledge_collision(
+    session,
+    *,
+    actor: dict[str, Any],
+    proposal_ids: list[UUID],
+    ac_no: int,
+    reason: str,
+) -> dict[str, Any]:
+    """Allow human-verified distinct-room stations in the same village to share a school name."""
+    if not proposal_ids:
+        raise HTTPException(400, "proposal_ids required")
+    acknowledged: list[str] = []
+    for pid in proposal_ids:
+        row = await one(
+            session,
+            """
+            SELECT * FROM public.polling_identity_proposals
+            WHERE proposal_id = :pid AND ac_no = :ac FOR UPDATE
+            """,
+            pid=pid,
+            ac=ac_no,
+        )
+        if not row:
+            raise HTTPException(404, f"Proposal {pid} not found for AC {ac_no}")
+        if row["status"] not in ("draft", "approved"):
+            raise HTTPException(409, f"Proposal {pid} status is {row['status']}")
+        if row["kind"] != "normalize_station_name":
+            raise HTTPException(409, f"Proposal {pid} ({row['kind']}) is not a station name proposal")
+        prop = dict(row)
+        review = await _v2_review_for_proposal(session, prop)
+        if review and review.get("status") == "village_unresolved":
+            raise HTTPException(
+                409,
+                f"Proposal {pid} has an unresolved village; verify or link the village before acknowledging",
+            )
+        ev = dict(prop.get("evidence") or {})
+        if ev.get("conflicts_with"):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} has conflicting proposal values; resolve conflicts first",
+            )
+        prev = dict(prop.get("preview") or {})
+        ev["collision_acknowledged"] = True
+        ev["collision_acknowledged_by"] = actor_id(actor)
+        ev["manually_reviewed"] = True
+        ev["needs_review"] = False
+        prev["conflict"] = False
+        prev["requires_investigation"] = False
+        await session.execute(
+            update(P)
+            .where(P.c.proposal_id == pid)
+            .values(
+                evidence=normalize_for_jsonb(ev),
+                preview=normalize_for_jsonb(prev),
+            )
+        )
+        acknowledged.append(str(pid))
+
+    await record_admin_audit(
+        session,
+        acting_root_admin=actor,
+        action="POLLING_IDENTITY_COLLISION_ACKNOWLEDGED",
+        entity_type="polling_identity_proposals",
+        entity_id=str(ac_no),
+        previous_value=normalize_for_jsonb({"proposal_ids": [str(p) for p in proposal_ids]}),
+        updated_value=normalize_for_jsonb({"acknowledged": acknowledged}),
+        reason=reason,
+    )
+    return {"ac_no": ac_no, "acknowledged": acknowledged}
+
+
 async def _snapshot_before(session, proposal: dict[str, Any]) -> dict[str, Any]:
     kind = proposal["kind"]
     snap: dict[str, Any] = {"kind": kind}
@@ -818,11 +889,13 @@ async def _apply_one(session, proposal: dict[str, Any]) -> dict[str, Any]:
             village_resolution=ev.get("village_resolution") if isinstance(ev, dict) else None,
         )
         if dup.needs_investigation:
-            raise HTTPException(
-                409,
-                dup.blocking_message
-                or f"Station name {new_name!r} on AC {ac_no} requires manual investigation.",
-            )
+            collision_acknowledged = bool(isinstance(ev, dict) and ev.get("collision_acknowledged"))
+            if not (collision_acknowledged and dup.status == "same_village_potential_duplicate"):
+                raise HTTPException(
+                    409,
+                    dup.blocking_message
+                    or f"Station name {new_name!r} on AC {ac_no} requires manual investigation.",
+                )
         try:
             async with session.begin_nested():
                 await session.execute(

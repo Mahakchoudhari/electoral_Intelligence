@@ -769,6 +769,7 @@ export default function PollingIdentityPage() {
         const body = { ac_no: Number(ac), proposal_ids, reason: reason.trim(), confirmation: confirmation.trim() };
         if (action === "approve") await api.approveIdentityProposals(body);
         else if (action === "reject") await api.rejectIdentityProposals({ ac_no: Number(ac), proposal_ids, reason: reason.trim() });
+        else if (action === "acknowledge_collision") await api.acknowledgeProposalCollisions({ ac_no: Number(ac), proposal_ids, reason: reason.trim() });
         else if (action === "apply") await api.applyIdentityProposals(body);
         else if (action === "rollback") await api.rollbackIdentityProposals(body);
       }
@@ -778,6 +779,40 @@ export default function PollingIdentityPage() {
       await loadAcMetrics();
     } catch (err) {
       setError(err?.message || `Failed to ${action}`);
+    } finally {
+      setBusy(false);
+      setBusyAction("");
+    }
+  };
+
+  const acknowledgeCollisionGroup = async (proposalIds) => {
+    const ids = [...new Set((proposalIds || []).filter(Boolean))];
+    if (!ids.length) return;
+    if (reason.trim().length < 10) {
+      setError("Reason must be at least 10 characters.");
+      return;
+    }
+    setBusy(true);
+    setBusyAction("batch_acknowledge_collision");
+    setError("");
+    try {
+      for (let i = 0; i < ids.length; i += BATCH_MAX) {
+        await api.acknowledgeProposalCollisions({
+          ac_no: Number(ac),
+          proposal_ids: ids.slice(i, i + BATCH_MAX),
+          reason: reason.trim(),
+        });
+      }
+      pushToast(`Allowed shared school name for ${ids.length} room(s)`);
+      setSelected((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      await loadProposals();
+      await loadAcMetrics();
+    } catch (err) {
+      setError(err?.message || "Failed to allow shared school name");
     } finally {
       setBusy(false);
       setBusyAction("");
@@ -1238,6 +1273,14 @@ export default function PollingIdentityPage() {
           onApproveScoped={approveScopedBulk}
           onApplyScoped={triggerAcApplyJob}
           onBatch={runBatch}
+          onAcknowledgeGroup={acknowledgeCollisionGroup}
+          onSelectGroup={(ids) =>
+            setSelected((prev) => {
+              const next = new Set(prev);
+              ids.forEach((id) => next.add(id));
+              return next;
+            })
+          }
           onRetryAi={retryProposalAi}
           onEdit={editProposal}
           aiEnabled={Boolean(identityConfig?.ai?.enabled)}
@@ -1685,6 +1728,8 @@ function ReviewWorkspace({
   onApproveScoped,
   onApplyScoped,
   onBatch,
+  onAcknowledgeGroup,
+  onSelectGroup,
   onRetryAi,
   onEdit,
   aiEnabled,
@@ -1721,6 +1766,9 @@ function ReviewWorkspace({
         <p className="ra-scope-callout" role="status">
           <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
           {scopeSummary.unique_polling_stations ?? "—"} stations · {scopeSummary.unique_booths ?? "—"} booths
+          {(scopeSummary.blocked_by_cross_proposal_review ?? 0) > 0
+            ? ` · ${scopeSummary.blocked_by_cross_proposal_review} blocked by collision/village review`
+            : ""}
         </p>
       ) : null}
       {jobScopedEmpty ? (
@@ -1959,14 +2007,48 @@ function ReviewWorkspace({
               ) : null}
               {focused.cross_proposal_review ? (
                 <div className="ra-alert ra-alert-warning">
-                  {focused.cross_proposal_review.status === "village_unresolved"
-                    ? "Village relationship is unresolved. Verify the source village before approving this station name."
-                    : `Proposed station name also matches station ID(s) ${[
-                        ...new Set([
-                          ...(focused.cross_proposal_review.peer_ps_ids || []),
-                          ...(focused.cross_proposal_review.current_ps_ids || []),
-                        ]),
-                      ].join(", ")}. Check original rooms and site evidence; stations stay separate.`}
+                  <div>
+                    {focused.cross_proposal_review.status === "village_unresolved"
+                      ? "Village relationship is unresolved. Verify the source village before approving this station name."
+                      : `Proposed station name also matches station ID(s) ${[
+                          ...new Set([
+                            ...(focused.cross_proposal_review.peer_ps_ids || []),
+                            ...(focused.cross_proposal_review.current_ps_ids || []),
+                          ]),
+                        ].join(", ")}. Check original rooms and site evidence; stations stay separate.`}
+                  </div>
+                  {!isHistory && focused.cross_proposal_review.status !== "village_unresolved" ? (
+                    <div className="ra-action-row" style={{ marginTop: 8 }}>
+                      {(() => {
+                        const groupIds = [
+                          focused.proposal_id,
+                          ...(focused.cross_proposal_review.peer_proposal_ids || []),
+                        ];
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              className="ra-btn ra-btn-sm"
+                              disabled={busy}
+                              onClick={() => onSelectGroup(groupIds)}
+                            >
+                              Select school group ({groupIds.length})
+                            </button>
+                            <button
+                              type="button"
+                              className="ra-btn ra-btn-sm ra-btn-primary"
+                              disabled={busy}
+                              onClick={() => onAcknowledgeGroup(groupIds)}
+                            >
+                              {busyAction === "batch_acknowledge_collision"
+                                ? "Saving…"
+                                : `Allow shared school name (${groupIds.length})`}
+                            </button>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <details className="pi-tech-details">
@@ -1996,6 +2078,14 @@ function ReviewWorkspace({
                   <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
                     {batchBusyLabel("apply", busyAction)}
                   </button>
+                  <button
+                    type="button"
+                    className="ra-btn"
+                    disabled={busy || !selectedCount}
+                    onClick={() => onBatch("acknowledge_collision")}
+                  >
+                    Allow shared name
+                  </button>
                   <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
                     Reject selected
                   </button>
@@ -2016,8 +2106,14 @@ function ReviewWorkspace({
                 <button
                   type="button"
                   className="ra-btn"
-                  disabled={step4ApplyGuard || statusFilter !== "draft"}
-                  title={statusFilter !== "draft" ? 'Set status filter to "draft"' : undefined}
+                  disabled={step4ApplyGuard || statusFilter !== "draft" || eligibleBulkCount === 0}
+                  title={
+                    statusFilter !== "draft"
+                      ? 'Set status filter to "draft"'
+                      : eligibleBulkCount === 0
+                        ? "No clear drafts left; check the Needs review tab"
+                        : undefined
+                  }
                   onClick={onApproveScoped}
                 >
                   Approve scoped ({eligibleBulkCount ?? "…"})

@@ -67,17 +67,23 @@ def _v2_proposal_review_map(
         pid = int(prop["ps_id"])
         vid = verified_by_ps.get(pid)
         key = match_key(name)
-        prepared.append((prop, pid, vid, key))
+        acknowledged = bool(
+            prop.get("collision_acknowledged")
+            or (isinstance(ev, dict) and ev.get("collision_acknowledged"))
+        )
+        prepared.append((prop, pid, vid, key, acknowledged))
         if vid is not None and key:
             grouped.setdefault((vid, key), []).append(prop)
 
     result: dict[str, dict[str, Any]] = {}
-    for prop, ps_id, vid, key in prepared:
+    for prop, ps_id, vid, key, acknowledged in prepared:
         proposal_id = str(prop["proposal_id"])
         if vid is None:
             result[proposal_id] = {"status": "village_unresolved", "village_id": None,
                                    "normalized_name": key, "peer_ps_ids": [],
                                    "peer_proposal_ids": [], "current_ps_ids": []}
+            continue
+        if acknowledged:
             continue
         peers = [peer for peer in grouped.get((vid, key), [])
                  if int(peer["ps_id"]) != ps_id]
@@ -121,7 +127,8 @@ async def load_v2_proposal_review(
         "WHERE ps.ac_no=:ac" + scope, **params)
     proposals = await rows(session,
         "SELECT p.proposal_id,p.ps_id,p.kind,p.preview, "
-        "p.evidence->'validation'->>'contract' AS contract "
+        "p.evidence->'validation'->>'contract' AS contract, "
+        "(p.evidence->'collision_acknowledged' = 'true'::jsonb) AS collision_acknowledged "
         "FROM public.polling_identity_proposals p "
         "LEFT JOIN public.polling_stations ps ON ps.ps_id=p.ps_id AND ps.ac_no=p.ac_no "
         "WHERE p.ac_no=:ac AND p.kind='normalize_station_name' "

@@ -56,7 +56,7 @@ ALLOWED_EXCEPTION_TYPES = EXCEPTION_TYPES
 
 # Transparent per-1M-token USD estimates (advisory only; null if model unknown).
 _PRICING_PER_1M: dict[str, tuple[float, float]] = {
-    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.5-flash": (0.15, 0.60),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-2.5-flash": (0.15, 0.60),

@@ -622,6 +622,24 @@ async def reject_proposals(
     return result
 
 
+@router.post("/proposals/acknowledge-collision")
+async def acknowledge_proposal_collisions(
+    body: RejectRequest,
+    actor=Depends(require_root_admin),
+    session: AsyncSession = Depends(get_database_session),
+) -> dict[str, Any]:
+    await ensure_schema(session)
+    result = await corrections.acknowledge_collision(
+        session,
+        actor=actor,
+        proposal_ids=body.proposal_ids,
+        ac_no=body.ac_no,
+        reason=body.reason,
+    )
+    await session.commit()
+    return result
+
+
 @router.post("/proposals/revalidate-rejected")
 async def revalidate_rejected_proposals_endpoint(
     body: RevalidateRejectedRequest,

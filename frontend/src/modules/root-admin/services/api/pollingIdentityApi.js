@@ -32,6 +32,8 @@ export const retryIdentityProposalAi = (id, body = {}) =>
   post(`/proposals/${encodeURIComponent(id)}/retry-ai`, body);
 export const approveIdentityProposals = (body) => post("/proposals/approve", body);
 export const rejectIdentityProposals = (body) => post("/proposals/reject", body);
+export const acknowledgeProposalCollisions = (body) =>
+  post("/proposals/acknowledge-collision", body);
 export const applyIdentityProposals = (body) => post("/proposals/apply", body);
 /** One worker job — approve (optional) + apply every matching proposal for an AC (no client pagination). */
 export const triggerApplyAc = (body) => post("/proposals/apply-ac", body);

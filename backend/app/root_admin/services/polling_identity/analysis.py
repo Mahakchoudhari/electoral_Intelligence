@@ -373,8 +373,34 @@ async def count_scope_eligible(
         )
         or 0
     )
+    blocked_cross_review = 0
+    if status in ("draft", "approved") and kind in (None, "normalize_station_name"):
+        from .duplicate_validation import load_v2_proposal_review
+
+        in_scope_sn = await rows(
+            session,
+            f"""
+            SELECT proposal_id, evidence
+            FROM public.polling_identity_proposals
+            WHERE {where} AND kind = 'normalize_station_name'
+            """,
+            **params,
+        )
+        has_v2_sn = any(
+            isinstance((r.get("evidence") or {}).get("validation"), dict)
+            and (r.get("evidence") or {}).get("validation", {}).get("contract") == "v2"
+            for r in in_scope_sn
+        )
+        if has_v2_sn:
+            review_map = await load_v2_proposal_review(session, ac_no=ac_no)
+            blocked_cross_review = sum(
+                1 for r in in_scope_sn if str(r["proposal_id"]) in review_map
+            )
+            eligible = max(0, eligible - blocked_cross_review)
+
     return {
         "eligible_count": eligible,
+        "blocked_by_cross_proposal_review": blocked_cross_review,
         "row_count": row_total,
         "unique_polling_stations": unique_ps,
         "unique_booths": unique_booth,
