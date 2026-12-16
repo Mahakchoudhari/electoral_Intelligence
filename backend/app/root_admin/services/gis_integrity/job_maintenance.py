@@ -210,9 +210,19 @@ async def queue_ops_snapshot(
         "stale_running_identity_jobs": [serialize(r) for r in stale_identity],
         "queued_waiting_sample": [serialize(r) for r in waiting],
         "recent_failed_gis_jobs": [serialize(r) for r in recent_failures],
-        "active_polling_identity_jobs": [serialize(r) for r in active_identity],
+        "active_polling_identity_jobs": [_public_active_identity(r) for r in active_identity],
         "active_gis_jobs": [serialize(r) for r in active_gis],
     }
+
+
+def _public_active_identity(row: dict[str, Any]) -> dict[str, Any]:
+    """Strip large per-record AI checkpoints from worker-status snapshots."""
+    data = serialize(dict(row))
+    payload = dict(data.get("payload") or {})
+    checkpoints = payload.pop("ai_checkpoints", {})
+    data["payload"] = payload
+    data["checkpoint_records"] = len(checkpoints) if isinstance(checkpoints, dict) else 0
+    return data
 
 
 def classify_stale_job(row: dict[str, Any]) -> str:

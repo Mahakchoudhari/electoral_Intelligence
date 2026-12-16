@@ -25,6 +25,7 @@ from .proposal_identity import (
     proposed_before_value,
 )
 from .script_repair import proposal_blocks_bulk_apply
+from .json_normalize import JsonNormalizationError, normalize_for_jsonb
 from .common import (
     CONFIRM_APPLY,
     CONFIRM_ROLLBACK,
@@ -364,8 +365,11 @@ async def insert_draft_proposal(
 ) -> dict[str, Any] | None:
     if kind not in PROPOSAL_KINDS:
         raise ValueError(f"unsupported kind {kind}")
-    preview = preview or {}
-    evidence = dict(evidence or {})
+    try:
+        preview = normalize_for_jsonb(preview or {})
+        evidence = normalize_for_jsonb(dict(evidence or {}))
+    except JsonNormalizationError as exc:
+        raise ValueError(f"proposal JSON payload invalid (kind={kind!r}): {exc}") from exc
 
     if await correction_already_satisfied(
         session, kind=kind, ps_id=ps_id, booth_id=booth_id, village_id=village_id, preview=preview

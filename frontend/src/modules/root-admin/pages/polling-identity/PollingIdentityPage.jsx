@@ -67,7 +67,7 @@ export default function PollingIdentityPage() {
   const [error, setError] = useState("");
 
   const [aiMode, setAiMode] = useState("adaptive_ai");
-  const [batchSize, setBatchSize] = useState(20);
+  const [batchSize, setBatchSize] = useState(10);
   const [provider, setProvider] = useState("openai");
   const [model, setModel] = useState("");
   const [costLimit, setCostLimit] = useState(0.5);
@@ -87,6 +87,12 @@ export default function PollingIdentityPage() {
   const [identityConfig, setIdentityConfig] = useState(null);
   const [applyJobTrack, setApplyJobTrack] = useState(null);
   const trackedApplyJobIdRef = useRef(null);
+  const activeAcRef = useRef(ac);
+  const initializedJobFilterAcRef = useRef(null);
+
+  useEffect(() => {
+    activeAcRef.current = ac;
+  }, [ac]);
 
   const step4BulkInFlight = busy && isStep4BulkAction(busyAction);
   const step4ApplyGuard = step4BulkInFlight || Boolean(applyJobTrack);
@@ -163,15 +169,17 @@ export default function PollingIdentityPage() {
       setAcMetrics(null);
       return;
     }
+    const reqAc = ac;
     setLoadingMetrics(true);
     try {
-      const acNo = Number(ac);
+      const acNo = Number(reqAc);
       const [draft, approved, applied, breakdown] = await Promise.all([
         api.getProposalScopeSummary({ ac_no: acNo, status: "draft" }),
         api.getProposalScopeSummary({ ac_no: acNo, status: "approved" }),
         api.getProposalScopeSummary({ ac_no: acNo, status: "applied" }),
         api.getProposalBreakdown(acNo),
       ]);
+      if (activeAcRef.current !== reqAc) return;
       const conflicts = breakdown?.field_conflicts_among_active?.length || 0;
       const byKind = breakdown?.by_kind || {};
       const informational =
@@ -183,10 +191,16 @@ export default function PollingIdentityPage() {
         needsInvestigation: conflicts + informational,
         latestScanJobId: draft.latest_completed_scan_job_id,
       });
+      if (initializedJobFilterAcRef.current !== reqAc) {
+        initializedJobFilterAcRef.current = reqAc;
+        if (draft.latest_completed_scan_job_id) {
+          setJobFilter(draft.latest_completed_scan_job_id);
+        }
+      }
     } catch {
-      setAcMetrics(null);
+      if (activeAcRef.current === reqAc) setAcMetrics(null);
     } finally {
-      setLoadingMetrics(false);
+      if (activeAcRef.current === reqAc) setLoadingMetrics(false);
     }
   }, [ac]);
 
@@ -196,18 +210,22 @@ export default function PollingIdentityPage() {
         setJobs([]);
         return;
       }
+      const reqAc = ac;
       if (!silent) setLoadingJobs(true);
       try {
         const j = await api.listIdentityJobs({
-          ac_no: ac,
+          ac_no: reqAc,
           limit: 25,
           summary: !fullDetail,
         });
+        if (activeAcRef.current !== reqAc) return;
         setJobs(j.items || []);
       } catch (err) {
-        if (!silent) setError(err?.message || "Failed to load jobs");
+        if (activeAcRef.current === reqAc && !silent) {
+          setError(err?.message || "Failed to load jobs");
+        }
       } finally {
-        if (!silent) setLoadingJobs(false);
+        if (activeAcRef.current === reqAc && !silent) setLoadingJobs(false);
       }
     },
     [ac]
@@ -275,16 +293,6 @@ export default function PollingIdentityPage() {
   }, [ac, activeTab, loadJobs, loadProposals]);
 
   useEffect(() => {
-    if (!ac) return;
-    api
-      .getProposalScopeSummary({ ac_no: Number(ac), status: "draft" })
-      .then((scope) => {
-        if (scope?.latest_completed_scan_job_id) setJobFilter(scope.latest_completed_scan_job_id);
-      })
-      .catch(() => {});
-  }, [ac]);
-
-  useEffect(() => {
     if (activeTab === "history" && statusFilter === "draft") {
       setStatusFilter("applied");
       setPage(1);
@@ -303,6 +311,8 @@ export default function PollingIdentityPage() {
     setPage(1);
     setSelected(new Set());
     setFocusedProposalId(null);
+    setJobFilter("");
+    initializedJobFilterAcRef.current = null;
     trackedApplyJobIdRef.current = null;
     setApplyJobTrack(null);
     if (!ac) setActiveTab("overview");
@@ -384,19 +394,39 @@ export default function PollingIdentityPage() {
   useEffect(() => {
     if (!ac) return undefined;
     let stopped = false;
-    const pollWorkerStatus = () =>
-      getWorkersStatus({ ac_no: Number(ac) })
+    let inFlight = false;
+    let sawActive = hasActiveJobs;
+    let activeController = null;
+    const reqAc = ac;
+    const pollWorkerStatus = () => {
+      if (stopped || inFlight) return;
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      getWorkersStatus({ ac_no: Number(reqAc) }, { signal: controller.signal })
         .then((ws) => {
-          if (stopped || !ws) return;
+          if (stopped || activeAcRef.current !== reqAc || !ws) return;
           setWorkerOnline((ws.workers || []).some(isWorkerHealthy));
           const active = ws.active_polling_identity_jobs;
           if (active?.length) {
+            sawActive = true;
             setJobs((prev) => mergeJobLists(prev, active));
+          } else if (sawActive) {
+            sawActive = false;
+            if (!streamHealthy) {
+              loadJobs({ fullDetail: activeTab === "jobs", silent: true });
+              loadAcMetrics();
+            }
           }
         })
-        .catch(() => {
-          if (!stopped) setWorkerOnline(false);
+        .catch((err) => {
+          if (!stopped && err?.name !== "AbortError") setWorkerOnline(false);
+        })
+        .finally(() => {
+          if (activeController === controller) activeController = null;
+          inFlight = false;
         });
+    };
     pollWorkerStatus();
     const intervalMs =
       hasActiveJobs && (activeTab === "jobs" || activeTab === "overview")
@@ -410,28 +440,9 @@ export default function PollingIdentityPage() {
     return () => {
       stopped = true;
       clearInterval(id);
+      if (activeController) activeController.abort();
     };
-  }, [ac, streamHealthy, hasActiveJobs, activeTab]);
-
-  useEffect(() => {
-    if (!ac || streamHealthy || !hasActiveJobs) return undefined;
-    if (activeTab !== "jobs" && activeTab !== "overview") return undefined;
-    let stopped = false;
-    const pollJobs = () =>
-      api
-        .listIdentityJobs({ ac_no: ac, limit: 25, summary: false, active_only: true })
-        .then((j) => {
-          if (stopped || !j?.items?.length) return;
-          setJobs((prev) => mergeJobLists(prev, j.items));
-        })
-        .catch(() => {});
-    pollJobs();
-    const id = window.setInterval(pollJobs, 5000);
-    return () => {
-      stopped = true;
-      clearInterval(id);
-    };
-  }, [ac, streamHealthy, hasActiveJobs, activeTab]);
+  }, [ac, streamHealthy, hasActiveJobs, activeTab, loadJobs, loadAcMetrics]);
 
   useEffect(() => {
     if (!applyJobTrack?.jobId) return undefined;

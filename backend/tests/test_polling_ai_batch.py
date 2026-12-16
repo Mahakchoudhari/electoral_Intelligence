@@ -369,3 +369,179 @@ class ProviderHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.generate_structured.await_count, 1)
         self.assertNotIn("fake-one", str(factory.diagnostics()))
         await factory.close()
+
+    def test_worker_status_strips_ai_checkpoints_from_active_identity_jobs(self):
+        from app.root_admin.services.gis_integrity.job_maintenance import _public_active_identity
+
+        raw = {
+            "job_id": "f2e500b0-6285-40fe-a510-4ef3d7d0ddd9",
+            "ac_no": 5,
+            "status": "running",
+            "progress": 23,
+            "payload": {
+                "processed_records": 90,
+                "proposals_drafted": 64,
+                "total_records": 502,
+                "ai_metrics": {"tokens": 41559, "api_requests": 8},
+                "ai_checkpoints": {"5:1": {"key": "k1", "result": {"foo": "bar"}}, "5:2": {"key": "k2"}},
+            },
+        }
+        cleaned = _public_active_identity(raw)
+        self.assertNotIn("ai_checkpoints", cleaned["payload"])
+        self.assertEqual(cleaned["payload"]["processed_records"], 90)
+        self.assertEqual(cleaned["payload"]["proposals_drafted"], 64)
+        self.assertEqual(cleaned["payload"]["ai_metrics"]["tokens"], 41559)
+        self.assertEqual(cleaned["checkpoint_records"], 2)
+
+    async def test_job_runner_executes_ai_batches_concurrently_and_persists_per_wave(self):
+        import contextlib
+        import os
+        from uuid import uuid4
+        from app.root_admin.services.polling_identity import job_runner
+
+        stations = [
+            {
+                "ac_no": 5,
+                "ps_id": i + 1,
+                "station_name": f"PRIMARY SCHOOL {i + 1}",
+                "village_id": 100 + i,
+                "booth_count": 1,
+                "sample_booth_name": None,
+            }
+            for i in range(6)
+        ]
+
+        class _Session:
+            def __init__(self, state_updates, job_row):
+                self._state_updates = state_updates
+                self._job_row = job_row
+
+            async def scalar(self, stmt, params=None):
+                sql = str(stmt)
+                if "SELECT count(*) FROM public.polling_stations" in sql:
+                    return len(stations)
+                if "SELECT count(*) FROM public.polling_identity_proposals" in sql:
+                    return len(stations)
+                return 0
+
+            async def execute(self, stmt, params=None):
+                sql = str(stmt)
+                if "UPDATE public.polling_identity_jobs" in sql and params and "state" in params:
+                    patch_state = json.loads(params["state"])
+                    self._job_row["payload"] = {**self._job_row["payload"], **patch_state}
+                    if "prog" in params:
+                        self._job_row["progress"] = params["prog"]
+                        self._job_row["phase"] = params["phase"]
+                    if "processed_records" in patch_state:
+                        self._state_updates.append(
+                            (params.get("prog"), patch_state["processed_records"], dict(patch_state.get("ai_cursor") or {}))
+                        )
+                return SimpleNamespace(rowcount=1)
+
+        job_id = uuid4()
+        lease_id = uuid4()
+        job_row = {
+            "job_id": job_id,
+            "lease_id": lease_id,
+            "fencing_token": 1,
+            "ac_no": 5,
+            "scope_type": "ac",
+            "ai_mode": "full_ai",
+            "requested_by": 1,
+            "attempt": 1,
+            "max_attempts": 3,
+            "payload": {
+                "processing_mode": "adaptive_ai",
+                "batch_size": 1,
+                "max_cost_usd": 0.5,
+                "max_tokens": 100000,
+                "ai_provider": "openai",
+                "ai_model": "gpt-6-luna",
+            },
+        }
+        state_updates = []
+
+        class _Runtime:
+            @contextlib.asynccontextmanager
+            async def transaction(self):
+                yield _Session(state_updates, job_row)
+
+        class _Queue:
+            def __init__(self):
+                self.completed = None
+
+            async def heartbeat(self, *args, **kwargs):
+                return True
+
+            async def report_progress(self, *args, **kwargs):
+                return None
+
+            async def complete(self, session, *, result, **kwargs):
+                self.completed = result
+                return True
+
+            async def defer(self, *args, **kwargs):
+                return None
+
+            async def fail_or_retry(self, *args, **kwargs):
+                return "failed"
+
+        async def fake_rows(session, sql, **params):
+            if "FROM public.polling_stations WHERE ac_no=:ac AND ps_id>:after" in sql:
+                after = int(params["after"])
+                return [{"ps_id": s["ps_id"]} for s in stations if s["ps_id"] > after][: int(params["limit"])]
+            if "FROM public.villages" in sql:
+                return [{"village_id": 100 + i, "name": f"VILLAGE {i + 1}"} for i in range(6)]
+            return []
+
+        async def fake_one(session, sql, **params):
+            if "FROM public.polling_identity_jobs" in sql:
+                return {"job_id": job_id}
+            return None
+
+        async def fake_scan_ac(session, *, ac_no, include_all=False, after_ps_id=0, page_size=100):
+            return [s for s in stations if s["ps_id"] > after_ps_id][:page_size]
+
+        async def fake_draft(session, *, job_id, finding, output, created_by, provider, model, village_catalog=None):
+            return [{"proposal_id": f"prop-{finding['ps_id']}"}]
+
+        factory = AiProviderFactory(replace(AiConfig.from_env(), enabled=True, default_provider="openai", fallback_enabled=False, max_concurrency=3))
+        active_calls = 0
+        peak_concurrency = 0
+        adapter = AsyncMock()
+
+        async def generate(system, user, **kwargs):
+            nonlocal active_calls, peak_concurrency
+            active_calls += 1
+            peak_concurrency = max(peak_concurrency, active_calls)
+            await asyncio.sleep(0.03)
+            active_calls -= 1
+            recs = json.loads(user)["records"]
+            return AiCallResult(
+                provider="openai",
+                model="gpt-6-luna",
+                ok=True,
+                status_code=200,
+                parsed=IdentityBatchOutput.model_validate({"results": [result(r["record_id"]) for r in recs]}),
+                prompt_tokens=500,
+                completion_tokens=400,
+                total_tokens=900,
+                estimated_cost_usd=0.0005,
+            )
+
+        adapter.generate_structured.side_effect = generate
+        queue = _Queue()
+        with patch.dict(os.environ, {"OPENAI_API_KEYS": "sk-test", "OPENAI_API_KEY": ""}), \
+                patch.object(factory, "create", return_value=adapter), \
+                patch.object(job_runner, "rows", side_effect=fake_rows), \
+                patch.object(job_runner, "one", side_effect=fake_one), \
+                patch.object(job_runner, "scan_ac", side_effect=fake_scan_ac), \
+                patch.object(job_runner, "draft_ai_proposals", side_effect=fake_draft):
+            await job_runner.execute_claimed_job(_Runtime(), job_row, queue=queue, ai_factory=factory)
+
+        self.assertGreaterEqual(peak_concurrency, 2)
+        self.assertEqual([u[1] for u in state_updates], [3, 6])
+        self.assertEqual(queue.completed["processed_records"], 6)
+        self.assertEqual(queue.completed["proposals_drafted"], 6)
+        self.assertEqual(state_updates[-1][2], {"5": 6})
+        await factory.close()

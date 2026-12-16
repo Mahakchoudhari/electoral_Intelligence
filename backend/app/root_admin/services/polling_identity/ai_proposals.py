@@ -92,9 +92,20 @@ async def draft_ai_proposals(session, *, job_id, finding, output, created_by, pr
                 "village_name": target["name"], "match_method": "exact_normalized"}, locality.confidence,
                 village_id=target["village_id"], review=locality.confidence < .85)
         elif len(matches) != 1 or matches[0]["village_id"] != finding.get("village_id"):
-            await add("investigate_village_conflict", {"original_value": finding.get("village_name"),
-                "proposed_value": locality.value, "requires_investigation": True,
-                "candidate_villages": matches}, locality.confidence, review=True)
+            await add(
+                "investigate_village_conflict",
+                {
+                    "original_value": finding.get("village_name"),
+                    "proposed_value": locality.value,
+                    "requires_investigation": True,
+                    "candidate_villages": [
+                        {"village_id": int(v["village_id"]), "name": str(v["name"])}
+                        for v in matches
+                    ],
+                },
+                locality.confidence,
+                review=True,
+            )
 
     if any(getattr(output, field).action == "remove" for field in ("station_name", "booth_name", "locality_name")) or (
         not proposals and evidence["needs_review"]):
