@@ -17,9 +17,16 @@ logger = logging.getLogger("electoral_intelligence.polling_identity_ai_batch")
 
 
 class ProviderPaused(RuntimeError):
-    def __init__(self, delay: float):
-        super().__init__("AI providers unavailable; scan paused with saved progress")
+    def __init__(self, delay: float, *, reason: str = "rate_limited", phase: str | None = None):
+        msg = (
+            "AI provider rate limited; scan paused with saved progress"
+            if reason == "rate_limited"
+            else "AI provider temporarily unavailable/timed out; scan paused with saved progress"
+        )
+        super().__init__(msg)
         self.delay = max(1, min(86400, delay))
+        self.reason = reason
+        self.phase = phase
 
 
 class BudgetExceeded(RuntimeError):
@@ -32,7 +39,7 @@ class BatchInterpreter:
     def __init__(self, factory, *, provider=None, model=None, batch_size=correction_defaults.MAX_BATCH_SIZE,
                  max_tokens=correction_defaults.MAX_TOKENS, max_cost_usd=correction_defaults.MAX_COST_USD,
                  deadline_seconds=correction_defaults.DEADLINE_SECONDS, cache=None,
-                 job_id: UUID | str | None = None):
+                 job_id: UUID | str | None = None, request_timeout_seconds: float | None = None):
         self.factory, self.provider, self.model = factory, provider, model
         self.job_id = str(job_id) if job_id is not None else None
         self._api_batch_seq = 0
@@ -43,6 +50,12 @@ class BatchInterpreter:
         self.batch_size = max(1, min(50, batch_size))
         self.max_tokens, self.max_cost = max_tokens, max_cost_usd
         self.deadline = time.monotonic() + deadline_seconds
+        base_timeout = float(getattr(factory.config, "timeout_seconds", 25.0) or 25.0)
+        self.request_timeout_seconds = float(
+            request_timeout_seconds
+            if request_timeout_seconds is not None
+            else max(base_timeout, float(correction_defaults.BATCH_TIMEOUT_SECONDS))
+        )
         self.cache = cache if cache is not None else OrderedDict()
         self.metrics = {"api_requests": 0, "tokens": 0, "estimated_cost_usd": 0.0,
                         "cache_hits": 0, "schema_failures": 0, "failed_records": 0,
@@ -66,13 +79,26 @@ class BatchInterpreter:
         price = estimate_cost_usd(model, input_tokens, output_tokens)
         if price is None:
             raise BudgetExceeded("Model has no configured cost estimate; cannot enforce spending limit")
-        if self.metrics["reserved_tokens"] + input_tokens + output_tokens > self.max_tokens:
+        req_tokens = int(input_tokens) + int(output_tokens)
+        if self.metrics["tokens"] + self.metrics["reserved_tokens"] + req_tokens > self.max_tokens:
             raise BudgetExceeded("Job token limit reached")
-        if self.metrics["reserved_cost_usd"] + price > self.max_cost:
+        if self.metrics["estimated_cost_usd"] + self.metrics["reserved_cost_usd"] + price > self.max_cost:
             raise BudgetExceeded("Job spending budget limit reached")
-        self.metrics["reserved_tokens"] += input_tokens + output_tokens
-        self.metrics["reserved_cost_usd"] += price
+        self.metrics["reserved_tokens"] += req_tokens
+        self.metrics["reserved_cost_usd"] = round(self.metrics["reserved_cost_usd"] + price, 6)
         self.metrics["provider_requests"] += 1
+        if self.persist_usage:
+            await self.persist_usage(self.metrics)
+        return {"tokens": req_tokens, "cost_usd": price}
+
+    async def release_reservation(self, reservation):
+        if not reservation:
+            return
+        self.metrics["reserved_tokens"] = max(0, int(self.metrics["reserved_tokens"]) - int(reservation.get("tokens") or 0))
+        self.metrics["reserved_cost_usd"] = max(
+            0.0,
+            round(float(self.metrics["reserved_cost_usd"]) - float(reservation.get("cost_usd") or 0.0), 6),
+        )
         if self.persist_usage:
             await self.persist_usage(self.metrics)
 
@@ -110,11 +136,11 @@ class BatchInterpreter:
         if not missing:
             return results
         prompt = user_prompt(missing, verification=verification)
-        output_limit = min(16000, 600 * len(missing))
-        reservation = (len(SYSTEM_PROMPT) + len(prompt) + 1)//2 + output_limit
-        if self.metrics["tokens"] + reservation > self.max_tokens:
+        output_limit = min(8192, 400 * len(missing) + 200)
+        reservation = (len(SYSTEM_PROMPT) + len(prompt) + 1) // 2 + output_limit
+        if self.metrics["tokens"] + self.metrics["reserved_tokens"] + reservation > self.max_tokens:
             raise BudgetExceeded("Job token limit reached")
-        if self.metrics["estimated_cost_usd"] >= self.max_cost:
+        if self.metrics["estimated_cost_usd"] + self.metrics["reserved_cost_usd"] >= self.max_cost:
             raise BudgetExceeded("Job spending budget limit reached")
         if len(prompt) > self.factory.config.max_prompt_chars:
             if len(findings) == 1:
@@ -147,11 +173,15 @@ class BatchInterpreter:
         self._api_batch_seq += 1
         batch_number = self._api_batch_seq
         started = time.monotonic()
+        remaining = max(5.0, self.deadline - started)
+        effective_timeout = min(self.request_timeout_seconds, remaining)
         call = asyncio.create_task(self.factory.invoke_with_retry(SYSTEM_PROMPT, prompt,
             provider=self.provider, model=self.model, response_model=IdentityBatchOutput,
             max_output_tokens=output_limit, max_retries=correction_defaults.MAX_TRANSIENT_RETRIES,
+            timeout_seconds=effective_timeout,
             allow_fallback=self.max_cost > 0,
-            request_guard=self.reserve_request))
+            request_guard=self.reserve_request,
+            release_guard=self.release_reservation))
         try:
             while not call.done():
                 cancel_check()
@@ -173,7 +203,8 @@ class BatchInterpreter:
         self.metrics["estimated_cost_usd"] += response.estimated_cost_usd or 0
         if not response.ok:
             retry_reason = (response.error or "")[:200] or f"http_{response.status_code or 'error'}"
-            schema_status = "schema_rejected" if "schema" in retry_reason.lower() else "provider_error"
+            failure_kind = getattr(response, "failure_kind", None)
+            schema_status = "schema_rejected" if "schema" in retry_reason.lower() else (failure_kind or "provider_error")
             self._log_batch(
                 batch_number=batch_number,
                 actual_batch_size=len(missing),
@@ -183,14 +214,59 @@ class BatchInterpreter:
                 duration_ms=duration_ms,
                 input_tokens=response.prompt_tokens or 0,
                 output_tokens=response.completion_tokens or 0,
+                actual_tokens=response.total_tokens or 0,
+                reserved_tokens=reservation,
+                retry_count=getattr(response, "retry_count", 0),
+                backoff_seconds=getattr(response, "backoff_seconds", 0.0),
+                completion_status=getattr(response, "completion_status", None) or "error",
+                http_status=response.status_code,
+                exception_type=getattr(response, "exception_type", None),
+                failure_kind=failure_kind,
                 verification=verification,
                 provider=response.provider,
                 model=response.model,
                 status_code=response.status_code,
                 retryable=response.retryable,
             )
-            if response.retryable or response.status_code == 429:
-                raise ProviderPaused(response.retry_after_seconds or 60)
+            if response.status_code == 429 or failure_kind in ("rate_limit", "quota_exhausted"):
+                raise ProviderPaused(
+                    response.retry_after_seconds or 60,
+                    reason="rate_limited",
+                    phase="Rate limited — waiting to resume",
+                )
+            if response.retryable:
+                if len(findings) > 1:
+                    self._log_batch(
+                        batch_number=batch_number,
+                        actual_batch_size=len(missing),
+                        response_record_count=0,
+                        schema_validation_status="split",
+                        retry_reason=failure_kind or "transient_split",
+                        duration_ms=duration_ms,
+                        input_tokens=response.prompt_tokens or 0,
+                        output_tokens=response.completion_tokens or 0,
+                        actual_tokens=response.total_tokens or 0,
+                        reserved_tokens=reservation,
+                        retry_count=getattr(response, "retry_count", 0),
+                        backoff_seconds=getattr(response, "backoff_seconds", 0.0),
+                        completion_status=getattr(response, "completion_status", None) or "split",
+                        http_status=response.status_code,
+                        exception_type=getattr(response, "exception_type", None),
+                        failure_kind=failure_kind,
+                        verification=verification,
+                    )
+                    return await self._split(findings, cancel_check, verification)
+                pause_reason = failure_kind or "provider_unavailable"
+                pause_phase = (
+                    "Provider timeout — waiting to resume"
+                    if "timeout" in pause_reason
+                    else "Provider error — waiting to resume"
+                )
+                raise ProviderPaused(
+                    response.retry_after_seconds or 30,
+                    reason=pause_reason,
+                    phase=pause_phase,
+                )
             if "schema" not in (response.error or "").lower():
                 self.metrics["failed_records"] += len(missing)
                 return results
@@ -208,6 +284,13 @@ class BatchInterpreter:
                     duration_ms=duration_ms,
                     input_tokens=response.prompt_tokens or 0,
                     output_tokens=response.completion_tokens or 0,
+                    actual_tokens=response.total_tokens or 0,
+                    reserved_tokens=reservation,
+                    retry_count=getattr(response, "retry_count", 0),
+                    backoff_seconds=getattr(response, "backoff_seconds", 0.0),
+                    completion_status=getattr(response, "completion_status", None) or "completed",
+                    http_status=response.status_code or 200,
+                    exception_type=None,
                     verification=verification,
                     provider=response.provider,
                     model=response.model,

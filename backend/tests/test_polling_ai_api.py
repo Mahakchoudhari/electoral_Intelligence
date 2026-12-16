@@ -44,7 +44,7 @@ class ApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(submitted["ai_provider"], "openai")
         self.assertEqual(submitted["ai_model"], "gpt-6-luna")
         self.assertEqual(submitted["payload"]["processing_mode"], "adaptive_ai")
-        self.assertEqual(submitted["payload"]["batch_size"], 20)
+        self.assertEqual(submitted["payload"]["batch_size"], 10)
         self.assertEqual(submitted["payload"]["max_cost_usd"], 0.5)
         config = await self.client.get("/polling-identity/config")
         self.assertEqual(config.json()["correction_defaults"]["max_cost_usd"], 0.5)

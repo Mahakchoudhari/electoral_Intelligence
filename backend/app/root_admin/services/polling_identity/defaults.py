@@ -3,9 +3,10 @@
 STRATEGY = "adaptive_ai"
 PROVIDER = "openai"
 MODEL = "gpt-6-luna"
-MAX_BATCH_SIZE = 20
+MAX_BATCH_SIZE = 10
 MAX_CONCURRENCY = 3
 MAX_PROMPT_CHARS = 18000
+BATCH_TIMEOUT_SECONDS = 90.0
 MAX_TRANSIENT_RETRIES = 2
 MAX_TOKENS = 10_000_000
 MAX_COST_USD = 0.50
@@ -20,6 +21,7 @@ def public_defaults():
         "max_batch_size": MAX_BATCH_SIZE,
         "max_concurrency": MAX_CONCURRENCY,
         "max_prompt_chars": MAX_PROMPT_CHARS,
+        "batch_timeout_seconds": BATCH_TIMEOUT_SECONDS,
         "max_transient_retries": MAX_TRANSIENT_RETRIES,
         "max_tokens": MAX_TOKENS,
         "max_cost_usd": MAX_COST_USD,

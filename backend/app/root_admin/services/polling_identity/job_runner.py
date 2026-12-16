@@ -1116,9 +1116,23 @@ async def _execute_claimed_job(
             if not ok:
                 raise LeaseLostError(f"Could not complete identity job {job_id}")
     except ProviderPaused as exc:
+        pause_reason = getattr(exc, "reason", "rate_limited")
+        is_rate_limited = pause_reason == "rate_limited"
         async with _identity_db_session(runtime, db_sem) as session:
-            await queue.defer(session, job_id=job_id, lease_id=lease_id, fencing_token=fencing,
-                delay=exc.delay, result={"ai_metrics": interpreter.metrics, "provider_diagnostics": ai_factory.diagnostics(), "rate_limited": True})
+            await queue.defer(
+                session,
+                job_id=job_id,
+                lease_id=lease_id,
+                fencing_token=fencing,
+                delay=exc.delay,
+                phase=getattr(exc, "phase", None),
+                result={
+                    "ai_metrics": interpreter.metrics,
+                    "provider_diagnostics": ai_factory.diagnostics(),
+                    "rate_limited": is_rate_limited,
+                    "pause_reason": pause_reason,
+                },
+            )
     except BudgetExceeded as exc:
         async with _identity_db_session(runtime, db_sem) as session:
             await queue.fail_or_retry(session, job_id=job_id, lease_id=lease_id, fencing_token=fencing, error=str(exc), retryable=False)

@@ -8,7 +8,14 @@ from unittest.mock import AsyncMock, patch
 
 from app.root_admin.services.polling_identity.ai_contract import IdentityBatchOutput, IdentityResult, context_for
 from app.root_admin.services.polling_identity.ai_batch import BatchInterpreter, BudgetExceeded, ProviderPaused
-from app.root_admin.services.gis_integrity.ai_providers import AiConfig, AiCallResult, AiProviderFactory, OpenAIProviderAdapter, estimate_cost_usd
+from app.root_admin.services.gis_integrity.ai_providers import (
+    AiConfig,
+    AiCallResult,
+    AiProviderFactory,
+    OpenAIProviderAdapter,
+    _classify_exception,
+    estimate_cost_usd,
+)
 
 
 def result(rid):
@@ -110,7 +117,7 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         factory.config = config
         factory.invoke_with_retry.return_value = AiCallResult(provider="gemini", model="test", ok=True,
             parsed=IdentityBatchOutput(results=[IdentityResult(**result(f"1:{n}")) for n in range(20)]))
-        engine = BatchInterpreter(factory)
+        engine = BatchInterpreter(factory, batch_size=20)
         records = [finding(n) for n in range(20)]
         self.assertEqual(len(await engine.interpret(records)), 20)
         self.assertEqual(len(await engine.interpret(records)), 20)
@@ -150,6 +157,166 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
                 raise asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError):
             await BatchInterpreter(factory).interpret([finding(1)], cancel_check=cancel)
+
+    async def test_timeout_splits_batch_instead_of_pausing_as_rate_limited(self):
+        factory = AsyncMock()
+        factory.config = AiConfig.from_env()
+        async def invoke(system, user, **kwargs):
+            recs = json.loads(user)["records"]
+            if len(recs) > 1:
+                return AiCallResult(
+                    provider="openai",
+                    model="gpt-6-luna",
+                    ok=False,
+                    retryable=True,
+                    exception_type="TimeoutError",
+                    failure_kind="read_timeout",
+                    completion_status="timeout",
+                    retry_count=2,
+                    backoff_seconds=1.8,
+                    error="TimeoutError: ",
+                )
+            return AiCallResult(
+                provider="openai",
+                model="gpt-6-luna",
+                ok=True,
+                prompt_tokens=300,
+                completion_tokens=150,
+                total_tokens=450,
+                estimated_cost_usd=0.000105,
+                completion_status="completed:stop",
+                parsed=IdentityBatchOutput(results=[IdentityResult(**result(recs[0]["record_id"]))]),
+            )
+        factory.invoke_with_retry.side_effect = invoke
+        engine = BatchInterpreter(factory, batch_size=10)
+        out = await engine.interpret([finding(1), finding(2)])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(engine.metrics["api_requests"], 3)
+
+    async def test_single_record_timeout_pauses_with_timeout_reason_not_rate_limited(self):
+        factory = AsyncMock()
+        factory.config = AiConfig.from_env()
+        factory.invoke_with_retry.return_value = AiCallResult(
+            provider="openai",
+            model="gpt-6-luna",
+            ok=False,
+            retryable=True,
+            exception_type="TimeoutError",
+            failure_kind="read_timeout",
+            completion_status="timeout",
+            error="TimeoutError: ",
+        )
+        with self.assertRaises(ProviderPaused) as ctx:
+            await BatchInterpreter(factory).interpret([finding(1)])
+        self.assertEqual(ctx.exception.reason, "read_timeout")
+        self.assertIn("timeout", (ctx.exception.phase or "").lower())
+        self.assertNotIn("rate limited", (ctx.exception.phase or "").lower())
+
+    async def test_reservations_released_on_timeout_and_success_and_semaphore_released_before_sleep(self):
+        config = replace(AiConfig.from_env(), enabled=True, default_provider="openai", openai_model="gpt-6-luna", fallback_enabled=False)
+        factory = AiProviderFactory(config)
+        adapter = AsyncMock()
+        semaphore_locked_during_sleep = []
+
+        async def fake_sleep(_delay):
+            semaphore_locked_during_sleep.append(factory._semaphore.locked())
+
+        adapter.generate_structured.side_effect = [
+            AiCallResult(provider="openai", model="gpt-6-luna", ok=False, retryable=True, exception_type="TimeoutError", failure_kind="read_timeout", error="TimeoutError: "),
+            AiCallResult(provider="openai", model="gpt-6-luna", ok=False, retryable=True, exception_type="TimeoutError", failure_kind="read_timeout", error="TimeoutError: "),
+            AiCallResult(provider="openai", model="gpt-6-luna", ok=False, retryable=True, exception_type="TimeoutError", failure_kind="read_timeout", error="TimeoutError: "),
+        ]
+        engine = BatchInterpreter(factory, max_cost_usd=0.50)
+        with (
+            patch("app.root_admin.services.gis_integrity.ai_providers._get_provider_keys", return_value=["fake-openai"]),
+            patch.object(factory, "create", return_value=adapter),
+            patch("app.root_admin.services.gis_integrity.ai_providers.asyncio.sleep", side_effect=fake_sleep),
+        ):
+            res = await factory.invoke_with_retry(
+                "sys",
+                "user",
+                provider="openai",
+                model="gpt-6-luna",
+                max_retries=2,
+                max_output_tokens=4200,
+                request_guard=engine.reserve_request,
+                release_guard=engine.release_reservation,
+            )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.retry_count, 2)
+        self.assertGreater(res.backoff_seconds, 0.0)
+        # Reservations must be released after failures so retries never accumulate 56,649+ tokens.
+        self.assertEqual(engine.metrics["reserved_tokens"], 0)
+        self.assertEqual(engine.metrics["reserved_cost_usd"], 0.0)
+        self.assertEqual(semaphore_locked_during_sleep, [False, False])
+        await factory.close()
+
+    def test_exception_classification_distinguishes_429_5xx_connect_and_read_timeout(self):
+        import httpx
+
+        self.assertEqual(_classify_exception(RuntimeError("429 rate limit"), 429), ("rate_limit", True))
+        self.assertEqual(_classify_exception(RuntimeError("503 service unavailable"), 503), ("server_error", True))
+        self.assertEqual(_classify_exception(httpx.ConnectTimeout("connect timed out"), None), ("connect_timeout", True))
+        self.assertEqual(_classify_exception(httpx.ReadTimeout("read timed out"), None), ("read_timeout", True))
+        self.assertEqual(_classify_exception(TimeoutError(), None), ("read_timeout", True))
+
+    async def test_openai_streaming_assembles_chunks_and_usage(self):
+        output = json.dumps({"results": [result("1:1")]})
+        async def chunk_stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=output[:40]), finish_reason=None)], usage=None)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=output[40:]), finish_reason="stop")], usage=None)
+            yield SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=200, completion_tokens=80, total_tokens=280))
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=chunk_stream()))))
+        adapter = OpenAIProviderAdapter("gpt-6-luna", 90, api_key="test-only")
+        adapter._client = client
+        adapter._pooled = True
+        response = await adapter.generate_structured("system", "user", response_model=IdentityBatchOutput, max_output_tokens=1200, stream=True)
+        self.assertTrue(response.ok, response.error)
+        self.assertEqual(response.total_tokens, 280)
+        self.assertEqual(response.completion_status, "completed:stop")
+        sent = client.chat.completions.create.await_args.kwargs
+        self.assertTrue(sent["stream"])
+        self.assertEqual(sent["stream_options"], {"include_usage": True})
+
+    async def test_batch_observability_logs_all_required_fields(self):
+        factory = AsyncMock()
+        factory.config = AiConfig.from_env()
+        factory.invoke_with_retry.return_value = AiCallResult(
+            provider="openai",
+            model="gpt-6-luna",
+            ok=True,
+            prompt_tokens=500,
+            completion_tokens=220,
+            total_tokens=720,
+            estimated_cost_usd=0.00016,
+            status_code=200,
+            completion_status="completed:stop",
+            retry_count=1,
+            backoff_seconds=0.65,
+            parsed=IdentityBatchOutput(results=[IdentityResult(**result("1:1"))]),
+        )
+        engine = BatchInterpreter(factory, batch_size=10)
+        with self.assertLogs("electoral_intelligence.polling_identity_ai_batch", level="INFO") as logs:
+            await engine.interpret([finding(1)])
+        payload = json.loads(logs.output[-1].split("INFO:electoral_intelligence.polling_identity_ai_batch:")[-1])
+        for key in (
+            "http_status",
+            "exception_type",
+            "duration_ms",
+            "actual_batch_size",
+            "reserved_tokens",
+            "actual_tokens",
+            "retry_count",
+            "backoff_seconds",
+            "completion_status",
+        ):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["actual_batch_size"], 1)
+        self.assertEqual(payload["actual_tokens"], 720)
+        self.assertEqual(payload["retry_count"], 1)
+        self.assertEqual(payload["backoff_seconds"], 0.65)
+        self.assertEqual(payload["completion_status"], "completed:stop")
 
 
 class ProviderHealthTests(unittest.IsolatedAsyncioTestCase):
