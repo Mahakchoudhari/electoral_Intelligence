@@ -158,3 +158,41 @@ class ApprovalGateTests(unittest.IsolatedAsyncioTestCase):
                 loader.assert_not_awaited()
                 self.assertNotIn("cross_proposal_review", out)
                 self.assertFalse(out["needs_review"])
+
+    async def test_list_proposals_filters_needs_review_including_cross_proposal_review(self):
+        colliding = proposal(1, "D.A.V. College")
+        clear = proposal(3, "Unique School")
+        review_map = {
+            str(colliding["proposal_id"]): {
+                "status": "same_village_proposal_collision",
+                "village_id": 7,
+                "peer_ps_ids": [2],
+                "peer_proposal_ids": [str(uuid4())],
+                "current_ps_ids": [],
+            }
+        }
+        with patch.object(corrections, "rows", AsyncMock(return_value=[colliding, clear])), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=review_map)):
+            flagged = await corrections.list_proposals(AsyncMock(), ac_no=11, needs_review=True)
+            only_clear = await corrections.list_proposals(AsyncMock(), ac_no=11, needs_review=False)
+        self.assertEqual(flagged["total"], 1)
+        self.assertEqual(flagged["items"][0]["proposal_id"], str(colliding["proposal_id"]))
+        self.assertTrue(flagged["items"][0]["needs_review"])
+        self.assertEqual(only_clear["total"], 1)
+        self.assertEqual(only_clear["items"][0]["proposal_id"], str(clear["proposal_id"]))
+        self.assertFalse(only_clear["items"][0]["needs_review"])
+
+    async def test_list_proposals_filters_by_needs_review_including_cross_proposal_review(self):
+        flagged = proposal(1, "D.A.V. College")
+        clean = proposal(2, "Primary School Unique")
+        collision = {str(flagged["proposal_id"]): {"status": "same_village_proposal_collision",
+            "village_id": 7, "peer_ps_ids": [3], "peer_proposal_ids": [str(uuid4())],
+            "current_ps_ids": []}}
+        with patch.object(corrections, "rows", AsyncMock(return_value=[flagged, clean])), \
+             patch.object(corrections, "load_v2_proposal_review", AsyncMock(return_value=collision)):
+            only_flagged = await corrections.list_proposals(AsyncMock(), ac_no=11, needs_review=True)
+            only_clear = await corrections.list_proposals(AsyncMock(), ac_no=11, needs_review=False)
+        self.assertEqual(only_flagged["total"], 1)
+        self.assertEqual(only_flagged["items"][0]["proposal_id"], str(flagged["proposal_id"]))
+        self.assertEqual(only_clear["total"], 1)
+        self.assertEqual(only_clear["items"][0]["proposal_id"], str(clean["proposal_id"]))

@@ -3,7 +3,7 @@
     "batch_size": 1,
     "records": 100,
     "requests": 100,
-    "seconds": 0.399,
+    "seconds": 0.114,
     "accuracy": null,
     "kind": "mock transport only"
   },
@@ -11,7 +11,7 @@
     "batch_size": 10,
     "records": 100,
     "requests": 10,
-    "seconds": 0.04,
+    "seconds": 0.0173,
     "accuracy": null,
     "kind": "mock transport only"
   },
@@ -19,7 +19,7 @@
     "batch_size": 20,
     "records": 100,
     "requests": 5,
-    "seconds": 0.0264,
+    "seconds": 0.0187,
     "accuracy": null,
     "kind": "mock transport only"
   },
@@ -27,7 +27,7 @@
     "batch_size": 50,
     "records": 100,
     "requests": 3,
-    "seconds": 0.0166,
+    "seconds": 0.0661,
     "accuracy": null,
     "kind": "mock transport only"
   }

@@ -149,17 +149,18 @@ export default function PollingIdentityPage() {
 
   const selectTab = useCallback(
     (tabId) => {
-      if (tabId === "history" && statusFilter === "draft") {
+      if (tabId === "history" && (statusFilter === "draft" || statusFilter === "approved" || statusFilter === "ALL")) {
         setStatusFilter("applied");
-        setPage(1);
       }
-      if (tabId === "review" && (statusFilter === "applied" || statusFilter === "rejected")) {
+      if ((tabId === "review" || tabId === "needs_review") && (statusFilter === "applied" || statusFilter === "rejected" || statusFilter === "rolled_back")) {
         setStatusFilter("draft");
+      }
+      if (tabId !== activeTab) {
         setPage(1);
       }
       setActiveTab(tabId);
     },
-    [statusFilter]
+    [activeTab, statusFilter]
   );
 
   const acLabel = useMemo(() => {
@@ -336,6 +337,7 @@ export default function PollingIdentityPage() {
             status: statusFilter !== "ALL" ? statusFilter : undefined,
             job_id: jobFilter || undefined,
             kind: kindFilter || undefined,
+            needs_review: activeTab === "needs_review" ? true : undefined,
             page,
             page_size: pageSize,
           }),
@@ -353,7 +355,7 @@ export default function PollingIdentityPage() {
         }
       }
     },
-    [ac, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]
+    [ac, activeTab, statusFilter, page, pageSize, jobFilter, kindFilter, encodingFilter]
   );
 
   useEffect(() => {
@@ -413,7 +415,7 @@ export default function PollingIdentityPage() {
         else if (envelope.type === "job.failed") setError(payload.error || payload.message || "Apply job failed");
         loadAcMetrics();
         if (activeTab === "jobs") loadJobs({ fullDetail: true, silent: true });
-        if (activeTab === "review" || activeTab === "history") loadProposals({ silent: true });
+        if (activeTab === "review" || activeTab === "needs_review" || activeTab === "history") loadProposals({ silent: true });
         return;
       }
 
@@ -1056,25 +1058,46 @@ export default function PollingIdentityPage() {
               </label>
               <label className="ra-form-field">
                 <span className="ra-form-label">Model</span>
-                <input
-                  className="ra-input"
-                  value={model}
-                  list="polling-identity-models"
-                  maxLength={120}
-                  placeholder={
-                    defaultModelForProvider(identityConfig, provider) || "Server default"
-                  }
-                  onChange={(e) => {
-                    providerTouchedRef.current = true;
-                    setModel(e.target.value);
-                  }}
-                />
+                {(() => {
+                  const options = modelOptionsForProvider(identityConfig, provider);
+                  const isKnown = options.includes(model);
+                  return (
+                    <>
+                      <select
+                        className="ra-input"
+                        value={isKnown ? model : "__custom__"}
+                        onChange={(e) => {
+                          providerTouchedRef.current = true;
+                          const val = e.target.value;
+                          setModel(val === "__custom__" ? "" : val);
+                        }}
+                      >
+                        {options.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom model…</option>
+                      </select>
+                      {!isKnown ? (
+                        <input
+                          className="ra-input"
+                          style={{ marginTop: 6 }}
+                          value={model}
+                          maxLength={120}
+                          placeholder={
+                            defaultModelForProvider(identityConfig, provider) || "Enter model name"
+                          }
+                          onChange={(e) => {
+                            providerTouchedRef.current = true;
+                            setModel(e.target.value);
+                          }}
+                        />
+                      ) : null}
+                    </>
+                  );
+                })()}
               </label>
-              <datalist id="polling-identity-models">
-                {modelOptionsForProvider(identityConfig, provider).map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
             </div>
             <p className="ra-form-hint">
               Server batch target: {getEffectiveBatchTarget(identityConfig)} record(s) per request (adaptive
@@ -1171,7 +1194,7 @@ export default function PollingIdentityPage() {
         </section>
       ) : null}
 
-      {ac && activeTab === "review" ? (
+      {ac && (activeTab === "review" || activeTab === "needs_review") ? (
         <ReviewWorkspace
           proposals={visibleProposals}
           total={proposalsTotal}
@@ -1227,7 +1250,7 @@ export default function PollingIdentityPage() {
             setPageSize(s);
             setPage(1);
           }}
-          mode="review"
+          mode={activeTab === "needs_review" ? "needs_review" : "review"}
           approvalTtlMinutes={identityConfig?.approval_ttl_minutes}
           acWideDraftCount={acMetrics?.pending}
         />
@@ -1678,13 +1701,23 @@ function ReviewWorkspace({
   const [editValue, setEditValue] = useState("");
   const [retryNotes, setRetryNotes] = useState("");
   const isHistory = mode === "history";
+  const isNeedsReview = mode === "needs_review";
   const ttl = approvalTtlMinutes ?? 15;
   const jobScopedEmpty =
     !isHistory && jobFilter && !loading && total === 0 && (acWideDraftCount ?? 0) > 0;
   return (
     <section className="pi-panel">
-      <h2 style={{ marginTop: 0 }}>{isHistory ? "Correction history" : "Review and apply"}</h2>
-      {!isHistory && scopeSummary ? (
+      <h2 style={{ marginTop: 0 }}>
+        {isHistory ? "Correction history" : isNeedsReview ? "Needs manual review" : "Review and apply"}
+      </h2>
+      {isNeedsReview ? (
+        <p className="ra-scope-callout" role="status">
+          <strong>Manual review queue ({total})</strong> — Showing only flagged proposals (conflicts, low confidence,
+          unresolved village, or same-village station name collisions). Edit manually, retry with AI, or inspect peer
+          station IDs before approving.
+        </p>
+      ) : null}
+      {!isHistory && !isNeedsReview && scopeSummary ? (
         <p className="ra-scope-callout" role="status">
           <strong>Scope</strong> — {loadingScope ? "…" : eligibleBulkCount} eligible ·{" "}
           {scopeSummary.unique_polling_stations ?? "—"} stations · {scopeSummary.unique_booths ?? "—"} booths
@@ -1976,7 +2009,7 @@ function ReviewWorkspace({
               )}
             </>
           )}
-          {!isHistory ? (
+          {!isHistory && !isNeedsReview ? (
             <div style={{ marginTop: 16 }}>
               <p className="ra-form-hint">Bulk scoped actions (current filters, no row selection):</p>
               <div className="ra-action-row">

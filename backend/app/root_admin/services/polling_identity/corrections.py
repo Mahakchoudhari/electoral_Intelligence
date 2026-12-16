@@ -171,6 +171,7 @@ async def list_proposals(
     job_id: UUID | None = None,
     kind: str | None = None,
     status: str | None = None,
+    needs_review: bool | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
@@ -193,32 +194,59 @@ async def list_proposals(
         clauses.append("kind = :kind")
         filters["kind"] = kind
     where = " AND ".join(clauses)
-    total = int(
-        await session.scalar(
-            text(f"SELECT count(*) FROM public.polling_identity_proposals WHERE {where}"),
-            filters,
+    if needs_review is None:
+        total = int(
+            await session.scalar(
+                text(f"SELECT count(*) FROM public.polling_identity_proposals WHERE {where}"),
+                filters,
+            )
+            or 0
         )
-        or 0
-    )
-    found = await rows(
+        found = await rows(
+            session,
+            f"""
+            SELECT * FROM public.polling_identity_proposals
+            WHERE {where}
+            ORDER BY created_at DESC
+            LIMIT :lim OFFSET :off
+            """,
+            lim=safe_size,
+            off=offset,
+            **filters,
+        )
+        reviews: dict[str, dict[str, Any]] = {}
+        review_acs = {int(r["ac_no"]) for r in found if _is_v2_station_name(dict(r))}
+        for review_ac in review_acs:
+            reviews.update(await load_v2_proposal_review(session, ac_no=review_ac))
+        return {
+            "items": [public_proposal(dict(r), reviews.get(str(r["proposal_id"]))) for r in found],
+            "total": total,
+            "page": safe_page,
+            "page_size": safe_size,
+        }
+
+    found_all = await rows(
         session,
         f"""
         SELECT * FROM public.polling_identity_proposals
         WHERE {where}
         ORDER BY created_at DESC
-        LIMIT :lim OFFSET :off
         """,
-        lim=safe_size,
-        off=offset,
         **filters,
     )
-    reviews: dict[str, dict[str, Any]] = {}
-    review_acs = {int(r["ac_no"]) for r in found if _is_v2_station_name(dict(r))}
+    reviews = {}
+    review_acs = {int(r["ac_no"]) for r in found_all if _is_v2_station_name(dict(r))}
     for review_ac in review_acs:
         reviews.update(await load_v2_proposal_review(session, ac_no=review_ac))
+    filtered = [
+        item
+        for r in found_all
+        if (item := public_proposal(dict(r), reviews.get(str(r["proposal_id"])))) is not None
+        and bool(item["needs_review"]) is bool(needs_review)
+    ]
     return {
-        "items": [public_proposal(dict(r), reviews.get(str(r["proposal_id"]))) for r in found],
-        "total": total,
+        "items": filtered[offset : offset + safe_size],
+        "total": len(filtered),
         "page": safe_page,
         "page_size": safe_size,
     }

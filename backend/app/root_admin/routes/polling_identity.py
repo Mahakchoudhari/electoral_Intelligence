@@ -387,6 +387,7 @@ async def list_proposals(
     job_id: UUID | None = None,
     kind: str | None = None,
     status_filter: str | None = Query(default=None, alias="status"),
+    needs_review: bool | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     actor=Depends(require_root_admin),
@@ -399,6 +400,7 @@ async def list_proposals(
         job_id=job_id,
         kind=kind,
         status=status_filter,
+        needs_review=needs_review,
         page=page,
         page_size=page_size,
     )

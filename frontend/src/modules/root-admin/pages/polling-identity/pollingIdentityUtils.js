@@ -2,6 +2,7 @@ export const TABS = [
   { id: "overview", label: "Overview" },
   { id: "jobs", label: "Jobs" },
   { id: "review", label: "Review" },
+  { id: "needs_review", label: "Needs review" },
   { id: "history", label: "History" },
 ];
 
@@ -71,7 +72,12 @@ export function defaultModelForProvider(identityConfig, provider) {
 export function modelOptionsForProvider(identityConfig, provider) {
   const base =
     provider === "gemini"
-      ? ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+      ? [
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
+          "gemini-3.1-flash-lite",
+          "gemini-2.5-pro",
+        ]
       : ["gpt-6-luna", "gpt-4o-mini", "gpt-4.1-mini"];
   const configured =
     provider === "gemini"
