@@ -245,3 +245,69 @@ class GisAiAsyncAdapterTests(unittest.IsolatedAsyncioTestCase):
                 res = await factory_fb.invoke_with_retry("sys", "usr", provider="gemini", max_retries=0)
                 self.assertTrue(res.ok)
                 self.assertEqual(res.provider, "openai")
+
+    async def test_multi_api_keys_shuffled_on_quota_exhaustion(self):
+        from app.root_admin.services.gis_integrity.ai_providers import (
+            AiCallResult,
+            AiConfig,
+            AiProviderFactory,
+            AiReasoningOutput,
+            GeminiProviderAdapter,
+            redact_secrets,
+        )
+
+        valid_json = (
+            '{"finding_id":"f-1","proposed_classification":"requires_manual_verification",'
+            '"referenced_evidence_ids":["ev-1"],"reasoning_summary":"Valid reasoning summary text.",'
+            '"proposed_action_type":"manual_verification","unresolved_evidence":[],'
+            '"requires_manual_verification":true,"potential_exception_type":null}'
+        )
+        key1 = "AIzaSyFirstKey000000000000000001"
+        key2 = "AIzaSySecondKey00000000000000002"
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEYS": f"{key1}, {key2}",
+                "GEMINI_API_KEY": "",
+                "GIS_AI_FALLBACK_ENABLED": "false",
+            },
+        ):
+            cfg = AiConfig.from_env()
+            summary = cfg.public_summary()
+            self.assertEqual(summary["providers"]["gemini"]["key_count"], 2)
+            self.assertNotIn(key1, str(summary))
+            self.assertNotIn(key2, str(summary))
+            self.assertEqual(redact_secrets(f"err {key1} and {key2}"), "err [REDACTED] and [REDACTED]")
+
+            factory = AiProviderFactory(cfg)
+            seen_keys: list[str] = []
+
+            async def fake_generate(self_adapter, system_prompt, user_prompt, **kwargs):
+                k = self_adapter._api_key()
+                seen_keys.append(k)
+                if k == key1:
+                    return AiCallResult(
+                        provider="gemini",
+                        model="gemini-2.5-flash",
+                        ok=False,
+                        error="429 RESOURCE_EXHAUSTED: You exceeded your current quota",
+                        retryable=False,
+                    )
+                return AiCallResult(
+                    provider="gemini",
+                    model="gemini-2.5-flash",
+                    ok=True,
+                    parsed=AiReasoningOutput.model_validate_json(valid_json),
+                    total_tokens=42,
+                )
+
+            with patch.object(GeminiProviderAdapter, "generate_structured", fake_generate):
+                res = await factory.invoke_with_retry("sys", "usr", provider="gemini", max_retries=1)
+                self.assertTrue(res.ok)
+                self.assertIn(key2, seen_keys)
+
+                # Subsequent call should not reuse exhausted key1
+                seen_keys.clear()
+                res2 = await factory.invoke_with_retry("sys", "usr", provider="gemini", max_retries=1)
+                self.assertTrue(res2.ok)
+                self.assertEqual(seen_keys, [key2])

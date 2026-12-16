@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import time
 from abc import ABC, abstractmethod
@@ -117,6 +118,30 @@ def _gemini_compatible_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
     return _strip(model_cls.model_json_schema())
 
 
+def _parse_api_keys(*env_names: str) -> list[str]:
+    """Parse one or more env vars containing single or comma/newline-separated API keys."""
+    keys: list[str] = []
+    seen: set[str] = set()
+    for env_name in env_names:
+        raw = os.getenv(env_name, "")
+        if not raw:
+            continue
+        for part in re.split(r"[,\n]+", raw):
+            cleaned = part.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                keys.append(cleaned)
+    return keys
+
+
+def _get_provider_keys(provider: AiProviderName) -> list[str]:
+    if provider == "gemini":
+        return _parse_api_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+    if provider == "openai":
+        return _parse_api_keys("OPENAI_API_KEYS", "OPENAI_API_KEY")
+    return []
+
+
 @dataclass(frozen=True)
 class AiConfig:
     enabled: bool
@@ -153,14 +178,16 @@ class AiConfig:
             timeout_seconds=timeout,
             max_concurrency=concurrency,
             fallback_enabled=fallback,
-            gemini_configured=bool(os.getenv("GEMINI_API_KEY", "").strip()),
-            openai_configured=bool(os.getenv("OPENAI_API_KEY", "").strip()),
+            gemini_configured=bool(_get_provider_keys("gemini")),
+            openai_configured=bool(_get_provider_keys("openai")),
             max_output_tokens=max_out_tokens,
             max_prompt_chars=max_prompt_chars,
         )
 
     def public_summary(self) -> dict[str, Any]:
         """Return safe configuration metadata — NEVER exposes API keys."""
+        gemini_keys = _get_provider_keys("gemini")
+        openai_keys = _get_provider_keys("openai")
         return {
             "enabled": self.enabled,
             "mode": self.mode,
@@ -171,11 +198,13 @@ class AiConfig:
             "providers": {
                 "gemini": {
                     "configured": self.gemini_configured,
+                    "key_count": len(gemini_keys),
                     "model": self.gemini_model,
                     "available": self.enabled and self.gemini_configured,
                 },
                 "openai": {
                     "configured": self.openai_configured,
+                    "key_count": len(openai_keys),
                     "model": self.openai_model,
                     "available": self.enabled and self.openai_configured,
                 },
@@ -187,8 +216,7 @@ def redact_secrets(text: str | None) -> str:
     if not text:
         return ""
     cleaned = str(text)
-    for env_key in ("GEMINI_API_KEY", "OPENAI_API_KEY"):
-        secret = os.getenv(env_key, "").strip()
+    for secret in _parse_api_keys("GEMINI_API_KEYS", "GEMINI_API_KEY", "OPENAI_API_KEYS", "OPENAI_API_KEY"):
         if secret and secret in cleaned:
             cleaned = cleaned.replace(secret, "[REDACTED]")
     for pat in _SENSITIVE_PATTERNS:
@@ -228,9 +256,10 @@ class AiCallResult:
 class BaseAiProvider(ABC):
     provider_name: AiProviderName
 
-    def __init__(self, model: str, timeout_seconds: float):
+    def __init__(self, model: str, timeout_seconds: float, api_key: str | None = None):
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self._explicit_api_key = api_key.strip() if api_key else None
 
     @abstractmethod
     def is_configured(self) -> bool:
@@ -284,7 +313,10 @@ class GeminiProviderAdapter(BaseAiProvider):
     provider_name: AiProviderName = "gemini"
 
     def _api_key(self) -> str:
-        return os.getenv("GEMINI_API_KEY", "").strip()
+        if self._explicit_api_key:
+            return self._explicit_api_key
+        keys = _get_provider_keys("gemini")
+        return keys[0] if keys else ""
 
     def is_configured(self) -> bool:
         return bool(self._api_key())
@@ -416,7 +448,10 @@ class OpenAIProviderAdapter(BaseAiProvider):
     provider_name: AiProviderName = "openai"
 
     def _api_key(self) -> str:
-        return os.getenv("OPENAI_API_KEY", "").strip()
+        if self._explicit_api_key:
+            return self._explicit_api_key
+        keys = _get_provider_keys("openai")
+        return keys[0] if keys else ""
 
     def is_configured(self) -> bool:
         return bool(self._api_key())
@@ -537,19 +572,31 @@ class OpenAIProviderAdapter(BaseAiProvider):
 
 
 class AiProviderFactory:
-    """Factory managing official SDK adapters, bounded concurrency, retries, and optional fallback."""
+    """Factory managing official SDK adapters, bounded concurrency, multi-key shuffling, retries, and optional fallback."""
 
     def __init__(self, config: AiConfig | None = None):
         self.config = config or AiConfig.from_env()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrency)
+        self._exhausted_keys: set[tuple[str, str]] = set()
 
-    def create(self, provider: AiProviderName | None = None, model: str | None = None) -> BaseAiProvider:
+    def create(
+        self,
+        provider: AiProviderName | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+    ) -> BaseAiProvider:
         target = (provider or self.config.default_provider).lower()
         if target == "gemini":
-            return GeminiProviderAdapter(model or self.config.gemini_model, self.config.timeout_seconds)
+            return GeminiProviderAdapter(model or self.config.gemini_model, self.config.timeout_seconds, api_key=api_key)
         if target == "openai":
-            return OpenAIProviderAdapter(model or self.config.openai_model, self.config.timeout_seconds)
+            return OpenAIProviderAdapter(model or self.config.openai_model, self.config.timeout_seconds, api_key=api_key)
         raise ValueError(f"Unsupported AI provider: {provider}")
+
+    def _ordered_keys(self, provider: AiProviderName) -> list[str]:
+        all_keys = _get_provider_keys(provider)
+        available = [k for k in all_keys if (provider, k) not in self._exhausted_keys]
+        random.shuffle(available)
+        return available
 
     async def invoke_with_retry(
         self,
@@ -572,37 +619,66 @@ class AiProviderFactory:
                 error="AI reasoning is disabled via GIS_AI_ENABLED=false",
             )
 
-        primary = self.create(provider, model)
-        if timeout_seconds is not None:
-            primary.timeout_seconds = max(1.0, float(timeout_seconds))
-        candidates: list[BaseAiProvider] = [primary]
+        primary_name: AiProviderName = (provider or self.config.default_provider).lower()  # type: ignore[assignment]
+        provider_specs: list[tuple[AiProviderName, str | None]] = [(primary_name, model)]
         if self.config.fallback_enabled:
-            alt_name: AiProviderName = "openai" if primary.provider_name == "gemini" else "gemini"
-            alt = self.create(alt_name, None)
-            if timeout_seconds is not None:
-                alt.timeout_seconds = max(1.0, float(timeout_seconds))
-            if alt.is_configured():
-                candidates.append(alt)
+            alt_name: AiProviderName = "openai" if primary_name == "gemini" else "gemini"
+            if _get_provider_keys(alt_name):
+                provider_specs.append((alt_name, None))
 
         bounded_prompt = user_prompt[: self.config.max_prompt_chars] if self.config.max_prompt_chars else user_prompt
         last_result: AiCallResult | None = None
         async with self._semaphore:
-            for adapter in candidates:
-                for attempt in range(max_retries + 1):
-                    if response_model is AiReasoningOutput and max_output_tokens is None:
-                        result = await adapter.generate_structured(system_prompt, bounded_prompt)
+            for prov_name, prov_model in provider_specs:
+                keys = self._ordered_keys(prov_name)
+                if not keys:
+                    # Either no keys configured at all, or all keys were exhausted.
+                    adapter = self.create(prov_name, prov_model)
+                    if timeout_seconds is not None:
+                        adapter.timeout_seconds = max(1.0, float(timeout_seconds))
+                    if not adapter.is_configured():
+                        last_result = await adapter.generate_structured(system_prompt, bounded_prompt)
                     else:
-                        result = await adapter.generate_structured(
-                            system_prompt,
-                            bounded_prompt,
-                            response_model=response_model,
-                            max_output_tokens=max_output_tokens,
+                        last_result = AiCallResult(
+                            provider=prov_name,
+                            model=adapter.model,
+                            ok=False,
+                            error=f"All configured API keys for {prov_name} have exhausted their quota/rate limit",
+                            retryable=False,
                         )
-                    last_result = result
-                    if result.ok:
-                        return result
-                    if not result.retryable or attempt >= max_retries:
+                    continue
+
+                for key in keys:
+                    adapter = self.create(prov_name, prov_model, api_key=key)
+                    if timeout_seconds is not None:
+                        adapter.timeout_seconds = max(1.0, float(timeout_seconds))
+                    abort_provider = False
+                    for attempt in range(max_retries + 1):
+                        if response_model is AiReasoningOutput and max_output_tokens is None:
+                            result = await adapter.generate_structured(system_prompt, bounded_prompt)
+                        else:
+                            result = await adapter.generate_structured(
+                                system_prompt,
+                                bounded_prompt,
+                                response_model=response_model,
+                                max_output_tokens=max_output_tokens,
+                            )
+                        last_result = result
+                        if result.ok:
+                            return result
+                        if _is_quota_exhausted_message(result.error or ""):
+                            self._exhausted_keys.add((prov_name, key))
+                            logger.warning("API key for %s hit quota limit; shuffling to next key", prov_name)
+                            break
+                        if not result.retryable:
+                            abort_provider = True
+                            break
+                        if attempt >= max_retries:
+                            self._exhausted_keys.add((prov_name, key))
+                            logger.warning("API key for %s failed after retries; shuffling to next key", prov_name)
+                            break
+                        await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
+                    if abort_provider:
                         break
-                    await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
         assert last_result is not None
         return last_result
