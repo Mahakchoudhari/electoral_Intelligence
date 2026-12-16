@@ -319,6 +319,16 @@ async def count_scope_eligible(
         params["kind"] = kind
     enc_sql, enc_params = encoding_filter_clause(encoding_filter)
     params.update(enc_params)
+    if status == "draft":
+        clauses.extend(
+            [
+                "kind NOT IN ('investigate_village_conflict', 'unresolved_encoding', 'merge_duplicate_station')",
+                "(confidence IS NULL OR confidence >= 0.75)",
+                "(kind <> 'link_station_locality' OR confidence IS NULL OR confidence >= 0.85)",
+                "(preview->'conflict' IS DISTINCT FROM 'true'::jsonb)",
+                "(preview->'requires_investigation' IS DISTINCT FROM 'true'::jsonb)",
+            ]
+        )
     where = " AND ".join(clauses) + enc_sql
     has_identity = await proposals_has_correction_identity(session)
     distinct_key = (

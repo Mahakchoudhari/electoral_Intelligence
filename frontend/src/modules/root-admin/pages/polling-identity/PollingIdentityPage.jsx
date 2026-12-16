@@ -2107,43 +2107,45 @@ function ReviewWorkspace({
                   {busyAction === "retry_ai" ? "Queueing…" : "Retry with AI (worker)"}
                 </button>
               ) : null}
-              {!isHistory ? (
-                <>
-                  <div className="pi-actions-sticky">
-                    <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
-                      {busyAction === "batch_approve" ? batchBusyLabel("approve", busyAction) : `Approve${selectedCount ? ` (${selectedCount})` : ""}`}
-                    </button>
-                    <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
-                      {busyAction === "batch_apply" ? batchBusyLabel("apply", busyAction) : `Apply${selectedCount ? ` (${selectedCount})` : ""}`}
-                    </button>
-                    <button
-                      type="button"
-                      className="ra-btn"
-                      disabled={busy || !selectedCount}
-                      title="Confirm selected stations are distinct rooms sharing a school name"
-                      onClick={() => onBatch("acknowledge_collision")}
-                    >
-                      Allow shared name{selectedCount ? ` (${selectedCount})` : ""}
-                    </button>
-                    <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
-                      Reject{selectedCount ? ` (${selectedCount})` : ""}
-                    </button>
-                  </div>
-                  {selectedCount > 0 && confirmation.trim() !== expectedApply ? (
-                    <p className="ra-form-hint" style={{ marginTop: 6 }}>
-                      Type <span className="ra-code">{expectedApply}</span> in the Confirmation box above before clicking Approve or Apply.
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <div className="pi-actions-sticky">
-                  <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("rollback")}>
-                    Rollback selected ({expectedRollback})
-                  </button>
-                </div>
-              )}
             </>
           )}
+          {focused || selectedCount > 0 ? (
+            !isHistory ? (
+              <>
+                <div className="pi-actions-sticky">
+                  <button type="button" className="ra-btn" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("approve")}>
+                    {busyAction === "batch_approve" ? batchBusyLabel("approve", busyAction) : `Approve${selectedCount ? ` (${selectedCount})` : ""}`}
+                  </button>
+                  <button type="button" className="ra-btn ra-btn-primary" disabled={step4ApplyGuard || !selectedCount} onClick={() => onBatch("apply")}>
+                    {busyAction === "batch_apply" ? batchBusyLabel("apply", busyAction) : `Apply${selectedCount ? ` (${selectedCount})` : ""}`}
+                  </button>
+                  <button
+                    type="button"
+                    className="ra-btn"
+                    disabled={busy || !selectedCount}
+                    title="Confirm selected stations are distinct rooms sharing a school name"
+                    onClick={() => onBatch("acknowledge_collision")}
+                  >
+                    Allow shared name{selectedCount ? ` (${selectedCount})` : ""}
+                  </button>
+                  <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("reject")}>
+                    Reject{selectedCount ? ` (${selectedCount})` : ""}
+                  </button>
+                </div>
+                {selectedCount > 0 && confirmation.trim() !== expectedApply ? (
+                  <p className="ra-form-hint" style={{ marginTop: 6 }}>
+                    Type <span className="ra-code">{expectedApply}</span> in the Confirmation box above before clicking Approve or Apply.
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <div className="pi-actions-sticky">
+                <button type="button" className="ra-btn" disabled={busy || !selectedCount} onClick={() => onBatch("rollback")}>
+                  Rollback selected ({expectedRollback})
+                </button>
+              </div>
+            )
+          ) : null}
           {!isHistory && !isNeedsReview ? (
             <div style={{ marginTop: 16 }}>
               <p className="ra-form-hint">Bulk scoped actions (current filters, no row selection):</p>
