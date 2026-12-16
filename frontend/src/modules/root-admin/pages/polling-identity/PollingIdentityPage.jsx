@@ -370,7 +370,7 @@ export default function PollingIdentityPage() {
     if (!ac) return undefined;
     queueMicrotask(() => {
       if (activeTab === "jobs") void loadJobs({ fullDetail: true });
-      else if (activeTab === "review" || activeTab === "history") {
+      else if (activeTab === "review" || activeTab === "needs_review" || activeTab === "history") {
         void loadProposals();
         void loadJobs({ silent: true, fullDetail: false });
       } else if (activeTab === "overview") void loadJobs({ silent: true, fullDetail: false });

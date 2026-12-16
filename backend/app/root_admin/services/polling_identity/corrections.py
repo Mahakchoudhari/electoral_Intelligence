@@ -632,32 +632,45 @@ async def approve(
         if row["status"] not in ("draft", "approved"):
             raise HTTPException(409, f"Proposal {pid} status is {row['status']}")
         prop = dict(row)
-        if proposal_blocks_bulk_apply(
-            prop["kind"],
-            float(prop["confidence"]) if prop.get("confidence") is not None else None,
-            prop.get("preview") or {},
-        ):
+        prev = dict(prop.get("preview") or {})
+        if prop["kind"] in ("investigate_village_conflict", "unresolved_encoding", "merge_duplicate_station"):
+            raise HTTPException(
+                409,
+                f"Proposal {pid} ({prop['kind']}) is informational only and cannot be approved",
+            )
+        if prev.get("conflict") or prev.get("requires_investigation"):
             raise HTTPException(
                 409,
                 f"Proposal {pid} ({prop['kind']}) requires individual investigation before approval",
             )
-        ev = prop.get("evidence") or {}
-        if isinstance(ev, dict) and ev.get("needs_review"):
+        if (
+            prop["kind"] == "set_booth_name"
+            and prev.get("booth_no") is not None
+            and str(prev.get("after_booth_name") or "").strip() == str(prev.get("booth_no")).strip()
+        ):
+            raise HTTPException(409, f"Proposal {pid} copies official booth_no; edit room label first")
+        ev = dict(prop.get("evidence") or {})
+        if ev.get("conflicts_with"):
             raise HTTPException(
                 409,
                 f"Proposal {pid} has conflicting values flagged for review",
             )
         await _assert_v2_review_clear(session, prop)
+        values: dict[str, Any] = {
+            "status": "approved",
+            "approved_by": actor_id(actor),
+            "approved_at": text("now()"),
+            "rejected_by": None,
+            "rejected_at": None,
+        }
+        if ev.get("needs_review"):
+            ev["needs_review"] = False
+            ev["manually_reviewed"] = True
+            values["evidence"] = normalize_for_jsonb(ev)
         await session.execute(
             update(P)
             .where(P.c.proposal_id == pid)
-            .values(
-                status="approved",
-                approved_by=actor_id(actor),
-                approved_at=text("now()"),
-                rejected_by=None,
-                rejected_at=None,
-            )
+            .values(**values)
         )
         approved.append(str(pid))
 

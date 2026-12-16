@@ -276,6 +276,48 @@ class ApprovalGateTests(unittest.IsolatedAsyncioTestCase):
                 await corrections._apply_one(sess, prop)
         self.assertEqual(caught.exception.status_code, 409)
 
+    async def test_manual_approve_allows_low_confidence_link_station_locality_but_blocks_conflicts(self):
+        link_prop = {
+            "proposal_id": uuid4(),
+            "job_id": uuid4(),
+            "ps_id": 1701,
+            "ac_no": 1,
+            "kind": "link_station_locality",
+            "status": "draft",
+            "confidence": 0.82,
+            "preview": {"after_village_id": 1657},
+            "evidence": {"needs_review": True},
+        }
+        sess = SimpleNamespace(execute=AsyncMock())
+        with patch.object(corrections, "one", AsyncMock(return_value=link_prop)), \
+             patch.object(corrections, "record_admin_audit", AsyncMock()):
+            res = await corrections.approve(
+                sess,
+                actor={"root_admin_id": 1, "username": "admin"},
+                proposal_ids=[link_prop["proposal_id"]],
+                ac_no=1,
+                confirmation="APPLY AC 1",
+                reason="Verified village match",
+            )
+        self.assertEqual(res["approved"], [str(link_prop["proposal_id"])])
+        sess.execute.assert_awaited_once()
+
+        conflict_prop = {
+            **link_prop,
+            "kind": "investigate_village_conflict",
+        }
+        with patch.object(corrections, "one", AsyncMock(return_value=conflict_prop)):
+            with self.assertRaises(HTTPException) as caught:
+                await corrections.approve(
+                    sess,
+                    actor={"root_admin_id": 1, "username": "admin"},
+                    proposal_ids=[conflict_prop["proposal_id"]],
+                    ac_no=1,
+                    confirmation="APPLY AC 1",
+                    reason="Verified village match",
+                )
+        self.assertEqual(caught.exception.status_code, 409)
+
     async def test_list_proposals_filters_by_needs_review_including_cross_proposal_review(self):
         flagged = proposal(1, "D.A.V. College")
         clean = proposal(2, "Primary School Unique")
