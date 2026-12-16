@@ -867,15 +867,6 @@ export default function PollingIdentityPage() {
 
   const triggerAcApplyJob = async () => {
     if (!ensureApplyConfirmation()) return;
-    if (selected.size > 0) {
-      if (statusFilter === "draft") {
-        await runBatch("approve");
-        await runBatch("apply");
-      } else if (statusFilter === "approved") {
-        await runBatch("apply");
-      }
-      return;
-    }
     if (statusFilter !== "approved") {
       setError('Filter status to "approved" or approve drafts first.');
       return;
