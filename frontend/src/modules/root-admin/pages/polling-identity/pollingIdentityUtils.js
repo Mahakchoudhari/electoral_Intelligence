@@ -57,7 +57,7 @@ export function getEffectiveBatchTarget(identityConfig) {
 
 export function defaultModelForProvider(identityConfig, provider) {
   if (provider === "gemini") {
-    return identityConfig?.ai?.providers?.gemini?.model || "gemini-2.5-flash";
+    return identityConfig?.ai?.providers?.gemini?.model || "gemini-3.5-flash-lite";
   }
   if (provider === "openai") {
     return (
@@ -73,8 +73,8 @@ export function modelOptionsForProvider(identityConfig, provider) {
   const base =
     provider === "gemini"
       ? [
-          "gemini-2.5-flash",
-          "gemini-2.5-flash-lite",
+          "gemini-3.5-flash-lite",
+          "gemini-3.5-flash",
           "gemini-3.1-flash-lite",
           "gemini-2.5-pro",
         ]
